@@ -1,0 +1,29 @@
+[package]
+name = "plausibility-memory"
+description = "Cold path of the plausibility filter: topology, cross-signal checks (hazards 2, 4, 9), template clustering and restart-gap explanation, on ruVector (ADR 8, 10)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "plausibility-cold"
+path = "src/main.rs"
+
+[dependencies]
+plausibility-core = { path = "../plausibility-core" }
+plausibility-corpus = { path = "../plausibility-corpus" }
+plausibility-difftest = { path = "../plausibility-difftest" }
+plausibility-sim = { path = "../plausibility-sim" }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = { version = "1.0.150", features = ["float_roundtrip"] }
+
+# ruVector, pinned to one commit (ADR 10). Each crate sits behind a trait in
+# src/traits.rs. Default features are off to keep storage, networking and
+# SIMD back ends out of the cold-path build.
+ruvector-graph = { git = "https://github.com/ruvnet/ruvector", rev = "36563ffdc72bccdfcc7560093b5bf740e5bcc9fe", default-features = false }
+prime-radiant = { git = "https://github.com/ruvnet/ruvector", rev = "36563ffdc72bccdfcc7560093b5bf740e5bcc9fe", default-features = false }
+ruvector-perception = { git = "https://github.com/ruvnet/ruvector", rev = "36563ffdc72bccdfcc7560093b5bf740e5bcc9fe" }
+ruvector-core = { git = "https://github.com/ruvnet/ruvector", rev = "36563ffdc72bccdfcc7560093b5bf740e5bcc9fe", default-features = false, features = ["memory-only"] }

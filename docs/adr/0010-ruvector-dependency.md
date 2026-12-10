@@ -43,3 +43,18 @@ The cold path tracks a moving dependency safely. Two crates (`prime-radiant`, `r
 ## Amendment, 10 December 2026
 
 The audit row for `neural-trader-coherence` was wrong: the crate holds no CUSUM implementation, only a threshold check on a score computed elsewhere (`crates/neural-trader-coherence/src/lib.rs:131` at `36563ff`). Drift detection comes from a new crate, `ruvector-cusum` (two-sided CUSUM, no dependencies), contributed as draft PR ruvnet/RuVector#1574 and used from the fork branch `adrianco/RuVector@plausibility/cusum` until merged. A mergeable quantile sketch with windowed summaries is contributed as ruvnet/RuVector#1575 (`ruvector-quantile-sketch`).
+
+## Amendment, 10 December 2026 (M5 cold path)
+
+`plausibility-memory` depends on `ruvector-graph`, `prime-radiant`, `ruvector-perception` and `ruvector-core` through git dependencies pinned to `36563ffdc72bccdfcc7560093b5bf740e5bcc9fe` (cargo finds `prime-radiant` in the repository although it is outside ruVector's workspace, so no path within the git dependency is needed). Default features are off for `ruvector-graph`, `prime-radiant` and `ruvector-core` (`memory-only`). Use, against the scored scenarios (5 seeds each, docs/spec/cold-path.md):
+
+| Trait | Crate | Used as | Result |
+| --- | --- | --- | --- |
+| `Topology` | `ruvector-graph` | `GraphDB` property graph: series `measures` instance, instance `calls` instance | Accepted |
+| `Coherence` | `prime-radiant` | `CoherenceEngine` with one-dimensional stalks and identity restriction maps, for hazards 2, 4 (cold part) and 9 | Accepted, with a workaround: `CoherenceEngine::update_node` deadlocks (it holds a `DashMap::get_mut` guard while `invalidate_edges_for_node` reads the same key, `src/coherence/engine.rs` lines 580 to 592 and 976 to 982). The wrapper removes and re-adds a changed node with its edges. Fix to go upstream (ADR 16). |
+| `Absence` | `ruvector-perception` | `SequenceMonitor` (`stop -> gap -> resume`) to explain restart gaps | Accepted |
+| (hazard 2) | `ruvector-perception` | `DeltaEngine` | **Not used.** Its channels are keyed by six fixed physical modalities (RF, vibration, acoustic, thermal, chemical, optical) and it reports one changed zone per window by min-cut; telemetry has open-ended metric kinds and needs a per-series verdict. Replaced by the `prime-radiant` residual check over the topology graph (zero reading, upstream or downstream traffic flowing, neighbour energy at least 0.5). |
+| `Clusterer` | `ruvector-core` | `VectorDB` (flat, cosine) for template search | Accepted for search. `HashEmbedding` is a documented placeholder (bytes summed by position), so templates are embedded in `plausibility-memory` by feature hashing of word unigrams, bigrams and character trigrams. |
+| | `ruvector-cluster`, `ruvector-cluster-rag` | | **Not used**: shard placement across nodes, and a batch k-means retrieval benchmark; neither clusters a template stream online. |
+
+Detection with these crates (hot path alone in brackets): zeroed 20/25 (0/25; the five misses are one injection per seed on `payment.queue_depth`, which is always zero in the model, so zeroing it changes nothing), coordination 20/20 and 15/15 (0), corrupt, redundant-measure scenario, 25/25 (0/25).

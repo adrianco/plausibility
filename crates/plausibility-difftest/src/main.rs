@@ -49,6 +49,7 @@ fn gen_table(g: &mut Rng, version: u16, ids: &[u64]) -> cp::input::ThresholdTabl
         default: gen_cfg(g),
         series: Default::default(),
         classes: Default::default(),
+        clusters: Default::default(),
     };
     for class in 0..4u32 {
         if g.r(3) == 0 {
