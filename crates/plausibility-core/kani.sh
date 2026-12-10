@@ -22,13 +22,19 @@ if [ "$1" = setup ]; then
     exec "$HOME/.cargo/bin/cargo-kani" setup
 fi
 FLAGS="-Z function-contracts -Z stubbing"
+# Every harness runs under a memory ceiling (KANI_MEM_MB, default 8000) and a
+# time limit (KANI_TIMEOUT seconds, default 600). CBMC on the whole-filter
+# harnesses grew past 12 GB in 90 s on 10 December 2026 and, run two at a time
+# with a 20-minute limit, filled a 64 GB machine. Run one harness at a time.
+MEMCAP="$(cd ../.. && pwd)/scripts/memcap.sh ${KANI_MEM_MB:-8000}"
+mkdir -p "$TARGET"
 if [ "$1" = all ]; then
     shift
     for h in $(grep -B4 -h '^fn ' src/kani_proofs.rs | grep -A4 'kani::proof' | sed -n 's/^fn \([a-z_0-9]*\).*/\1/p'); do
         start=$(date +%s)
-        if timeout "${KANI_TIMEOUT:-1200}" cargo kani --target-dir "$TARGET" $FLAGS --harness "$h" "$@" > "$TARGET/$h.log" 2>&1; then r=VERIFIED; else r="FAILED/TIMEOUT (log $TARGET/$h.log)"; fi
+        if $MEMCAP timeout "${KANI_TIMEOUT:-600}" cargo kani --target-dir "$TARGET" $FLAGS --harness "$h" "$@" > "$TARGET/$h.log" 2>&1; then r=VERIFIED; else r="FAILED/TIMEOUT (log $TARGET/$h.log)"; fi
         echo "$h: $r in $(( $(date +%s) - start ))s"
     done
     exit 0
 fi
-exec cargo kani --target-dir "$TARGET" "$@"
+exec $MEMCAP timeout "${KANI_TIMEOUT:-600}" cargo kani --target-dir "$TARGET" "$@"

@@ -118,6 +118,30 @@ claude mcp add --scope local rupro-bundled-desktop -- "$N" "$R/launcher/ui-contr
 
 The ruflo swarm and task board state lived in RuPro's own store on the old machine and is not in this repository; this file and `docs/ACCEPTANCE.md` are the record.
 
+## Memory: what crashed the hosts, and the rules now
+
+Measured 10 December 2026 after a third lockup (64 GB M5 Pro, rebooted 14:33 with no panic or jetsam report). Each tool was run alone under a process-tree RSS watchdog.
+
+| Tool | Peak memory | Verdict |
+| --- | --- | --- |
+| Kani whole-filter harness (`observe_existing_sample`) | 12.7 GB after 89 s and still rising about 140 MB/s, killed | **Main cause.** Two at once with a 20-minute limit fill 64 GB; the earlier crash had the same harnesses running to their 25-minute limit |
+| `difftest campaign`, 6 jobs (before `15d1d82`) | 5.4 GB after one chunk, 17 GB after 60 chunks; 137 GB of temporary files in 20 minutes | **Contributor.** Buffered each chunk's whole output. Fixed: streams through pipes, flat at about 150 MB for 6 jobs, no files |
+| Lean model, largest scenario (slow-leak, 64 MB) | 6 MB | Streams, constant memory |
+| Lean proof files (`lake env lean`) | 0.4 to 0.7 GB each | Fine; `lake build` runs them in parallel |
+| Lean `tests/run.sh` | 63 MB | Fine |
+| Simulator, all 19 scenarios | 7 MB | Streams |
+| Rust `plausibility-run` | 10 to 12 MB | Fine |
+| Go `plausibility-run-go`, slow-leak | 300 MB | Buffers a whole stream before processing, about 5 times the input; fine at this size, worth streaming |
+| `cargo test --workspace` | 1.1 GB | Fine |
+
+No true leak was found: the `leaks` tool reports 0 leaked bytes for the campaign driver, and a single job levels off.
+
+Rules:
+
+- Kani runs only through `kani.sh`, which wraps every harness in `scripts/memcap.sh` (`KANI_MEM_MB`, default 8000; `KANI_TIMEOUT`, default 600 s). One harness at a time, never alongside another heavy job.
+- Wrap any long or unfamiliar heavy command in `scripts/memcap.sh <MB> ...`.
+- Budget for concurrent work on a 64 GB machine: at most 32 GB committed across all jobs, leaving the rest for the OS and apps.
+
 ## Next steps, in order
 
 1. **Go revision 6 divergence.** Reproduce with the random streams above, compare `go/core` against `crates/plausibility-core/src/filter.rs` on the epoch rules, fix until zero divergences on at least 100 000 random streams. Then Go benchmarks (p99, zero allocations), the processor's `start_ns`, `class` and `retire` handling, and the `ocb` Collector build in `go/collector/` with a smoke run.
