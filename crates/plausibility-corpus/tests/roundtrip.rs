@@ -148,6 +148,16 @@ fn input_records_round_trip() {
     let mut rng = Rng(2);
     let mut recs = vec![InputRecord::Config(ThresholdTable::default())];
     let mut t = ThresholdTable::default();
+    for k in [1u32, 2, 7, u32::MAX] {
+        t.classes.insert(
+            ClassId(k),
+            SeriesOverride {
+                kind: Some(MetricKind::Delta),
+                budget: Some(k),
+                ..Default::default()
+            },
+        );
+    }
     for _ in 0..50 {
         let id = SeriesId(rng.u64());
         t.series.insert(
@@ -171,12 +181,21 @@ fn input_records_round_trip() {
         recs.push(match rng.below(10) {
             0 => InputRecord::Tick { now_ns: rng.i64() },
             1 => InputRecord::Flush,
+            2 => InputRecord::Retire {
+                series: SeriesId(rng.u64()),
+            },
             _ => InputRecord::Sample(InputSample {
                 series: SeriesId(rng.u64()),
                 event_ns: rng.i64(),
                 arrival_ns: rng.i64(),
                 seq: rng.u64(),
                 value: rng.f64(),
+                start_ns: if rng.below(2) == 0 { 0 } else { rng.i64() },
+                class: if rng.below(2) == 0 {
+                    0
+                } else {
+                    rng.next() as u32
+                },
             }),
         });
     }

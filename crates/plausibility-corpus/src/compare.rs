@@ -227,6 +227,8 @@ pub fn input_records_equal(a: &InputRecord, b: &InputRecord) -> bool {
                 && x.arrival_ns == y.arrival_ns
                 && x.seq == y.seq
                 && f64_bits_eq(x.value, y.value)
+                && x.start_ns == y.start_ns
+                && x.class == y.class
         }
         (InputRecord::Config(x), InputRecord::Config(y)) => {
             // Serialised form is canonical (NaN is never a config value).

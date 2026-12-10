@@ -20,6 +20,8 @@ const AGENT_FLUSH_NS: i64 = 200 * MS;
 /// Direct (gateway-local) flush period.
 const GATEWAY_FLUSH_NS: i64 = 100 * MS;
 const TICK_NS: i64 = SEC;
+/// Delay between a series ending and host discovery retiring it.
+const RETIRE_DELAY_NS: i64 = 5 * SEC;
 
 #[derive(Clone, Copy, Debug)]
 enum OvMode {
@@ -115,6 +117,8 @@ struct Pending {
     arrival_ns: i64,
     seq: u64,
     value: f64,
+    /// Counter epoch when the sample was sent (0 for non-counters).
+    start_ns: i64,
 }
 
 enum Ev {
@@ -130,6 +134,8 @@ enum Ev {
     Deploy(u32, u32),
     /// Routine scale action from `messy.scale`.
     MessyScale(u32),
+    /// Host discovery notices an ended series: write a `retire` record.
+    Retire(u32),
 }
 
 /// Per-series runtime state.
@@ -201,6 +207,7 @@ pub struct RunStats {
     pub events: u64,
     pub series_ended: u64,
     pub config_lines: u64,
+    pub retired: u64,
     pub otlp_requests: u64,
     pub otlp_points: u64,
 }
@@ -226,7 +233,6 @@ pub struct Sim<'a, WI: Write, WT: Write> {
     // Benign messiness.
     messy_rng: Rng,
     pods: Vec<Pod>,
-    table_version: u16,
     /// Network blips per zone: (start, end).
     blips: [Vec<(i64, i64)>; 3],
     /// Clock skews: (zone, start, end, offset).
@@ -320,7 +326,6 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
             next_inj_id: 1,
             messy_rng: Rng::derive(seed, "messy", 0),
             pods: Vec::new(),
-            table_version: 1,
             blips: [Vec::new(), Vec::new(), Vec::new()],
             skews: Vec::new(),
             next_event_id: 1,
@@ -645,10 +650,7 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
 
         // Header lines.
         self.input
-            .write(&InputRecord::Config(catalog::threshold_table(
-                &self.series,
-                1,
-            )))?;
+            .write(&InputRecord::Config(catalog::threshold_table(1)))?;
         self.stats.config_lines += 1;
         self.truth.write(&TruthRecord::Meta {
             scenario: sc.name.clone(),
@@ -763,6 +765,12 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
         while let Some((t, ev)) = self.q.pop() {
             match ev {
                 Ev::Deliver(p) => self.deliver(p)?,
+                Ev::Retire(s) => {
+                    self.input.write(&InputRecord::Retire {
+                        series: self.series[s as usize].id,
+                    })?;
+                    self.stats.retired += 1;
+                }
                 _ if t > self.end_ns => {}
                 Ev::Step => {
                     self.step(t)?;
@@ -1176,6 +1184,11 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
                 arrival_ns: arrival,
                 seq,
                 value: v,
+                start_ns: if self.series[s].kind == MetricKind::Counter {
+                    self.rt[s].start_ns
+                } else {
+                    0
+                },
             }),
         );
         Ok(())
@@ -1189,6 +1202,8 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
             arrival_ns: p.arrival_ns,
             seq: p.seq,
             value: p.value,
+            start_ns: p.start_ns,
+            class: self.series[s].class,
         }))?;
         self.stats.samples += 1;
         if let Some(o) = &mut self.otlp {
@@ -1200,7 +1215,11 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
                     arrival_ns: p.arrival_ns,
                     seq: p.seq,
                     value: p.value,
-                    start_ns: self.rt[s].start_ns,
+                    start_ns: if p.start_ns != 0 {
+                        p.start_ns
+                    } else {
+                        self.rt[s].start_ns
+                    },
                 },
             )?;
         }
@@ -1499,9 +1518,13 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
         Ok(idx)
     }
 
+    /// The series stops at `t`. Host discovery notices a few seconds later
+    /// (after anything still in flight has arrived) and retires it.
     fn end_series(&mut self, s: usize, t: i64, reason: &str) -> io::Result<()> {
         self.rt[s].ended = true;
         self.stats.series_ended += 1;
+        let retire_at = (t + RETIRE_DELAY_NS).max(self.rt[s].last_arrival.saturating_add(MS));
+        self.q.schedule(retire_at, Ev::Retire(s as u32));
         self.truth.write(&TruthRecord::SeriesEnd {
             series: self.series[s].id,
             at_ns: t,
@@ -1509,19 +1532,9 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
         })
     }
 
-    fn publish_config(&mut self) -> io::Result<()> {
-        self.table_version = self.table_version.saturating_add(1);
-        self.stats.config_lines += 1;
-        self.input
-            .write(&InputRecord::Config(catalog::threshold_table(
-                &self.series,
-                self.table_version,
-            )))
-    }
-
     /// Match the pods of (z, c) to its instance count: scale-out adds pods
-    /// (new series, a republished threshold table), scale-in removes the
-    /// newest (their series end).
+    /// (new series, configured by class, so no table republication),
+    /// scale-in removes the newest (their series end and are retired).
     fn reconcile_pods(&mut self, z: usize, c: usize, t: i64) -> io::Result<()> {
         if !self.sc.messy.pods {
             return Ok(());
@@ -1536,7 +1549,6 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
                 let p = self.add_pod(z, c, t, true)?;
                 new.extend(self.pods[p].series);
             }
-            self.publish_config()?;
             self.write_event(
                 "scale_out",
                 new,
@@ -1584,7 +1596,12 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
             .collect();
         for &s in &series {
             self.rt[s].suppress_until = restart_at;
-            self.rt[s].start_ns = restart_at;
+            if self.series[s].kind == MetricKind::Counter {
+                // The new process declares a new epoch and numbers its
+                // samples from 1 again (hot-path.md 6.1a).
+                self.rt[s].start_ns = restart_at;
+                self.rt[s].seq = 0;
+            }
         }
         let target = format!("{}.{}", dep.component, ZONES[z]);
         self.action(
@@ -1611,11 +1628,10 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
                 touched.extend(self.pods[np].series);
                 self.pods[p].alive = false;
                 for s in self.pods[p].series {
-                    self.end_series(s, t + gap, "pod_replaced")?;
+                    self.end_series(s, t, "pod_replaced")?;
                     touched.push(s);
                 }
             }
-            self.publish_config()?;
             self.write_event(
                 "pod_replace",
                 touched,

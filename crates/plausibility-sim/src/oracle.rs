@@ -1,5 +1,5 @@
 //! A **non-normative** flag oracle: the hot-path checks of
-//! `docs/spec/hot-path.md` section 6 (revision 2 rules) (missing, overflow, corrupt, out of
+//! `docs/spec/hot-path.md` section 6 (revision 6 rules: counter epochs, retire, classes) (missing, overflow, corrupt, out of
 //! order, too rapid, infrequent, delayed), applied per sample with no spike
 //! ladder: every sample is emitted as a `sample` record at rung `pass`.
 //!
@@ -20,6 +20,7 @@ struct St {
     last_event: i64,
     last_arrival: i64,
     last_seq: u64,
+    last_start: i64,
     last_value: f64,
     has_value: bool,
     interval_ewma: i64,
@@ -88,7 +89,7 @@ pub fn run(input: &[InputRecord]) -> Vec<OutputRecord> {
                 break;
             }
             deadlines.pop_first();
-            let x = st.get_mut(&s).expect("series state");
+            let Some(x) = st.get_mut(&s) else { continue };
             if x.deadline == d && !x.missing_reported {
                 x.missing_reported = true;
                 out.push(OutputRecord::Missing {
@@ -104,6 +105,9 @@ pub fn run(input: &[InputRecord]) -> Vec<OutputRecord> {
         match rec {
             InputRecord::Config(t) => table = t.clone(),
             InputRecord::Flush => {}
+            InputRecord::Retire { series } => {
+                st.remove(series);
+            }
             InputRecord::Tick { now_ns } => {
                 now = now.max(*now_ns);
                 fire(
@@ -124,12 +128,13 @@ pub fn run(input: &[InputRecord]) -> Vec<OutputRecord> {
                     table.threshold_version,
                 );
                 let x = st.entry(smp.series).or_insert_with(|| {
-                    let cfg = table.config_for(smp.series);
+                    let cfg = table.config_for_class(smp.series, smp.class);
                     St {
                         count: 0,
                         last_event: i64::MIN,
                         last_arrival: now,
                         last_seq: 0,
+                        last_start: 0,
                         last_value: f64::NAN,
                         has_value: false,
                         interval_ewma: cfg.expected_interval_ns,
@@ -142,7 +147,12 @@ pub fn run(input: &[InputRecord]) -> Vec<OutputRecord> {
                         cfg,
                     }
                 });
+                x.cfg = table.config_for_class(smp.series, smp.class);
                 let c = &x.cfg;
+                let epoch_change =
+                    smp.start_ns != 0 && x.last_start != 0 && smp.start_ns > x.last_start;
+                let old_epoch =
+                    smp.start_ns != 0 && x.last_start != 0 && smp.start_ns < x.last_start;
                 let v = smp.value;
                 let mut f = 0u16;
                 if x.missing_reported {
@@ -152,7 +162,8 @@ pub fn run(input: &[InputRecord]) -> Vec<OutputRecord> {
                 let dup = smp.event_ns == x.last_event
                     && x.has_value
                     && v.to_bits() == x.last_value.to_bits();
-                if (smp.seq != 0 && x.last_seq != 0 && smp.seq <= x.last_seq)
+                if (smp.seq != 0 && x.last_seq != 0 && smp.seq <= x.last_seq && !epoch_change)
+                    || old_epoch
                     || smp.event_ns < x.last_event
                     || dup
                 {
@@ -167,7 +178,7 @@ pub fn run(input: &[InputRecord]) -> Vec<OutputRecord> {
                     f |= flags::OVERFLOW;
                 }
                 if c.kind == MetricKind::Counter
-                    && ((x.has_value && v < x.last_value && !ooo) || v < 0.0)
+                    && ((x.has_value && v < x.last_value && !ooo && !epoch_change) || v < 0.0)
                 {
                     f |= flags::OVERFLOW;
                 }
@@ -214,8 +225,11 @@ pub fn run(input: &[InputRecord]) -> Vec<OutputRecord> {
                     if !future {
                         x.last_event = smp.event_ns;
                     }
-                    if smp.seq != 0 {
+                    if smp.seq != 0 || epoch_change {
                         x.last_seq = smp.seq;
+                    }
+                    if smp.start_ns != 0 {
+                        x.last_start = smp.start_ns;
                     }
                 }
                 if !v.is_nan() && !ooo {

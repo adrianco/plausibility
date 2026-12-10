@@ -139,6 +139,29 @@ pub struct ThresholdTable {
     pub default: SeriesConfig,
     #[serde(default)]
     pub series: BTreeMap<SeriesId, SeriesOverride>,
+    /// Configuration classes (hot-path.md revision 6): entries chosen by a
+    /// sample's `class` when the series has no entry of its own.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub classes: BTreeMap<ClassId, SeriesOverride>,
+}
+
+/// A configuration class id: u32, written as a decimal string map key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+pub struct ClassId(pub u32);
+
+impl Serialize for ClassId {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for ClassId {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = u64_str::deserialize(d)?;
+        u32::try_from(v)
+            .map(ClassId)
+            .map_err(|_| serde::de::Error::custom("class id out of range"))
+    }
 }
 
 impl Default for ThresholdTable {
@@ -150,6 +173,7 @@ impl Default for ThresholdTable {
             cold_enabled: false,
             default: SeriesConfig::default(),
             series: BTreeMap::new(),
+            classes: BTreeMap::new(),
         }
     }
 }
@@ -157,7 +181,17 @@ impl Default for ThresholdTable {
 impl ThresholdTable {
     /// Resolved configuration for a series.
     pub fn config_for(&self, series: SeriesId) -> SeriesConfig {
-        match self.series.get(&series) {
+        self.config_for_class(series, 0)
+    }
+
+    /// Resolved configuration for a sample: per-series entry, else the
+    /// entry for its class, else the default.
+    pub fn config_for_class(&self, series: SeriesId, class: u32) -> SeriesConfig {
+        match self
+            .series
+            .get(&series)
+            .or_else(|| self.classes.get(&ClassId(class)))
+        {
             Some(o) => self.default.with(o),
             None => self.default.clone(),
         }
@@ -174,6 +208,20 @@ pub struct InputSample {
     pub seq: u64,
     #[serde(with = "f64_enc")]
     pub value: f64,
+    /// Counter epoch (revision 6): the source's start time; 0 means absent.
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub start_ns: i64,
+    /// Configuration class chosen by the host; 0 means the default.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub class: u32,
+}
+
+fn is_zero_i64(v: &i64) -> bool {
+    *v == 0
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 /// One line of `input.jsonl`.
@@ -182,6 +230,13 @@ pub struct InputSample {
 pub enum InputRecord {
     Config(ThresholdTable),
     Sample(InputSample),
-    Tick { now_ns: i64 },
+    Tick {
+        now_ns: i64,
+    },
+    /// The host knows the series has gone (revision 6): free its state
+    /// without a `Missing` record.
+    Retire {
+        series: SeriesId,
+    },
     Flush,
 }

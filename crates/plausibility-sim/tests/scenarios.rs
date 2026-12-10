@@ -95,10 +95,11 @@ fn every_scenario_scores_as_expected_under_oracle() {
                 .collect::<Vec<_>>()
         );
         if !rep.events.is_empty() {
-            // Benign mess: only the honest flags (a restart gap, a counter
-            // reset, a removed series reported missing once) are allowed.
+            // Benign mess (revision 6: epochs and retire): the only honest
+            // flag left is MISSING across a process restart gap, which the
+            // cold path explains from deploy events.
             for (k, e) in &rep.events {
-                let allowed = matches!(k.as_str(), "process_restart" | "pod_replace" | "scale_in");
+                let allowed = k == "process_restart" && e.flags.keys().all(|f| f == "missing");
                 assert!(
                     allowed || e.flagged_samples == 0,
                     "{}: event {k} flagged {:?}",
@@ -143,7 +144,7 @@ fn every_scenario_scores_as_expected_under_oracle() {
                         .entry((s.series, s.arrival_ns / 1_000_000_000))
                         .or_insert(0u32);
                     *c += 1;
-                    let budget = table.config_for(s.series).budget;
+                    let budget = table.config_for_class(s.series, s.class).budget;
                     max_ratio = max_ratio.max(f64::from(*c) / f64::from(budget));
                 }
             }

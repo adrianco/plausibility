@@ -19,7 +19,7 @@ pub mod truth;
 pub use compare::{Divergence, compare_outputs, diff_output_record, input_records_equal};
 pub use encoding::{SeriesId, f64_bits_eq, format_f64};
 pub use input::{
-    InputRecord, InputSample, MetricKind, SeriesConfig, SeriesOverride, ThresholdTable,
+    ClassId, InputRecord, InputSample, MetricKind, SeriesConfig, SeriesOverride, ThresholdTable,
 };
 pub use io::{CorpusError, JsonlWriter, parse_line, read_file, read_records, to_line};
 pub use output::{Action, OutputRecord, Rung, Sketch, Verdict, flags};
@@ -121,6 +121,28 @@ mod tests {
         }
         assert!(parse_line::<InputRecord>(r#"{"kind":"sample","series":"1x","event_ns":0,"arrival_ns":0,"seq":"0","value":1.0}"#).is_err());
         assert!(parse_line::<InputRecord>(r#"{"kind":"sample","series":"1","event_ns":0,"arrival_ns":0,"seq":"0","value":"inf"}"#).is_err());
+    }
+
+    #[test]
+    fn revision_6_input_records() {
+        let lines = [
+            r#"{"kind":"sample","series":"1234","event_ns":0,"arrival_ns":5000000,"seq":"1","value":42.0,"start_ns":-3600000000000,"class":2}"#,
+            r#"{"kind":"retire","series":"1234"}"#,
+        ];
+        for l in lines {
+            let r: InputRecord = parse_line(l).unwrap();
+            assert_eq!(to_line(&r), l);
+        }
+        let t: InputRecord = parse_line(
+            r#"{"kind":"config","threshold_version":1,"max_series":8,"global_budget":4294967295,"cold_enabled":false,"default":{"kind":"gauge","min":"-Inf","max":"+Inf","max_step":"+Inf","expected_interval_ns":10000000000,"stale_factor":3,"infrequent_factor":2,"lag_floor_ns":2000000000,"lag_factor":4,"future_tolerance_ns":1000000000,"budget":100,"window_ns":1000000000,"sample_keep":16,"warmup":4},"series":{"5":{"budget":1}},"classes":{"2":{"kind":"counter"}}}"#,
+        )
+        .unwrap();
+        let InputRecord::Config(t) = t else { panic!() };
+        assert_eq!(t.config_for_class(SeriesId(9), 2).kind, MetricKind::Counter);
+        assert_eq!(t.config_for_class(SeriesId(9), 3).kind, MetricKind::Gauge);
+        // A per-series entry wins over the class.
+        assert_eq!(t.config_for_class(SeriesId(5), 2).kind, MetricKind::Gauge);
+        assert_eq!(t.config_for_class(SeriesId(5), 2).budget, 1);
     }
 
     #[test]

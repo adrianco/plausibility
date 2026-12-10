@@ -2,7 +2,9 @@
 //! threshold configuration.
 
 use crate::hash::series_id;
-use plausibility_corpus::{MetricKind, SeriesConfig, SeriesId, SeriesOverride, ThresholdTable};
+use plausibility_corpus::{
+    ClassId, MetricKind, SeriesConfig, SeriesId, SeriesOverride, ThresholdTable,
+};
 use std::collections::BTreeMap;
 
 pub const ZONES: [&str; 3] = ["a", "b", "c"];
@@ -64,6 +66,9 @@ pub struct SeriesDef {
     pub budget: u32,
     pub source: Source,
     pub attrs: BTreeMap<String, String>,
+    /// Configuration class (hot-path.md revision 6): one per distinct
+    /// configuration, chosen by the host from the metric's rules.
+    pub class: u32,
 }
 
 impl SeriesDef {
@@ -125,7 +130,7 @@ fn gauge(interval_s: i64, min: f64, max: f64, max_step: f64, unit: &'static str)
 }
 
 /// Build the full catalog in a fixed order.
-pub fn catalog() -> Vec<SeriesDef> {
+fn catalog_raw() -> Vec<SeriesDef> {
     let mut out = Vec::new();
     let mut push = |name: String,
                     zone: &str,
@@ -157,6 +162,7 @@ pub fn catalog() -> Vec<SeriesDef> {
             budget: spec.budget,
             source,
             attrs,
+            class: 0,
         });
     };
     for (z, zone) in ZONES.iter().enumerate() {
@@ -312,9 +318,51 @@ pub fn catalog() -> Vec<SeriesDef> {
     out
 }
 
+/// Build the full catalog in a fixed order, with classes assigned.
+pub fn catalog() -> Vec<SeriesDef> {
+    let classes = class_configs();
+    let mut v = catalog_raw();
+    for d in &mut v {
+        d.class = class_of(&d.config(), &classes);
+    }
+    v
+}
+
+/// The distinct series configurations, in catalog order then pod series;
+/// class `k` is entry `k - 1`.
+pub fn class_configs() -> Vec<SeriesConfig> {
+    let mut defs = catalog_raw();
+    defs.extend(pod_series_raw(0, 0, "template", 0));
+    let mut v: Vec<SeriesConfig> = Vec::new();
+    for d in defs {
+        let c = d.config();
+        if !v.contains(&c) {
+            v.push(c);
+        }
+    }
+    v
+}
+
+pub fn class_of(cfg: &SeriesConfig, classes: &[SeriesConfig]) -> u32 {
+    classes
+        .iter()
+        .position(|c| c == cfg)
+        .map_or(0, |i| i as u32 + 1)
+}
+
+/// The two series of one pod, with classes assigned.
+pub fn pod_series(z: usize, c: usize, pod: &str, pod_idx: usize) -> [SeriesDef; 2] {
+    let classes = class_configs();
+    let mut v = pod_series_raw(z, c, pod, pod_idx);
+    for d in &mut v {
+        d.class = class_of(&d.config(), &classes);
+    }
+    v
+}
+
 /// The two series of one pod: CPU (gauge) and its errors counter (sparse,
 /// legitimately flat at zero most of the time).
-pub fn pod_series(z: usize, c: usize, pod: &str, pod_idx: usize) -> [SeriesDef; 2] {
+fn pod_series_raw(z: usize, c: usize, pod: &str, pod_idx: usize) -> [SeriesDef; 2] {
     let zone = ZONES[z];
     let comp = COMPONENTS[c];
     let mk = |metric: &str, spec: Spec, source: Source| {
@@ -339,6 +387,7 @@ pub fn pod_series(z: usize, c: usize, pod: &str, pod_idx: usize) -> [SeriesDef; 
             budget: spec.budget,
             source,
             attrs,
+            class: 0,
         }
     };
     [
@@ -356,15 +405,14 @@ pub fn pod_series(z: usize, c: usize, pod: &str, pod_idx: usize) -> [SeriesDef; 
 }
 
 /// The threshold table written as the first line of `input.jsonl`.
-pub fn threshold_table(series: &[SeriesDef], version: u16) -> ThresholdTable {
+pub fn threshold_table(version: u16) -> ThresholdTable {
     let default = SeriesConfig::default();
     let mut t = ThresholdTable {
         threshold_version: version,
         default: default.clone(),
         ..ThresholdTable::default()
     };
-    for s in series {
-        let c = s.config();
+    for (i, c) in class_configs().into_iter().enumerate() {
         let o = SeriesOverride {
             kind: (c.kind != default.kind).then_some(c.kind),
             min: (c.min.to_bits() != default.min.to_bits()).then_some(c.min),
@@ -375,7 +423,7 @@ pub fn threshold_table(series: &[SeriesDef], version: u16) -> ThresholdTable {
             budget: (c.budget != default.budget).then_some(c.budget),
             ..SeriesOverride::default()
         };
-        t.series.insert(s.id, o);
+        t.classes.insert(ClassId(i as u32 + 1), o);
     }
     t
 }
@@ -416,5 +464,17 @@ mod tests {
         ids.dedup();
         assert_eq!(ids.len(), c.len());
         assert_eq!(c.len(), 3 * (3 * 9 + 4) + 1);
+    }
+
+    #[test]
+    fn classes_resolve_to_each_series_config() {
+        let t = threshold_table(1);
+        let mut all = catalog();
+        all.extend(pod_series(1, 2, "payment-b-00001", 0));
+        for d in &all {
+            assert!(d.class > 0, "{}", d.name);
+            assert_eq!(t.config_for_class(d.id, d.class), d.config(), "{}", d.name);
+        }
+        assert!(t.series.is_empty());
     }
 }
