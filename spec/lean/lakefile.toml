@@ -1,0 +1,10 @@
+name = "PlausibilitySpec"
+version = "0.1.0"
+defaultTargets = ["PlausibilitySpec", "plausibility-lean"]
+
+[[lean_lib]]
+name = "PlausibilitySpec"
+
+[[lean_exe]]
+name = "plausibility-lean"
+root = "Main"

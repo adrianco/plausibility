@@ -1,0 +1,315 @@
+import PlausibilitySpec.Proofs.Series
+/-!
+# Section 10 (1) accounting and (2) fail-open, for the whole state machine
+
+Also carries `AllOK` (every emitted run and summary satisfies `RecOK`) through every operation,
+from which `Hazards.lean` derives properties (5) and (6).
+-/
+set_option linter.unusedSectionVars false
+
+namespace Plausibility
+
+variable {V : Type} [ValueOps V]
+open ValueOps
+
+def TInv (t : Std.HashMap UInt64 (SeriesState V)) : Prop :=
+  ∀ s x, t[s]? = some x → PendOK s x.pending
+
+theorem inv_iff (st : State V) : Inv st ↔ TInv st.table := Iff.rfl
+
+/-- Replacing the state of series `k`: invariant and conservation for every series. -/
+theorem update_lemma {t : Std.HashMap UInt64 (SeriesState V)} {k : UInt64}
+    {ss ss' : SeriesState V} {out : List (Record V)} {d : Nat}
+    (hinv : TInv t) (hold : tpend t k = ss.pend) (hout : OutOK k out)
+    (hcons : acct k out + ss'.pend = ss.pend + d) (hok : PendOK k ss'.pending) :
+    TInv (t.insert k ss') ∧
+      ∀ s, acct s out + tpend (t.insert k ss') s = tpend t s + (if k = s then d else 0) := by
+  refine ⟨?_, ?_⟩
+  · intro s x hx
+    rw [getElem?_insert_eq] at hx
+    by_cases hk : k = s
+    · subst hk; simp at hx; subst hx; exact hok
+    · simp [hk] at hx; exact hinv s x hx
+  · intro s
+    rw [tpend_insert]
+    by_cases hk : k = s
+    · subst hk; simp; omega
+    · simp [hk, acct_of_series_ne (fun r hr => (hout r hr).1) hk]
+
+/-- The shape of a whole-state operation: invariant kept, emitted records OK, and per-series
+conservation `acct s out + pend' s = pend s + d s`. -/
+theorem allOK_nil : AllOK ([] : List (Record V)) := fun _ hr => by cases hr
+
+def OpOK (st : State V) (r : State V × List (Record V)) (d : UInt64 → Nat) : Prop :=
+  Inv r.1 ∧ AllOK r.2 ∧ ∀ s, acct s r.2 + r.1.pend s = st.pend s + d s
+
+theorem forEachSeries_ok (f : State V → UInt64 → State V × List (Record V))
+    (hf : ∀ st s, Inv st → OpOK st (f st s) (fun _ => 0)) :
+    ∀ (l : List UInt64) (st : State V), Inv st →
+      OpOK st (forEachSeries f st l) (fun _ => 0)
+  | [], st, h => ⟨h, allOK_nil, fun s => by simp [forEachSeries]⟩
+  | s :: rest, st, h => by
+    obtain ⟨h1, h2, h3⟩ := hf st s h
+    obtain ⟨g1, g2, g3⟩ := forEachSeries_ok f hf rest (f st s).1 h1
+    refine ⟨g1, AllOK.append h2 g2, fun s' => ?_⟩
+    simp only [forEachSeries, acct_append]
+    have := h3 s'; have := g3 s'; simp at *; omega
+
+/-! ## Staleness -/
+
+theorem fireOne_ok (cfg : Config V) (st : State V) (k : UInt64) (h : Inv st) :
+    OpOK st (fireOne cfg st k) (fun _ => 0) := by
+  unfold fireOne
+  split
+  · exact ⟨h, allOK_nil, fun s => by simp⟩
+  · rename_i ss hss
+    dsimp only
+    split
+    · have hp := h k ss hss
+      obtain ⟨f1, f2⟩ := flushPending_spec cfg st.now ss hp
+      have hmiss : OutOK k [missingRecord cfg st.now k ss.deadlineNs
+          ({ (flushPending cfg st.now ss).1 with missingReported := true }).rung] := by
+        intro r hr; simp only [List.mem_singleton] at hr; subst hr
+        exact ⟨rfl, by simp [RecOK, missingRecord]⟩
+      have hold : tpend st.table k = ss.pend := by simp [tpend, hss]
+      obtain ⟨u1, u2⟩ := update_lemma (d := 0) (ss' := { (flushPending cfg st.now ss).1 with
+          missingReported := true }) h hold (OutOK.append f1 hmiss)
+        (by
+          simp only [acct_append, f2, flushPending_fst, SeriesState.pend, Pending.count]
+          simp [missingRecord, Record.series, Record.weight])
+        (by rw [flushPending_fst]; trivial)
+      refine ⟨u1, (OutOK.append f1 hmiss).allOK, fun s => ?_⟩
+      have := u2 s; simp only [State.pend] at *; simpa using this
+    · exact ⟨h, allOK_nil, fun s => by simp⟩
+
+theorem fireStaleness_ok (cfg : Config V) (st : State V) (h : Inv st) :
+    OpOK st (fireStaleness cfg st) (fun _ => 0) := by
+  unfold fireStaleness
+  split
+  · exact forEachSeries_ok _ (fun st s h => fireOne_ok cfg st s h) _ _ h
+  · exact forEachSeries_ok _ (fun st s h => fireOne_ok cfg st s h) _ _ h
+
+/-! ## observe -/
+
+theorem rollGlobal_table (cfg : Config V) (st : State V) :
+    (rollGlobal cfg st).table = st.table := by
+  unfold rollGlobal; dsimp only; split <;> rfl
+
+theorem observeSeries_ok (cfg : Config V) (st : State V) (smp : Sample V) (ss : SeriesState V)
+    (h : Inv st) (hold : tpend st.table smp.series = ss.pend) (hp : PendOK smp.series ss.pending) :
+    OpOK st (observeSeries cfg st smp ss) (fun s => if smp.series = s then 1 else 0) := by
+  unfold observeSeries
+  dsimp only
+  obtain ⟨p1, p2, p3⟩ := processSeries_stage cfg (cfg.lookup smp.series) (rollGlobal cfg st).now
+    (rollGlobal cfg st).globalWindowCount smp ss hp
+  have h' : TInv (rollGlobal cfg st).table := by rw [rollGlobal_table]; exact h
+  have hold' : tpend (rollGlobal cfg st).table smp.series = ss.pend := by
+    rw [rollGlobal_table]; exact hold
+  obtain ⟨u1, u2⟩ := update_lemma h' hold' p1 p2 p3
+  refine ⟨u1, p1.allOK, fun s => ?_⟩
+  have := u2 s
+  simp only [State.pend, rollGlobal_table] at *
+  exact this
+
+/-- Section 10 (2), fail-open: every `observe` — checked, or passed `UNCHECKED` at the
+cardinality cap — increases the series' accounting (`acct` of the records emitted plus what
+the series holds pending) by exactly one, and changes no other series' accounting. -/
+theorem observe_ok (cfg : Config V) (st : State V) (smp : Sample V) (h : Inv st) :
+    OpOK st (observe cfg st smp) (fun s => if smp.series = s then 1 else 0) := by
+  unfold observe
+  dsimp only
+  have h0 : Inv { st with now := max st.now smp.arrivalNs } := h
+  obtain ⟨f1, f2, f3⟩ := fireStaleness_ok cfg { st with now := max st.now smp.arrivalNs } h0
+  generalize fireStaleness cfg { st with now := max st.now smp.arrivalNs } = r at f1 f2 f3
+  have f3' : ∀ s, acct s r.2 + r.1.pend s = st.pend s := f3
+  split
+  · rename_i hnone
+    split
+    · refine ⟨f1, AllOK.append f2 (fun x hx => by
+        simp only [List.mem_singleton] at hx; subst hx; simp [RecOK, uncheckedRecord]), ?_⟩
+      intro s
+      have := f3' s
+      simp only [acct_append, State.pend] at *
+      by_cases hs : smp.series = s
+      · subst hs; simp [uncheckedRecord, Record.series, Record.weight, mkVerdict]; omega
+      · simp [uncheckedRecord, Record.series, hs]; omega
+    · have hold : tpend r.1.table smp.series = (initSeries (cfg.lookup smp.series) r.1.now).pend := by
+        simp [tpend, hnone, initSeries, SeriesState.pend, Pending.count]
+      obtain ⟨o1, o2, o3⟩ := observeSeries_ok cfg r.1 smp _ f1 hold trivial
+      refine ⟨o1, AllOK.append f2 o2, fun s => ?_⟩
+      have := f3' s; have := o3 s; simp only [acct_append] at *; omega
+  · rename_i ss hss
+    have hold : tpend r.1.table smp.series = ss.pend := by simp [tpend, hss]
+    obtain ⟨o1, o2, o3⟩ := observeSeries_ok cfg r.1 smp ss f1 hold (f1 _ _ hss)
+    refine ⟨o1, AllOK.append f2 o2, fun s => ?_⟩
+    have := f3' s; have := o3 s; simp only [acct_append] at *; omega
+
+theorem tick_ok (cfg : Config V) (st : State V) (t : Int) (h : Inv st) :
+    OpOK st (tick cfg st t) (fun _ => 0) :=
+  fireStaleness_ok cfg { st with now := max st.now t } h
+
+/-! ## flush -/
+
+theorem flushSeries_ok (cfg : Config V) (st : State V) (k : UInt64) (h : Inv st) :
+    OpOK st (flushSeries cfg st k) (fun _ => 0) := by
+  unfold flushSeries
+  split
+  · exact ⟨h, allOK_nil, fun s => by simp⟩
+  · rename_i ss hss
+    dsimp only
+    have hp := h k ss hss
+    obtain ⟨f1, f2⟩ := flushPending_spec cfg st.now ss hp
+    have hheld : OutOK k (if (flushPending cfg st.now ss).1.heldSuppressed > 0 then
+        [heldRunRecord cfg st.now k (flushPending cfg st.now ss).1] else []) ∧
+        acct k (if (flushPending cfg st.now ss).1.heldSuppressed > 0 then
+        [heldRunRecord cfg st.now k (flushPending cfg st.now ss).1] else []) =
+          ss.heldSuppressed := by
+      rw [flushPending_fst]
+      split
+      · rename_i hpos
+        refine ⟨fun r hr => ?_, ?_⟩
+        · simp only [List.mem_singleton] at hr; subst hr
+          refine ⟨rfl, ?_⟩
+          simp only [RecOK, heldRunRecord, mkVerdict]
+          refine ⟨?_, fun m hm => by cases hm⟩
+          exact hasFlag_or_self_left _ _ summarised_self
+        · simp [heldRunRecord, Record.series, Record.weight, mkVerdict] at hpos ⊢; omega
+      · rename_i hz; exact ⟨OutOK.nil k, by simp at hz ⊢; omega⟩
+    have hold : tpend st.table k = ss.pend := by simp [tpend, hss]
+    obtain ⟨hh1, hh2⟩ := hheld
+    obtain ⟨u1, u2⟩ := update_lemma (d := 0)
+      (ss' := { (flushPending cfg st.now ss).1 with heldSuppressed := 0 }) h hold
+      (OutOK.append f1 hh1)
+      (by
+        simp only [acct_append, f2, flushPending_fst, SeriesState.pend, Pending.count] at hh2 ⊢
+        omega)
+      (by rw [flushPending_fst]; trivial)
+    refine ⟨u1, (OutOK.append f1 hh1).allOK, fun s => ?_⟩
+    have := u2 s; simp only [State.pend] at *; simpa using this
+
+theorem flushSeries_zero (cfg : Config V) (st : State V) (k : UInt64) :
+    (flushSeries cfg st k).1.pend k = 0 ∧
+      ∀ s, k ≠ s → (flushSeries cfg st k).1.pend s = st.pend s := by
+  unfold flushSeries
+  split
+  · rename_i hnone
+    exact ⟨by simp [State.pend, tpend, hnone], fun _ _ => rfl⟩
+  · dsimp only
+    refine ⟨?_, fun s hks => ?_⟩
+    · simp [State.pend, tpend_insert, flushPending_fst, SeriesState.pend, Pending.count]
+    · simp [State.pend, tpend_insert, hks]
+
+theorem forEachSeries_flush_zero (cfg : Config V) :
+    ∀ (l : List UInt64) (st : State V) (s : UInt64), (s ∈ l ∨ st.pend s = 0) →
+      (forEachSeries (flushSeries cfg) st l).1.pend s = 0
+  | [], st, s, h => by simpa [forEachSeries] using h
+  | k :: rest, st, s, h => by
+    simp only [forEachSeries]
+    apply forEachSeries_flush_zero cfg rest
+    obtain ⟨z1, z2⟩ := flushSeries_zero cfg st k
+    by_cases hks : k = s
+    · subst hks; exact Or.inr z1
+    · rcases h with h | h
+      · simp [Ne.symm hks] at h; exact Or.inl h
+      · exact Or.inr (by rw [z2 s hks, h])
+
+theorem pend_of_not_mem_keys (st : State V) (s : UInt64) (h : s ∉ st.table.keys) :
+    st.pend s = 0 := by
+  have : st.table[s]? = none := by
+    rw [Std.HashMap.getElem?_eq_none]
+    intro hm; exact h (Std.HashMap.mem_keys.mpr hm)
+  simp [State.pend, tpend, this]
+
+/-- `flush()` empties every series' pending state, and its records account for exactly what
+was pending. -/
+theorem flush_ok (cfg : Config V) (st : State V) (h : Inv st) :
+    OpOK st (flush cfg st) (fun _ => 0) ∧ ∀ s, (flush cfg st).1.pend s = 0 := by
+  refine ⟨forEachSeries_ok _ (fun st s h => flushSeries_ok cfg st s h) _ _ h, fun s => ?_⟩
+  unfold flush
+  apply forEachSeries_flush_zero
+  by_cases hs : s ∈ st.table.keys
+  · exact Or.inl ((List.mergeSort_perm _ _).mem_iff.mpr hs)
+  · exact Or.inr (pend_of_not_mem_keys st s hs)
+
+/-! ## Event streams -/
+
+theorem step_ok (cs : Config V × State V) (e : Event V) (h : Inv cs.2) :
+    OpOK cs.2 ((step cs e).1.2, (step cs e).2) (fun s => received s [e]) := by
+  cases e with
+  | config c => exact ⟨h, allOK_nil, fun s => by simp [step, received]⟩
+  | sample x =>
+    obtain ⟨a, b, c⟩ := observe_ok cs.1 cs.2 x h
+    exact ⟨a, b, fun s => by simpa [step, received] using c s⟩
+  | tick t =>
+    obtain ⟨a, b, c⟩ := tick_ok cs.1 cs.2 t h
+    exact ⟨a, b, fun s => by simpa [step, received] using c s⟩
+  | flush =>
+    obtain ⟨⟨a, b, c⟩, _⟩ := flush_ok cs.1 cs.2 h
+    exact ⟨a, b, fun s => by simpa [step, received] using c s⟩
+
+theorem received_cons (s : UInt64) (e : Event V) (rest : List (Event V)) :
+    received s (e :: rest) = received s [e] + received s rest := by
+  cases e <;> simp [received]
+
+theorem runEvents_ok : ∀ (evs : List (Event V)) (cs : Config V × State V), Inv cs.2 →
+    OpOK cs.2 ((runEvents cs evs).1.2, (runEvents cs evs).2) (fun s => received s evs)
+  | [], cs, h => ⟨h, allOK_nil, fun s => by simp [runEvents, received]⟩
+  | e :: rest, cs, h => by
+    obtain ⟨a1, a2, a3⟩ := step_ok cs e h
+    obtain ⟨b1, b2, b3⟩ := runEvents_ok rest (step cs e).1 a1
+    refine ⟨b1, AllOK.append a2 b2, fun s => ?_⟩
+    have := a3 s; have := b3 s
+    simp only [runEvents, acct_append, received_cons s e rest] at *
+    omega
+
+theorem init_inv (b : Bool) : Inv (State.init b : State V) := by
+  intro s ss hs; simp [State.init] at hs
+
+theorem init_pend (b : Bool) (s : UInt64) : (State.init b : State V).pend s = 0 := by
+  simp [State.pend, tpend, State.init]
+
+theorem runEvents_append : ∀ (a b : List (Event V)) (cs : Config V × State V),
+    runEvents cs (a ++ b) =
+      ((runEvents (runEvents cs a).1 b).1, (runEvents cs a).2 ++ (runEvents (runEvents cs a).1 b).2)
+  | [], b, cs => by simp [runEvents]
+  | e :: rest, b, cs => by
+    simp only [List.cons_append, runEvents]
+    rw [runEvents_append rest b]
+    simp
+
+/-! ## Main theorems -/
+
+/-- **Section 10 (1), accounting invariant.** From the initial state, over any event stream
+(including threshold-table changes), for every series: the sum over its emitted `Sample`,
+`Run` and `Summary` records of `1 + suppressed`, plus what it still holds (pending run or
+summary count and `held_suppressed`), equals the samples received for it. -/
+theorem accounting (b : Bool) (cfg : Config V) (evs : List (Event V)) (s : UInt64) :
+    let r := runEvents (cfg, State.init b) evs
+    acct s r.2 + r.1.2.pend s = received s evs := by
+  obtain ⟨_, _, h⟩ := runEvents_ok evs (cfg, State.init b) (init_inv b)
+  have := h s
+  simp only [init_pend] at this
+  simpa using this
+
+/-- **Section 10 (1), after flush.** Once all pending runs and summaries are flushed, the
+emitted records alone account for every sample received. -/
+theorem accounting_after_flush (b : Bool) (cfg : Config V) (evs : List (Event V)) (s : UInt64) :
+    acct s (runEvents (cfg, State.init b) (evs ++ [.flush])).2 = received s evs := by
+  rw [runEvents_append]
+  have h1 := accounting b cfg evs s
+  obtain ⟨hinv, _, _⟩ := runEvents_ok evs (cfg, State.init b) (init_inv b)
+  generalize runEvents (cfg, State.init b) evs = r at h1 hinv
+  obtain ⟨⟨_, _, c⟩, z⟩ := flush_ok r.1.1 r.1.2 hinv
+  have := c s
+  have hz := z s
+  simp only [runEvents, step, acct_append, List.append_nil] at *
+  omega
+
+/-- **Section 10 (2), fail-open**, at the level of whole streams: each sample event adds
+exactly one to its series' accounting and none to any other series. -/
+theorem fail_open (cfg : Config V) (st : State V) (smp : Sample V) (h : Inv st) (s : UInt64) :
+    acct s (observe cfg st smp).2 + (observe cfg st smp).1.pend s =
+      st.pend s + (if smp.series = s then 1 else 0) :=
+  (observe_ok cfg st smp h).2.2 s
+
+end Plausibility

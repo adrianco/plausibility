@@ -1,0 +1,8 @@
+{"kind":"config","threshold_version":1,"max_series":10,"global_budget":4294967295,"cold_enabled":false,"default":{"kind":"gauge","min":"-Inf","max":"+Inf","max_step":"+Inf","expected_interval_ns":1000000000,"stale_factor":3,"infrequent_factor":2,"lag_floor_ns":2000000000,"lag_factor":4,"future_tolerance_ns":1000000000,"budget":100,"window_ns":1000000000,"sample_keep":2,"warmup":2},"series":{"8":{"stale_factor":100}}}
+{"kind":"sample","series":"8","event_ns":0,"arrival_ns":0,"seq":"0","value":1.0}
+{"kind":"sample","series":"8","event_ns":1000000000,"arrival_ns":1000000000,"seq":"0","value":1.0}
+{"kind":"sample","series":"8","event_ns":2000000000,"arrival_ns":2000000000,"seq":"0","value":1.0}
+{"kind":"sample","series":"8","event_ns":2500000000,"arrival_ns":5500000000,"seq":"0","value":1.0}
+{"kind":"sample","series":"8","event_ns":8500000000,"arrival_ns":8500000000,"seq":"0","value":1.0}
+{"kind":"sample","series":"8","event_ns":20000000000,"arrival_ns":20000000000,"seq":"0","value":1.0}
+{"kind":"flush"}

@@ -1,0 +1,4 @@
+{"kind":"sample","series":"1","event_ns":0,"arrival_ns":0,"seq":"0","value":1.0,"verdict":{"confidence":95,"action":"annotate","flags":2,"suppressed":0,"lag_ms":0,"format_version":1,"rung":"pass","threshold_version":1}}
+{"kind":"sample","series":"2","event_ns":1000000,"arrival_ns":1000000,"seq":"0","value":1.0,"verdict":{"confidence":223,"action":"pass","flags":1024,"suppressed":0,"lag_ms":0,"format_version":1,"rung":"pass","threshold_version":1}}
+{"kind":"sample","series":"1","event_ns":600000000,"arrival_ns":600000000,"seq":"0","value":1.0,"verdict":{"confidence":223,"action":"pass","flags":1024,"suppressed":0,"lag_ms":0,"format_version":1,"rung":"pass","threshold_version":1}}
+{"kind":"sample","series":"1","event_ns":700000000,"arrival_ns":700000000,"seq":"0","value":1.0,"verdict":{"confidence":191,"action":"annotate","flags":512,"suppressed":0,"lag_ms":0,"format_version":1,"rung":"pass","threshold_version":2}}

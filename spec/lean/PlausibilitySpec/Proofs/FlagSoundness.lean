@@ -1,0 +1,227 @@
+import PlausibilitySpec.Proofs.Series
+/-!
+# Section 10 (4): flag soundness and completeness
+
+Each hot-path condition of hot-path.md section 6 is transcribed below as a `Prop`, written
+from the prose independently of the executable Boolean code in `Model.lean`. For every flag,
+the flag is in the computed flags **iff** its condition holds, for the state the sample is
+checked against (`processSeries` evaluates the checks against the series state before the
+sample: the window roll and escalation that precede the checks change only window, rung and
+pending fields, see `checkFields_pre`).
+-/
+set_option linter.unusedSectionVars false
+
+namespace Plausibility.Spec
+
+open Plausibility
+variable {V : Type} [ValueOps V]
+open ValueOps
+
+/-- 6.1: a sample arriving after its series was reported missing. -/
+def MissingCond (pre : SeriesState V) : Prop := pre.missingReported = true
+
+/-- 6.4, including the exact-duplicate sentence. -/
+def OutOfOrderCond (pre : SeriesState V) (smp : Sample V) : Prop :=
+  (smp.seq ≠ 0 ∧ pre.lastSeq ≠ 0 ∧ smp.seq ≤ pre.lastSeq) ∨
+  smp.eventNs < pre.lastEventNs ∨
+  (smp.eventNs = pre.lastEventNs ∧ bitsEq smp.value pre.lastValue = true)
+
+/-- 6.2 (revision 2) -/
+def OverflowCond (sc : SeriesConfig V) (pre : SeriesState V) (smp : Sample V) : Prop :=
+  let v := smp.value
+  -- `value > max` (and value is not NaN)
+  (lt sc.max v = true ∧ isNaN v = false) ∨
+  -- `value` is `+inf` and `max` is finite, or `-inf` and `min` is finite
+  (isInf v = true ∧ signBit v = false ∧ isNaN sc.max = false ∧ isInf sc.max = false) ∨
+  (isInf v = true ∧ signBit v = true ∧ isNaN sc.min = false ∧ isInf sc.min = false) ∨
+  -- counter reset or wrap, unless out of order
+  (sc.kind = .counter ∧ pre.hasValue = true ∧ lt v pre.lastValue = true ∧
+    ¬ OutOfOrderCond pre smp) ∨
+  -- counter sign flip
+  (sc.kind = .counter ∧ lt v zero = true)
+
+/-- 6.3 -/
+def CorruptCond (sc : SeriesConfig V) (pre : SeriesState V) (smp : Sample V) (arr : Int) :
+    Prop :=
+  isNaN smp.value = true ∨
+  (lt smp.value sc.min = true ∧ sc.kind ≠ .counter) ∨
+  (sc.kind = .gauge ∧ pre.hasValue = true ∧
+    isNaN pre.lastValue = false ∧ isInf pre.lastValue = false ∧
+    isNaN smp.value = false ∧ isInf smp.value = false ∧
+    lt sc.maxStep (abs (sub smp.value pre.lastValue)) = true) ∨
+  smp.eventNs > satAdd arr sc.futureToleranceNs
+
+/-- 6.5: `wc` and `gc` are the series and global window counts including this sample. -/
+def TooRapidCond (cfg : Config V) (sc : SeriesConfig V) (wc gc : Nat) : Prop :=
+  wc > sc.budget ∨ gc > cfg.globalBudget
+
+/-- 6.6, with the EWMA as updated by 6.8 step 1 (not fed a gap already reported missing) and
+(6.5a) the pre-sample count. -/
+def InfrequentCond (sc : SeriesConfig V) (pre : SeriesState V) (arr : Int) : Prop :=
+  let ewmaUpd := if pre.count > 0 ∧ pre.missingReported = false
+    then ewma pre.intervalEwmaNs (satSub arr pre.lastArrivalNs) 3 else pre.intervalEwmaNs
+  pre.count ≥ sc.warmup ∧ ewmaUpd > satMul sc.infrequentFactor sc.expectedIntervalNs
+
+/-- 6.7 -/
+def DelayedCond (sc : SeriesConfig V) (pre : SeriesState V) (smp : Sample V) (arr : Int) :
+    Prop :=
+  let lag := satSub arr smp.eventNs
+  pre.count ≥ sc.warmup ∧ lag > max sc.lagFloorNs (satMul sc.lagFactor pre.lagEwmaNs)
+
+end Plausibility.Spec
+
+namespace Plausibility
+
+variable {V : Type} [ValueOps V]
+open ValueOps Spec
+
+/-! ## Bits of `mkFlags` -/
+
+section
+variable (a b c d e f g : Bool)
+theorem mkFlags_missing : hasFlag (mkFlags a b c d e f g) Flag.MISSING = a := by
+  unfold mkFlags hasFlag bitIf Flag.MISSING Flag.OVERFLOW Flag.CORRUPT Flag.OUT_OF_ORDER
+    Flag.TOO_RAPID Flag.INFREQUENT Flag.DELAYED
+  cases a <;> cases b <;> cases c <;> cases d <;> cases e <;> cases f <;> cases g <;> decide
+theorem mkFlags_overflow : hasFlag (mkFlags a b c d e f g) Flag.OVERFLOW = b := by
+  unfold mkFlags hasFlag bitIf Flag.MISSING Flag.OVERFLOW Flag.CORRUPT Flag.OUT_OF_ORDER
+    Flag.TOO_RAPID Flag.INFREQUENT Flag.DELAYED
+  cases a <;> cases b <;> cases c <;> cases d <;> cases e <;> cases f <;> cases g <;> decide
+theorem mkFlags_corrupt : hasFlag (mkFlags a b c d e f g) Flag.CORRUPT = c := by
+  unfold mkFlags hasFlag bitIf Flag.MISSING Flag.OVERFLOW Flag.CORRUPT Flag.OUT_OF_ORDER
+    Flag.TOO_RAPID Flag.INFREQUENT Flag.DELAYED
+  cases a <;> cases b <;> cases c <;> cases d <;> cases e <;> cases f <;> cases g <;> decide
+theorem mkFlags_ooo : hasFlag (mkFlags a b c d e f g) Flag.OUT_OF_ORDER = d := by
+  unfold mkFlags hasFlag bitIf Flag.MISSING Flag.OVERFLOW Flag.CORRUPT Flag.OUT_OF_ORDER
+    Flag.TOO_RAPID Flag.INFREQUENT Flag.DELAYED
+  cases a <;> cases b <;> cases c <;> cases d <;> cases e <;> cases f <;> cases g <;> decide
+theorem mkFlags_rapid : hasFlag (mkFlags a b c d e f g) Flag.TOO_RAPID = e := by
+  unfold mkFlags hasFlag bitIf Flag.MISSING Flag.OVERFLOW Flag.CORRUPT Flag.OUT_OF_ORDER
+    Flag.TOO_RAPID Flag.INFREQUENT Flag.DELAYED
+  cases a <;> cases b <;> cases c <;> cases d <;> cases e <;> cases f <;> cases g <;> decide
+theorem mkFlags_infrequent : hasFlag (mkFlags a b c d e f g) Flag.INFREQUENT = f := by
+  unfold mkFlags hasFlag bitIf Flag.MISSING Flag.OVERFLOW Flag.CORRUPT Flag.OUT_OF_ORDER
+    Flag.TOO_RAPID Flag.INFREQUENT Flag.DELAYED
+  cases a <;> cases b <;> cases c <;> cases d <;> cases e <;> cases f <;> cases g <;> decide
+theorem mkFlags_delayed : hasFlag (mkFlags a b c d e f g) Flag.DELAYED = g := by
+  unfold mkFlags hasFlag bitIf Flag.MISSING Flag.OVERFLOW Flag.CORRUPT Flag.OUT_OF_ORDER
+    Flag.TOO_RAPID Flag.INFREQUENT Flag.DELAYED
+  cases a <;> cases b <;> cases c <;> cases d <;> cases e <;> cases f <;> cases g <;> decide
+/-- No other bits: the hot flags never contain cold-path, `UNCHECKED` or `SUMMARISED` bits. -/
+theorem mkFlags_only_hot : (mkFlags a b c d e f g) &&& ~~~(0x00FD : Flags) = 0 := by
+  unfold mkFlags bitIf Flag.MISSING Flag.OVERFLOW Flag.CORRUPT Flag.OUT_OF_ORDER
+    Flag.TOO_RAPID Flag.INFREQUENT Flag.DELAYED
+  cases a <;> cases b <;> cases c <;> cases d <;> cases e <;> cases f <;> cases g <;> decide
+end
+
+/-! ## Soundness and completeness of each hot flag -/
+
+section
+variable (cfg : Config V) (sc : SeriesConfig V) (pre : SeriesState V) (smp : Sample V)
+  (arr : Int) (wc gc : Nat)
+
+theorem missing_iff :
+    hasFlag (hotFlags cfg sc pre smp arr wc gc) Flag.MISSING = true ↔ MissingCond pre := by
+  simp [hotFlags, mkFlags_missing, MissingCond]
+
+theorem overflow_iff :
+    hasFlag (hotFlags cfg sc pre smp arr wc gc) Flag.OVERFLOW = true ↔
+      OverflowCond sc pre smp := by
+  simp only [hotFlags, mkFlags_overflow, overflowB, OverflowCond, OutOfOrderCond, outOfOrderB,
+    isPosInf, isNegInf, isFinite, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, ne_eq,
+    Bool.not_eq_eq_eq_not, Bool.not_true]
+  grind (splits := 100)
+
+theorem corrupt_iff :
+    hasFlag (hotFlags cfg sc pre smp arr wc gc) Flag.CORRUPT = true ↔
+      CorruptCond sc pre smp arr := by
+  simp only [hotFlags, mkFlags_corrupt, corruptB, CorruptCond, isFinite, futureB,
+    Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true', beq_iff_eq, bne_iff_ne, ne_eq,
+    decide_eq_true_eq]
+  grind (splits := 100)
+
+theorem outOfOrder_iff :
+    hasFlag (hotFlags cfg sc pre smp arr wc gc) Flag.OUT_OF_ORDER = true ↔
+      OutOfOrderCond pre smp := by
+  simp only [hotFlags, mkFlags_ooo, outOfOrderB, OutOfOrderCond, Bool.or_eq_true,
+    Bool.and_eq_true, bne_iff_ne, ne_eq, decide_eq_true_eq]
+  grind (splits := 100)
+
+theorem tooRapid_iff :
+    hasFlag (hotFlags cfg sc pre smp arr wc gc) Flag.TOO_RAPID = true ↔
+      TooRapidCond cfg sc wc gc := by
+  simp [hotFlags, mkFlags_rapid, tooRapidB, TooRapidCond]
+
+theorem infrequent_iff :
+    hasFlag (hotFlags cfg sc pre smp arr wc gc) Flag.INFREQUENT = true ↔
+      InfrequentCond sc pre arr := by
+  simp [hotFlags, mkFlags_infrequent, infrequentB, InfrequentCond, intervalAfter, EWMA_SHIFT]
+
+theorem delayed_iff :
+    hasFlag (hotFlags cfg sc pre smp arr wc gc) Flag.DELAYED = true ↔
+      DelayedCond sc pre smp arr := by
+  simp [hotFlags, mkFlags_delayed, delayedB, DelayedCond]
+
+end
+
+/-! ## The checks in `observe` see the state before the sample -/
+
+/-- The fields the checks read. -/
+def SeriesState.checkFields (ss : SeriesState V) :=
+  (ss.count, ss.lastEventNs, ss.lastArrivalNs, ss.lastSeq, ss.hasValue, ss.intervalEwmaNs,
+    ss.lagEwmaNs, ss.missingReported)
+
+theorem rollWindow_fields (cfg : Config V) (sc : SeriesConfig V) (now arr : Int)
+    (ss : SeriesState V) :
+    (rollWindow cfg sc now arr ss).1.checkFields = ss.checkFields ∧
+      (rollWindow cfg sc now arr ss).1.lastValue = ss.lastValue ∧
+      (rollWindow cfg sc now arr ss).1.windowCount =
+        (if arr ≥ satAdd ss.windowStartNs sc.windowNs then 0 else ss.windowCount) := by
+  unfold rollWindow
+  split
+  · simp_all [flushPending_fst, SeriesState.checkFields]
+  · simp_all [SeriesState.checkFields]; intro h; omega
+
+theorem escalate_fields (cfg : Config V) (sc : SeriesConfig V) (now : Int)
+    (ss : SeriesState V) :
+    (escalate cfg sc now ss).1.checkFields = ss.checkFields ∧
+      (escalate cfg sc now ss).1.lastValue = ss.lastValue ∧
+      (escalate cfg sc now ss).1.windowCount = ss.windowCount := by
+  unfold escalate
+  dsimp only
+  split <;> simp [flushPending_fst, SeriesState.checkFields]
+
+/-- In `processSeries`, the window roll and escalation before the checks change no field the
+checks read (the value is compared with `lastValue`, also unchanged). -/
+theorem checkFields_pre (cfg : Config V) (sc : SeriesConfig V) (now : Int) (gc : Nat)
+    (smp : Sample V) (ss0 : SeriesState V) :
+    (processSeries cfg sc now gc smp ss0).pre.checkFields = ss0.checkFields ∧
+      (processSeries cfg sc now gc smp ss0).pre.lastValue = ss0.lastValue := by
+  simp only [processSeries]
+  obtain ⟨a1, a2, _⟩ := rollWindow_fields cfg sc now now ss0
+  obtain ⟨b1, b2, _⟩ := escalate_fields cfg sc now
+    { (rollWindow cfg sc now now ss0).1 with
+      windowCount := satU32 ((rollWindow cfg sc now now ss0).1.windowCount + 1) }
+  refine ⟨?_, ?_⟩
+  · rw [b1]; simp only [SeriesState.checkFields] at a1 ⊢; exact a1
+  · rw [b2]; exact a2
+
+/-- The window count the `TOO_RAPID` check uses: after the roll (7.1) and the increment. -/
+theorem windowCount_pre (cfg : Config V) (sc : SeriesConfig V) (now : Int) (gc : Nat)
+    (smp : Sample V) (ss0 : SeriesState V) :
+    (processSeries cfg sc now gc smp ss0).pre.windowCount =
+      satU32 ((if now ≥ satAdd ss0.windowStartNs sc.windowNs then 0 else ss0.windowCount) + 1) := by
+  simp only [processSeries]
+  obtain ⟨_, _, a3⟩ := rollWindow_fields cfg sc now now ss0
+  obtain ⟨_, _, b3⟩ := escalate_fields cfg sc now
+    { (rollWindow cfg sc now now ss0).1 with
+      windowCount := satU32 ((rollWindow cfg sc now now ss0).1.windowCount + 1) }
+  rw [b3]; simp only [a3]
+
+/-- The flags `observe` attaches to the sample are `hotFlags` on that state. -/
+theorem processSeries_flags (cfg : Config V) (sc : SeriesConfig V) (now : Int) (gc : Nat)
+    (smp : Sample V) (ss0 : SeriesState V) :
+    let r := processSeries cfg sc now gc smp ss0
+    r.flags = hotFlags cfg sc r.pre smp now r.pre.windowCount gc := rfl
+
+end Plausibility
