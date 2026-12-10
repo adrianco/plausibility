@@ -14,15 +14,21 @@ def num? (v : JVal) : Option String := match v with | .num t => some t | _ => no
 /-- An integer JSON number (no fraction or exponent). -/
 def toInt (what : String) (v : JVal) : D Int := do
   let some t := num? v | throw s!"{what}: expected integer"
-  let (neg, ds) := if t.startsWith "-" then (true, t.drop 1) else (false, t)
-  if ds.isEmpty || !ds.all Char.isDigit then throw s!"{what}: expected integer, got {t}"
-  let n := ds.foldl (fun a c => a * 10 + (c.toNat - 48)) 0
+  let b := t.toUTF8
+  let neg := b.size > 0 && b.get! 0 == 45
+  let start := if neg then 1 else 0
+  if b.size ≤ start then throw s!"{what}: expected integer, got {t}"
+  let mut n : Nat := 0
+  for i in [start:b.size] do
+    let c := b.get! i
+    if c < 48 || c > 57 then throw s!"{what}: expected integer, got {t}"
+    n := n * 10 + (c - 48).toNat
   return if neg then -(n : Int) else n
 
-def toI64 (what : String) (v : JVal) : D Int := do
+def toI64 (what : String) (v : JVal) : D Int64 := do
   let x ← toInt what v
   if x < I64_MIN || x > I64_MAX then throw s!"{what}: out of i64 range"
-  return x
+  return Int64.ofInt x
 
 def toNatBounded (what : String) (bound : Nat) (v : JVal) : D Nat := do
   let x ← toInt what v
@@ -40,14 +46,14 @@ def toU64 (what : String) (v : JVal) : D UInt64 := do
   if n > U64_MAX then throw s!"{what}: out of u64 range"
   return n.toUInt64
 
-def toF64 (what : String) (v : JVal) : D Float := do
+def toF64 (what : String) (v : JVal) : D FVal := do
   match v with
   | .num t => match Decimal.parseFloat? t with
-    | some f => return f
+    | some f => return ⟨f, t⟩
     | none => throw s!"{what}: bad number {t}"
-  | .str "NaN" => return Float.ofBits 0x7ff8000000000000
-  | .str "+Inf" => return Float.ofBits 0x7ff0000000000000
-  | .str "-Inf" => return Float.ofBits 0xfff0000000000000
+  | .str "NaN" => return ⟨Float.ofBits 0x7ff8000000000000, "\"NaN\""⟩
+  | .str "+Inf" => return ⟨Float.ofBits 0x7ff0000000000000, "\"+Inf\""⟩
+  | .str "-Inf" => return ⟨Float.ofBits 0xfff0000000000000, "\"-Inf\""⟩
   | _ => throw s!"{what}: expected number or \"NaN\", \"+Inf\", \"-Inf\""
 
 def field (o : JVal) (k : String) : D JVal :=
@@ -55,11 +61,11 @@ def field (o : JVal) (k : String) : D JVal :=
   | some v => pure v
   | none => throw s!"missing field {k}"
 
-def builtinDefault : SeriesConfig Float where
+def builtinDefault : SeriesConfig FVal where
   kind := .gauge
-  min := Float.ofBits 0xfff0000000000000
-  max := Float.ofBits 0x7ff0000000000000
-  maxStep := Float.ofBits 0x7ff0000000000000
+  min := ⟨Float.ofBits 0xfff0000000000000, ""⟩
+  max := ⟨Float.ofBits 0x7ff0000000000000, ""⟩
+  maxStep := ⟨Float.ofBits 0x7ff0000000000000, ""⟩
   expectedIntervalNs := 10000000000
   staleFactor := 3
   infrequentFactor := 2
@@ -71,10 +77,10 @@ def builtinDefault : SeriesConfig Float where
   sampleKeep := 16
   warmup := 4
   coldFlags := 0
-  coldValidUntilNs := I64_MIN
+  coldValidUntilNs := Int64.minValue
 
 /-- Override the fields named in `o`. -/
-def applySeriesConfig (base : SeriesConfig Float) (o : JVal) : D (SeriesConfig Float) := do
+def applySeriesConfig (base : SeriesConfig FVal) (o : JVal) : D (SeriesConfig FVal) := do
   let mut c := base
   if let some v := o.get? "kind" then
     c := { c with kind := ← match v with
@@ -103,13 +109,9 @@ def applySeriesConfig (base : SeriesConfig Float) (o : JVal) : D (SeriesConfig F
     c := { c with coldFlags := (← toNatBounded "cold_flags" 65535 v).toUInt16 }
   if let some v := o.get? "cold_valid_until_ns" then
     c := { c with coldValidUntilNs := ← toI64 "cold_valid_until_ns" v }
-  -- Validation (README ambiguity A13): floor division needs window_ns > 0, and
-  -- `sample_counter mod sample_keep` needs sample_keep > 0.
-  if c.windowNs ≤ 0 then throw "window_ns must be > 0"
-  if c.sampleKeep == 0 then throw "sample_keep must be > 0"
   return c
 
-def decodeConfig (o : JVal) : D (Config Float) := do
+def decodeConfig (o : JVal) : D (Config FVal) := do
   let version ← toNatBounded "threshold_version" 65535 (← field o "threshold_version")
   let maxSeries ← match o.get? "max_series" with
     | some v => toNatBounded "max_series" U64_MAX v | none => pure 1048576
@@ -119,7 +121,7 @@ def decodeConfig (o : JVal) : D (Config Float) := do
     | some (.bool b) => pure b | none => pure false | _ => throw "cold_enabled: expected bool"
   let dflt ← match o.get? "default" with
     | some d => applySeriesConfig builtinDefault d | none => pure builtinDefault
-  let mut overrides : Std.HashMap UInt64 (SeriesConfig Float) := {}
+  let mut overrides : Std.HashMap UInt64 (SeriesConfig FVal) := {}
   match o.get? "series" with
   | some (.obj kvs) =>
     for (k, v) in kvs do
@@ -129,7 +131,7 @@ def decodeConfig (o : JVal) : D (Config Float) := do
   | none => pure ()
   return { version, maxSeries, globalBudget, coldEnabled, default := dflt, overrides }
 
-def decodeEvent (o : JVal) : D (Event Float) := do
+def decodeEvent (o : JVal) : D (Event FVal) := do
   match o.get? "kind" with
   | some (.str "config") => return .config (← decodeConfig o)
   | some (.str "sample") =>
@@ -143,12 +145,74 @@ def decodeEvent (o : JVal) : D (Event Float) := do
   | some (.str "flush") => return .flush
   | _ => throw "unknown event kind"
 
-def decodeLine (line : String) : D (Event Float) := do
-  decodeEvent (← Json.parse line)
+/-! Fast path for sample lines written with the keys in the order of formats.md; any other
+layout falls back to the general JSON reader. -/
+
+private def patAt (b : ByteArray) (i : Nat) (p : ByteArray) : Option Nat :=
+  if i + p.size ≤ b.size && b.extract i (i + p.size) == p then some (i + p.size) else none
+
+private partial def natAt (b : ByteArray) (i : Nat) (acc : Nat) (n : Nat) : Option (Nat × Nat) :=
+  if i < b.size && 48 ≤ b.get! i && b.get! i ≤ 57 then
+    natAt b (i + 1) (acc * 10 + (b.get! i - 48).toNat) (n + 1)
+  else if n == 0 then none else some (acc, i)
+
+private def i64At (b : ByteArray) (i : Nat) : Option (Int64 × Nat) := do
+  let neg := i < b.size && b.get! i == 45
+  let (n, j) ← natAt b (if neg then i + 1 else i) 0 0
+  let x : Int := if neg then -(n : Int) else n
+  if x < I64_MIN || x > I64_MAX then none
+  return (Int64.ofInt x, j)
+
+private partial def numEndAt (b : ByteArray) (i : Nat) : Nat :=
+  if i < b.size && (let c := b.get! i; (48 ≤ c && c ≤ 57) || c == 45 || c == 43 || c == 46 ||
+      c == 101 || c == 69) then numEndAt b (i + 1) else i
+
+private def P_HEAD : ByteArray := "{\"kind\":\"sample\",\"series\":\"".toUTF8
+private def P_EV : ByteArray := "\",\"event_ns\":".toUTF8
+private def P_ARR : ByteArray := ",\"arrival_ns\":".toUTF8
+private def P_SEQ : ByteArray := ",\"seq\":\"".toUTF8
+private def P_VAL : ByteArray := "\",\"value\":".toUTF8
+
+def fastSample (line : String) : Option (Event FVal) := do
+  let b := line.toUTF8
+  let i ← patAt b 0 P_HEAD
+  let (series, i) ← natAt b i 0 0
+  if series > U64_MAX then none
+  let i ← patAt b i P_EV
+  let (ev, i) ← i64At b i
+  let i ← patAt b i P_ARR
+  let (arr, i) ← i64At b i
+  let i ← patAt b i P_SEQ
+  let (seq, i) ← natAt b i 0 0
+  if seq > U64_MAX then none
+  let i ← patAt b i P_VAL
+  let (value, i) ← if i < b.size && b.get! i == 34 then
+      match patAt b i "\"NaN\"".toUTF8, patAt b i "\"+Inf\"".toUTF8, patAt b i "\"-Inf\"".toUTF8 with
+      | some j, _, _ => some ((⟨Float.ofBits 0x7ff8000000000000, "\"NaN\""⟩ : FVal), j)
+      | _, some j, _ => some (⟨Float.ofBits 0x7ff0000000000000, "\"+Inf\""⟩, j)
+      | _, _, some j => some (⟨Float.ofBits 0xfff0000000000000, "\"-Inf\""⟩, j)
+      | _, _, _ => none
+    else
+      let j := numEndAt b i
+      let t := String.fromUTF8! (b.extract i j)
+      let f ← Decimal.parseFloat? t
+      some (⟨f, t⟩, j)
+  let i ← patAt b i "}".toUTF8
+  -- only trailing whitespace may follow
+  if (List.range (b.size - i)).all (fun k => let c := b.get! (i + k); c == 32 || c == 10 ||
+      c == 13 || c == 9) then
+    return .sample { series := series.toUInt64, eventNs := ev, arrivalNs := arr,
+                     seq := seq.toUInt64, value }
+  else none
+
+def decodeLine (line : String) : D (Event FVal) := do
+  match fastSample line with
+  | some e => return e
+  | none => decodeEvent (← Json.parse line)
 
 /-! ## Output -/
 
-def fmtF64 (v : Float) : String :=
+def fmtFloat (v : Float) : String :=
   if v.isNaN then "\"NaN\""
   else if v.isInf then (if (v.toBits >>> 63) == 1 then "\"-Inf\"" else "\"+Inf\"")
   else Decimal.formatFinite v
@@ -167,10 +231,13 @@ def fmtSketch (s : Sketch) : String :=
   "{\"zero\":" ++ toString s.zero ++ ",\"negative\":" ++ toString s.negative ++
   ",\"nonfinite\":" ++ toString s.nonfinite ++ ",\"bins\":[" ++ ",".intercalate bins ++ "]}"
 
-def encodeRecord (r : Record Float) : String :=
+/-- Echo the input text when there is one (it parses to the same bits), else format. -/
+def fmtF64 (v : FVal) : String := if v.text.isEmpty then fmtFloat v.f else v.text
+
+def encodeRecord (r : Record FVal) : String :=
   let v := fmtVerdict r.verdict
   match r.body with
-  | .sample s =>
+  | .sample s _ =>
     "{\"kind\":\"sample\",\"series\":\"" ++ toString s.series ++ "\",\"event_ns\":" ++
     toString s.eventNs ++ ",\"arrival_ns\":" ++ toString s.arrivalNs ++ ",\"seq\":\"" ++
     toString s.seq ++ "\",\"value\":" ++ fmtF64 s.value ++ ",\"verdict\":" ++ v ++ "}"

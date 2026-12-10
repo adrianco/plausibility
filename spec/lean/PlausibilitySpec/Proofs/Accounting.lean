@@ -13,7 +13,7 @@ variable {V : Type} [ValueOps V]
 open ValueOps
 
 def TInv (t : Std.HashMap UInt64 (SeriesState V)) : Prop :=
-  ∀ s x, t[s]? = some x → PendOK s x.pending
+  ∀ s x, t[s]? = some x → SeriesOK s x
 
 theorem inv_iff (st : State V) : Inv st ↔ TInv st.table := Iff.rfl
 
@@ -21,7 +21,7 @@ theorem inv_iff (st : State V) : Inv st ↔ TInv st.table := Iff.rfl
 theorem update_lemma {t : Std.HashMap UInt64 (SeriesState V)} {k : UInt64}
     {ss ss' : SeriesState V} {out : List (Record V)} {d : Nat}
     (hinv : TInv t) (hold : tpend t k = ss.pend) (hout : OutOK k out)
-    (hcons : acct k out + ss'.pend = ss.pend + d) (hok : PendOK k ss'.pending) :
+    (hcons : acct k out + ss'.pend = ss.pend + d) (hok : SeriesOK k ss') :
     TInv (t.insert k ss') ∧
       ∀ s, acct s out + tpend (t.insert k ss') s = tpend t s + (if k = s then d else 0) := by
   refine ⟨?_, ?_⟩
@@ -35,6 +35,14 @@ theorem update_lemma {t : Std.HashMap UInt64 (SeriesState V)} {k : UInt64}
     by_cases hk : k = s
     · subst hk; simp; omega
     · simp [hk, acct_of_series_ne (fun r hr => (hout r hr).1) hk]
+
+/-- `update_lemma` from a per-series stage. -/
+theorem update_stage {t : Std.HashMap UInt64 (SeriesState V)} {k : UInt64}
+    {ss : SeriesState V} {r : SeriesState V × List (Record V)} {d : Nat}
+    (hinv : TInv t) (hold : tpend t k = ss.pend) (hs : StageOK k ss r d) :
+    TInv (t.insert k r.1) ∧
+      ∀ s, acct s r.2 + tpend (t.insert k r.1) s = tpend t s + (if k = s then d else 0) :=
+  update_lemma hinv hold hs.1 hs.2.1 hs.2.2
 
 /-- The shape of a whole-state operation: invariant kept, emitted records OK, and per-series
 conservation `acct s out + pend' s = pend s + d s`. -/
@@ -66,20 +74,22 @@ theorem fireOne_ok (cfg : Config V) (st : State V) (k : UInt64) (h : Inv st) :
     dsimp only
     split
     · have hp := h k ss hss
-      obtain ⟨f1, f2⟩ := flushPending_spec cfg st.now ss hp
-      have hmiss : OutOK k [missingRecord cfg st.now k ss.deadlineNs
-          ({ (flushPending cfg st.now ss).1 with missingReported := true }).rung] := by
-        intro r hr; simp only [List.mem_singleton] at hr; subst hr
-        exact ⟨rfl, by simp [RecOK, missingRecord]⟩
+      have s1 := (flushPending_stage cfg st.now ss hp).comp
+        (emitHeld_stage cfg st.now (flushPending cfg st.now ss).1
+          (flushPending_stage cfg st.now ss hp).2.2)
+      generalize (emitHeld cfg st.now k (flushPending cfg st.now ss).1) = r2 at s1 ⊢
+      generalize flushPending cfg st.now ss = r1 at s1 ⊢
+      have s2 : StageOK k r2.1 ({ r2.1 with missingReported := true },
+          [missingRecord cfg st.now k ss.deadlineNs r2.1.rung]) 0 := by
+        refine ⟨?_, ?_, s1.2.2⟩
+        · intro r hr; simp only [List.mem_singleton] at hr; subst hr
+          exact ⟨rfl, by simp [RecOK, missingRecord, Record.weight, Record.members]⟩
+        · simp [missingRecord, Record.series, Record.weight, SeriesState.pend]
+      have s3 := s1.comp s2
       have hold : tpend st.table k = ss.pend := by simp [tpend, hss]
-      obtain ⟨u1, u2⟩ := update_lemma (d := 0) (ss' := { (flushPending cfg st.now ss).1 with
-          missingReported := true }) h hold (OutOK.append f1 hmiss)
-        (by
-          simp only [acct_append, f2, flushPending_fst, SeriesState.pend, Pending.count]
-          simp [missingRecord, Record.series, Record.weight])
-        (by rw [flushPending_fst]; trivial)
-      refine ⟨u1, (OutOK.append f1 hmiss).allOK, fun s => ?_⟩
-      have := u2 s; simp only [State.pend] at *; simpa using this
+      obtain ⟨u1, u2⟩ := update_stage h hold s3
+      refine ⟨u1, s3.1.allOK, fun s => ?_⟩
+      have := u2 s; simp only [State.pend] at *; simpa [List.append_assoc] using this
     · exact ⟨h, allOK_nil, fun s => by simp⟩
 
 theorem fireStaleness_ok (cfg : Config V) (st : State V) (h : Inv st) :
@@ -87,7 +97,11 @@ theorem fireStaleness_ok (cfg : Config V) (st : State V) (h : Inv st) :
   unfold fireStaleness
   split
   · exact forEachSeries_ok _ (fun st s h => fireOne_ok cfg st s h) _ _ h
-  · exact forEachSeries_ok _ (fun st s h => fireOne_ok cfg st s h) _ _ h
+  · split
+    · split
+      · exact forEachSeries_ok _ (fun st s h => fireOne_ok cfg st s h) _ _ h
+      · exact ⟨h, allOK_nil, fun s => by simp⟩
+    · exact ⟨h, allOK_nil, fun s => by simp⟩
 
 /-! ## observe -/
 
@@ -96,7 +110,7 @@ theorem rollGlobal_table (cfg : Config V) (st : State V) :
   unfold rollGlobal; dsimp only; split <;> rfl
 
 theorem observeSeries_ok (cfg : Config V) (st : State V) (smp : Sample V) (ss : SeriesState V)
-    (h : Inv st) (hold : tpend st.table smp.series = ss.pend) (hp : PendOK smp.series ss.pending) :
+    (h : Inv st) (hold : tpend st.table smp.series = ss.pend) (hp : SeriesOK smp.series ss) :
     OpOK st (observeSeries cfg st smp ss) (fun s => if smp.series = s then 1 else 0) := by
   unfold observeSeries
   dsimp only
@@ -126,7 +140,11 @@ theorem observe_ok (cfg : Config V) (st : State V) (smp : Sample V) (h : Inv st)
   · rename_i hnone
     split
     · refine ⟨f1, AllOK.append f2 (fun x hx => by
-        simp only [List.mem_singleton] at hx; subst hx; simp [RecOK, uncheckedRecord]), ?_⟩
+        simp only [List.mem_singleton] at hx; subst hx
+        refine ⟨by simp [Record.weight, Record.members, uncheckedRecord, mkVerdict], ?_, trivial⟩
+        intro m hm
+        simp only [Record.members, uncheckedRecord, List.mem_singleton] at hm
+        subst hm; exact subset_refl _), ?_⟩
       intro s
       have := f3' s
       simp only [acct_append, State.pend] at *
@@ -135,7 +153,8 @@ theorem observe_ok (cfg : Config V) (st : State V) (smp : Sample V) (h : Inv st)
       · simp [uncheckedRecord, Record.series, hs]; omega
     · have hold : tpend r.1.table smp.series = (initSeries (cfg.lookup smp.series) r.1.now).pend := by
         simp [tpend, hnone, initSeries, SeriesState.pend, Pending.count]
-      obtain ⟨o1, o2, o3⟩ := observeSeries_ok cfg r.1 smp _ f1 hold trivial
+      obtain ⟨o1, o2, o3⟩ := observeSeries_ok cfg r.1 smp _ f1 hold
+        ⟨trivial, rfl, fun m hm => by simp [initSeries] at hm⟩
       refine ⟨o1, AllOK.append f2 o2, fun s => ?_⟩
       have := f3' s; have := o3 s; simp only [acct_append] at *; omega
   · rename_i ss hss
@@ -144,7 +163,7 @@ theorem observe_ok (cfg : Config V) (st : State V) (smp : Sample V) (h : Inv st)
     refine ⟨o1, AllOK.append f2 o2, fun s => ?_⟩
     have := f3' s; have := o3 s; simp only [acct_append] at *; omega
 
-theorem tick_ok (cfg : Config V) (st : State V) (t : Int) (h : Inv st) :
+theorem tick_ok (cfg : Config V) (st : State V) (t : Int64) (h : Inv st) :
     OpOK st (tick cfg st t) (fun _ => 0) :=
   fireStaleness_ok cfg { st with now := max st.now t } h
 
@@ -158,34 +177,20 @@ theorem flushSeries_ok (cfg : Config V) (st : State V) (k : UInt64) (h : Inv st)
   · rename_i ss hss
     dsimp only
     have hp := h k ss hss
-    obtain ⟨f1, f2⟩ := flushPending_spec cfg st.now ss hp
-    have hheld : OutOK k (if (flushPending cfg st.now ss).1.heldSuppressed > 0 then
-        [heldRunRecord cfg st.now k (flushPending cfg st.now ss).1] else []) ∧
-        acct k (if (flushPending cfg st.now ss).1.heldSuppressed > 0 then
-        [heldRunRecord cfg st.now k (flushPending cfg st.now ss).1] else []) =
-          ss.heldSuppressed := by
-      rw [flushPending_fst]
-      split
-      · rename_i hpos
-        refine ⟨fun r hr => ?_, ?_⟩
-        · simp only [List.mem_singleton] at hr; subst hr
-          refine ⟨rfl, ?_⟩
-          simp only [RecOK, heldRunRecord, mkVerdict]
-          refine ⟨?_, fun m hm => by cases hm⟩
-          exact hasFlag_or_self_left _ _ summarised_self
-        · simp [heldRunRecord, Record.series, Record.weight, mkVerdict] at hpos ⊢; omega
-      · rename_i hz; exact ⟨OutOK.nil k, by simp at hz ⊢; omega⟩
+    have s1 := (flushPending_stage cfg st.now ss hp).comp
+      (emitHeld_stage cfg st.now (flushPending cfg st.now ss).1
+        (flushPending_stage cfg st.now ss hp).2.2)
     have hold : tpend st.table k = ss.pend := by simp [tpend, hss]
-    obtain ⟨hh1, hh2⟩ := hheld
-    obtain ⟨u1, u2⟩ := update_lemma (d := 0)
-      (ss' := { (flushPending cfg st.now ss).1 with heldSuppressed := 0 }) h hold
-      (OutOK.append f1 hh1)
-      (by
-        simp only [acct_append, f2, flushPending_fst, SeriesState.pend, Pending.count] at hh2 ⊢
-        omega)
-      (by rw [flushPending_fst]; trivial)
-    refine ⟨u1, (OutOK.append f1 hh1).allOK, fun s => ?_⟩
+    obtain ⟨u1, u2⟩ := update_stage h hold s1
+    refine ⟨u1, s1.1.allOK, fun s => ?_⟩
     have := u2 s; simp only [State.pend] at *; simpa using this
+
+theorem emitHeld_zero (cfg : Config V) (now : Int64) (k : UInt64) (ss : SeriesState V) :
+    (emitHeld cfg now k ss).1.heldSuppressed = 0 ∧
+      (emitHeld cfg now k ss).1.pending = ss.pending := by
+  unfold emitHeld; split
+  · simp
+  · rename_i hz; simp at hz ⊢; omega
 
 theorem flushSeries_zero (cfg : Config V) (st : State V) (k : UInt64) :
     (flushSeries cfg st k).1.pend k = 0 ∧
@@ -194,9 +199,12 @@ theorem flushSeries_zero (cfg : Config V) (st : State V) (k : UInt64) :
   split
   · rename_i hnone
     exact ⟨by simp [State.pend, tpend, hnone], fun _ _ => rfl⟩
-  · dsimp only
+  · rename_i ss _
+    dsimp only
     refine ⟨?_, fun s hks => ?_⟩
-    · simp [State.pend, tpend_insert, flushPending_fst, SeriesState.pend, Pending.count]
+    · obtain ⟨z1, z2⟩ := emitHeld_zero cfg st.now k (flushPending cfg st.now ss).1
+      rw [flushPending_fst] at z1 z2
+      simp [State.pend, tpend_insert, SeriesState.pend, z1, z2, flushPending_fst, Pending.count]
     · simp [State.pend, tpend_insert, hks]
 
 theorem forEachSeries_flush_zero (cfg : Config V) :
@@ -236,7 +244,11 @@ theorem flush_ok (cfg : Config V) (st : State V) (h : Inv st) :
 theorem step_ok (cs : Config V × State V) (e : Event V) (h : Inv cs.2) :
     OpOK cs.2 ((step cs e).1.2, (step cs e).2) (fun s => received s [e]) := by
   cases e with
-  | config c => exact ⟨h, allOK_nil, fun s => by simp [step, received]⟩
+  | config c =>
+    simp only [step]
+    split
+    · exact ⟨h, allOK_nil, fun s => by simp [received]⟩
+    · exact ⟨h, allOK_nil, fun s => by simp [received, State.pend]⟩
   | sample x =>
     obtain ⟨a, b, c⟩ := observe_ok cs.1 cs.2 x h
     exact ⟨a, b, fun s => by simpa [step, received] using c s⟩

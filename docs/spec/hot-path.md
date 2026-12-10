@@ -1,6 +1,6 @@
 # Hot-path specification
 
-Version 1 · 10 December 2026 (revision 3: see changelog at the end)
+Version 1 · 10 December 2026 (revision 4: see changelog at the end)
 
 This is the normative definition of the plausibility filter's hot path. The Lean model in `spec/lean`, the Rust crate `plausibility-core` and the Go package `go/core` implement it, and must produce identical output records for every input stream. Where this document and an implementation disagree, the implementation is wrong; where this document and the Lean model disagree, the Lean model is the tie-breaker and this document is fixed.
 
@@ -55,7 +55,7 @@ Note on `max_step`: the subtraction `v - last` is an IEEE operation, which is de
 
 The table also holds global settings: `max_series` (cardinality cap, default 1 048 576) and `global_budget` (samples per window across all series, default `u32::MAX`, meaning off). The global window length is the default configuration's `window_ns`.
 
-**Validation.** A table is invalid if any resolved series configuration has `window_ns <= 0`, `expected_interval_ns <= 0`, `sample_keep == 0`, `budget == 0` or `min > max`, or if `max_series == 0`. An invalid initial table is a construction error. A table published later that is invalid, or whose `threshold_version` is not greater than the current one, is rejected: the current table stays in force and a `rejected_tables` counter increments.
+**Validation.** A table is invalid if any resolved series configuration has `window_ns <= 0`, `expected_interval_ns <= 0`, `sample_keep == 0`, `budget == 0`, `min`, `max` or `max_step` NaN, or `min > max`, or if `max_series == 0`. An invalid initial table is a construction error. A table published later that is invalid, or whose `threshold_version` is not greater than the current one, is rejected: the current table stays in force and a `rejected_tables` counter increments.
 
 ## 3. State
 
@@ -108,7 +108,7 @@ A `Sample` record echoes the sample's fields as received, including its original
 
 **Lag.** A `Run` or `Summary` takes `lag_ms` of the last sample folded into it. A `Missing` record has `lag_ms = 0`.
 
-**Rung.** Every record carries the rung at which it was built (for `Run` and `Summary`, the rung when the pending record was created).
+**Rung.** Every record carries the rung at which it was built (for `Run` and `Summary`, the rung when the pending record was created); a `Missing` record carries the series' current rung. A `Run` built at the sample rung (the held run) has `action = sample`; any other `Run` has `action = dedup`.
 
 **Accounting invariant.** Over any input, for each series, the sum over its emitted `Sample`, `Run` and `Summary` records of `1 + suppressed` equals the number of samples received for it, once all pending runs and summaries are flushed (section 7.5). Samples dropped at the sample rung and not yet accounted for are reported by the next kept `Sample` for that series or by a held run.
 
@@ -205,7 +205,7 @@ Before checks, if `arrival_ns >= window_start_ns + window_ns`, the window rolls,
 3. Flush any pending run or summary (7.5); it keeps the rung it was built at.
 4. Re-choose the rung by de-escalation (7.2). If the rung changes from `sample`, emit the held run if `held_suppressed > 0`.
 
-Then `window_count += 1`. The global window rolls the same way on `global_window_start_ns`, which starts at the first counted sample's arrival floored to the global window length.
+Then `window_count += 1`. The global window rolls the same way on `global_window_start_ns`, which starts at the first counted sample's arrival floored to the global window length. When a new table changes a window length, the existing window keeps its start and the new length applies from then on, for both series and global windows.
 
 ### 7.2 Choosing the rung
 
@@ -227,7 +227,7 @@ Rungs are ordered `pass < dedup < summarise < sample`. Let `target(c)` be:
 - **pass:** emit `Sample` with `action = pass`, or `annotate` if any hazard flag is set.
 - **dedup:** if a pending run exists and the value bit pattern equals the run's value, extend it (`count += 1`, `last_ns = arrival_ns`, OR the flags into the run's flags). Otherwise flush the pending run and start a new run with this sample. Runs are emitted only when flushed.
 - **summarise:** add the sample to the pending summary (create one if none): `count += 1`, `sum = sum + value` (skipping NaN), `min`/`max` by IEEE comparison skipping NaN, `last = value`, `last_ns = arrival_ns`, sketch insert, flags OR-ed. Emitted only when flushed.
-- **sample:** `sample_counter += 1`; if `sample_counter mod sample_keep == 1` (or `sample_keep == 1`), emit `Sample` with `action = sample`, `suppressed = held_suppressed` and flags OR-ed with `held_flags`, then set `held_suppressed = 0`, `held_flags = 0`; otherwise drop it: `held_suppressed += 1` (saturating), `held_flags |= flags`, `held_value = value`, `held_last_ns = arrival_ns`, `held_first_ns = arrival_ns` if `held_suppressed` was 0, `held_lag_ms` = its lag, and emit nothing.
+- **sample:** `sample_counter += 1`; if `sample_counter mod sample_keep == 1` (or `sample_keep == 1`), emit `Sample` with `action = sample`, `suppressed = held_suppressed` and flags OR-ed with `held_flags`, then set `held_suppressed = 0`, `held_flags = 0`; otherwise drop it: if `held_suppressed == u32::MAX`, first emit the held run (so the count never saturates and accounting stays exact); then `held_suppressed += 1`, `held_flags |= flags`, `held_value = value`, `held_last_ns = arrival_ns`, `held_first_ns = arrival_ns` if `held_suppressed` was 0, `held_lag_ms` = its lag, and emit nothing.
 
 Flags that are set on any sample in a run, summary or held run are OR-ed into it, and flags of dropped samples are carried by the next kept sample or the held run, so a hazard is never hidden by load shedding. Every `Run` and `Summary` has `SUMMARISED` set, meaning it is an aggregate record, even when it happens to stand for one sample.
 
@@ -318,3 +318,4 @@ The Lean model proves, and the differential tests check, the following:
 
 - **Revision 2 (10 December 2026).** From simulator review: a future-timestamped sample no longer advances `last_event_ns` (6.8.3); an out-of-order sample neither updates `last_value` (6.8.4) nor triggers the counter-decrease overflow rule (6.2); a gap already reported as missing is not fed into the interval EWMA (6.8.1); `count` in checks is defined as the pre-sample count (6.5a).
 - **Revision 3 (10 December 2026).** From the Lean model: flags of samples dropped at the sample rung are carried in `held_flags` (bug, broke property 5); the held run is fully specified; records carry the rung they were built at and window rolls flush before re-choosing the rung; `-inf` is overflow only; cap uses `>=`; `sample_counter` resets on entering the sample rung; duplicate rule guarded by `has_value`; global window, exact-one-window test, lag of aggregate records, summary arithmetic, cold-flag application, pass/annotate for `UNCHECKED`, and table validation are specified.
+- **Revision 4 (10 December 2026).** NaN bounds are invalid; the held run is emitted early rather than let `held_suppressed` saturate; action and rung of `Run` and `Missing` records, and window-length changes on table replacement, are stated.

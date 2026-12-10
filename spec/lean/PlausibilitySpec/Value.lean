@@ -55,4 +55,28 @@ instance : ValueOps Float where
   nan := Float.ofBits 0x7ff8000000000000
   bits := Float.toBits
 
+/-- The executable value type: a `Float` with the JSON text it was read from (empty for values
+the filter computes). Every operation is the `Float` one; the text is used only to echo input
+values on output, which parses back to the same bits because input conversion is correctly
+rounded. -/
+structure FVal where
+  f : Float
+  text : String := ""
+
+instance : ValueOps FVal where
+  lt a b := decide (a.f < b.f)
+  eq a b := a.f == b.f
+  bitsEq a b := a.f.toBits == b.f.toBits
+  isNaN a := a.f.isNaN
+  isInf a := a.f.isInf
+  signBit a := (a.f.toBits >>> 63) == 1
+  sub a b := ⟨a.f - b.f, ""⟩
+  abs a := ⟨a.f.abs, ""⟩
+  add a b := ⟨a.f + b.f, ""⟩
+  zero := ⟨0.0, ""⟩
+  nan := ⟨Float.ofBits 0x7ff8000000000000, ""⟩
+  bits a := a.f.toBits
+
+instance : Inhabited FVal := ⟨⟨0.0, ""⟩⟩
+
 end Plausibility

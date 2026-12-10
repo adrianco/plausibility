@@ -1,6 +1,6 @@
 import PlausibilitySpec.Types
 /-!
-# The hot-path state machine (hot-path.md sections 5 to 8)
+# The hot-path state machine (hot-path.md revision 3, sections 5 to 8)
 
 `observe`, `tick` and `flush` are pure functions `Config → State → input → State × List Record`.
 Section references are to `docs/spec/hot-path.md`.
@@ -10,11 +10,20 @@ namespace Plausibility
 variable {V : Type} [ValueOps V]
 open ValueOps
 
-/-! ## Verdicts and records (section 8) -/
+/-! ## Table validation (section 2.3) -/
+
+def SeriesConfig.valid (sc : SeriesConfig V) : Bool :=
+  sc.windowNs > 0 && sc.expectedIntervalNs > 0 && sc.sampleKeep != 0 && sc.budget != 0 &&
+  !lt sc.max sc.min
+
+def Config.valid (c : Config V) : Bool :=
+  c.maxSeries != 0 && c.default.valid && c.overrides.fold (fun acc _ sc => acc && sc.valid) true
+
+/-! ## Verdicts and records (sections 4 and 8) -/
 
 /-- Cold-path flags OR-ed into every verdict for the series while `now < cold_valid_until_ns`;
 `UNCHECKED` when the cold path is enabled and its results have expired. -/
-def coldPart (cfg : Config V) (sc : SeriesConfig V) (now : Int) : Flags :=
+def coldPart (cfg : Config V) (sc : SeriesConfig V) (now : Int64) : Flags :=
   bitIf (decide (now < sc.coldValidUntilNs)) (sc.coldFlags &&& Flag.COLD_MASK) |||
   bitIf (cfg.coldEnabled && decide (now ≥ sc.coldValidUntilNs)) Flag.UNCHECKED
 
@@ -23,52 +32,59 @@ def mkVerdict (cfg : Config V) (flags : Flags) (action : Action) (suppressed lag
   { confidence := confidence flags, action, flags, suppressed, lagMs := lag, rung,
     thresholdVersion := cfg.version }
 
-def runRecord (cfg : Config V) (now : Int) (rung : Rung) (r : Run V) : Record V :=
-  ⟨.run r, mkVerdict cfg (r.flags ||| coldPart cfg (cfg.lookup r.series) now) .dedup
-    (r.count - 1) r.lagMs rung⟩
+/-- A run: `action = dedup`, or `sample` for a held run (built at the sample rung). -/
+def runRecord (cfg : Config V) (now : Int64) (r : Run V) : Record V :=
+  ⟨.run r, mkVerdict cfg (r.flags ||| coldPart cfg (cfg.lookup r.series) now)
+    (if r.rung = .sample then .sample else .dedup) (r.count - 1) r.lagMs r.rung⟩
 
-def summaryRecord (cfg : Config V) (now : Int) (rung : Rung) (s : Summary V) : Record V :=
+def summaryRecord (cfg : Config V) (now : Int64) (s : Summary V) : Record V :=
   ⟨.summary s, mkVerdict cfg (s.flags ||| coldPart cfg (cfg.lookup s.series) now) .summarise
-    (s.count - 1) s.lagMs rung⟩
+    (s.count - 1) s.lagMs s.rung⟩
 
-/-- `lag_ms` of a record not derived from a sample is 0 (see README, ambiguity A6). -/
-def missingRecord (cfg : Config V) (now : Int) (series : UInt64) (deadline : Int)
+def missingRecord (cfg : Config V) (now : Int64) (series : UInt64) (deadline : Int64)
     (rung : Rung) : Record V :=
   ⟨.missing series deadline,
     mkVerdict cfg (Flag.MISSING ||| coldPart cfg (cfg.lookup series) now) .missing 0 0 rung⟩
 
 /-- A `Sample` record at rung pass (`kept = false`) or sample (`kept = true`). -/
-def sampleRecord (cfg : Config V) (sc : SeriesConfig V) (now : Int) (smp : Sample V)
-    (flags : Flags) (kept : Bool) (suppressed lag : Nat) (rung : Rung) : Record V :=
+def sampleRecord (cfg : Config V) (sc : SeriesConfig V) (now : Int64) (smp : Sample V)
+    (flags : Flags) (kept : Bool) (suppressed lag : Nat) (rung : Rung)
+    (members : List (Member V)) : Record V :=
   let f := flags ||| coldPart cfg sc now
   let action := if kept then Action.sample
     else if hasFlag f Flag.HAZARDS then Action.annotate else Action.pass
-  ⟨.sample smp, mkVerdict cfg f action suppressed lag rung⟩
+  ⟨.sample smp members, mkVerdict cfg f action suppressed lag rung⟩
 
 /-- Section 5 step 2: a new series beyond the cardinality cap. -/
 def uncheckedRecord (cfg : Config V) (smp : Sample V) (lag : Nat) : Record V :=
-  ⟨.sample smp, mkVerdict cfg Flag.UNCHECKED .pass 0 lag .pass⟩
+  ⟨.sample smp [⟨smp, Flag.UNCHECKED⟩], mkVerdict cfg Flag.UNCHECKED .pass 0 lag .pass⟩
 
-/-- Section 7.5: the `Run` emitted by `flush()` for samples held at the sample rung. -/
-def heldRunRecord (cfg : Config V) (now : Int) (s : UInt64) (ss : SeriesState V) : Record V :=
-  let r : Run V := { series := s, value := ss.lastValue, count := ss.heldSuppressed,
-                     firstNs := ss.lastArrivalNs, lastNs := ss.lastArrivalNs,
-                     flags := Flag.SUMMARISED, lagMs := 0, members := [] }
-  ⟨.run r, mkVerdict cfg (Flag.SUMMARISED ||| coldPart cfg (cfg.lookup s) now) .sample
-    (r.count - 1) 0 ss.rung⟩
+/-- The held run of section 4. -/
+def heldRun (s : UInt64) (ss : SeriesState V) : Run V :=
+  { series := s, value := ss.heldValue, count := ss.heldSuppressed,
+    firstNs := ss.heldFirstNs, lastNs := ss.heldLastNs,
+    flags := ss.heldFlags ||| Flag.SUMMARISED, lagMs := ss.heldLagMs, rung := .sample,
+    members := ss.heldMembers }
+
+/-- Emit the held run if `held_suppressed > 0`, resetting `held_suppressed` and `held_flags`. -/
+def emitHeld (cfg : Config V) (now : Int64) (s : UInt64) (ss : SeriesState V) :
+    SeriesState V × List (Record V) :=
+  if ss.heldSuppressed > 0 then
+    ({ ss with heldSuppressed := 0, heldFlags := 0, heldMembers := [] },
+      [runRecord cfg now (heldRun s ss)])
+  else (ss, [])
 
 /-! ## Flush of a pending record (section 7.5) -/
 
-def flushPending (cfg : Config V) (now : Int) (ss : SeriesState V) :
+def flushPending (cfg : Config V) (now : Int64) (ss : SeriesState V) :
     SeriesState V × List (Record V) :=
   match ss.pending with
   | .none => (ss, [])
-  | .run r => ({ ss with pending := .none }, [runRecord cfg now ss.rung r])
-  | .summary s => ({ ss with pending := .none }, [summaryRecord cfg now ss.rung s])
+  | .run r => ({ ss with pending := .none }, [runRecord cfg now r])
+  | .summary s => ({ ss with pending := .none }, [summaryRecord cfg now s])
 
 /-! ## Iterating over a list of series -/
 
-/-- Apply `f` to each series in order, concatenating outputs. -/
 def forEachSeries (f : State V → UInt64 → State V × List (Record V)) :
     State V → List UInt64 → State V × List (Record V)
   | st, [] => (st, [])
@@ -79,18 +95,19 @@ def forEachSeries (f : State V → UInt64 → State V × List (Record V)) :
 
 /-! ## Missing updates (section 6.1) -/
 
-/-- Fire staleness for one series: flush its pending record, then emit `Missing`. -/
+/-- Fire staleness for one series: flush its pending record and held run, then `Missing`. -/
 def fireOne (cfg : Config V) (st : State V) (s : UInt64) : State V × List (Record V) :=
   match st.table[s]? with
   | none => (st, [])
   | some ss =>
     if decide (ss.deadlineNs ≤ st.now) && !ss.missingReported then
-      let r := flushPending cfg st.now ss
-      let ss2 := { r.1 with missingReported := true }
+      let r1 := flushPending cfg st.now ss
+      let r2 := emitHeld cfg st.now s r1.1
+      let ss2 := { r2.1 with missingReported := true }
       let table := st.table
       let st := { st with table := (∅ : Std.HashMap UInt64 (SeriesState V)) }
       ({ st with table := table.insert s ss2 },
-        r.2 ++ [missingRecord cfg st.now s ss.deadlineNs ss2.rung])
+        r1.2 ++ r2.2 ++ [missingRecord cfg st.now s ss.deadlineNs ss2.rung])
     else (st, [])
 
 /-- Reference definition of the series due to fire: every series with `deadline_ns <= now`
@@ -102,8 +119,8 @@ def refDue (st : State V) : List UInt64 :=
   (due.mergeSort (fun a b => cmpDeadline a b != .gt)).map (·.2)
 
 /-- Pop index entries with `deadline <= now` in ascending order (the timer-wheel stand-in). -/
-def collectDue (now : Int) : Nat → DeadlineIndex → List (Int × UInt64) →
-    DeadlineIndex × List (Int × UInt64)
+def collectDue (now : Int64) : Nat → DeadlineIndex → List (Int64 × UInt64) →
+    DeadlineIndex × List (Int64 × UInt64)
   | 0, idx, acc => (idx, acc.reverse)
   | n + 1, idx, acc =>
     match idx.min? with
@@ -114,10 +131,15 @@ def collectDue (now : Int) : Nat → DeadlineIndex → List (Int × UInt64) →
 def fireStaleness (cfg : Config V) (st : State V) : State V × List (Record V) :=
   if st.referenceStaleness then forEachSeries (fireOne cfg) st (refDue st)
   else
-    let r := collectDue st.now st.index.size st.index []
-    forEachSeries (fireOne cfg) { st with index := r.1 } (r.2.map (·.2))
+    match st.index.min? with
+    | some e =>
+      if decide (e.1 ≤ st.now) then
+        let r := collectDue st.now st.index.size st.index []
+        forEachSeries (fireOne cfg) { st with index := r.1 } (r.2.map (·.2))
+      else (st, [])
+    | none => (st, [])
 
-/-! ## Spike ladder windows and rungs (section 7.1, 7.2) -/
+/-! ## Spike ladder windows and rungs (sections 7.1, 7.2) -/
 
 def target (budget c : Nat) : Rung :=
   if c ≤ budget then .pass
@@ -125,33 +147,48 @@ def target (budget c : Nat) : Rung :=
   else if c ≤ 16 * budget then .summarise
   else .sample
 
-/-- Window roll: if a window has ended, roll it, re-choose the rung, flush the pending record. -/
-def rollWindow (cfg : Config V) (sc : SeriesConfig V) (now arr : Int) (ss : SeriesState V) :
-    SeriesState V × List (Record V) :=
+/-- Set the rung; on entering the sample rung, `sample_counter = 0`. -/
+def setRung (ss : SeriesState V) (r : Rung) : SeriesState V :=
+  if r = .sample && ss.rung ≠ .sample then { ss with rung := r, sampleCounter := 0 }
+  else { ss with rung := r }
+
+/-- Emit the held run if the series has just left the sample rung. -/
+def leaveSample (cfg : Config V) (now : Int64) (s : UInt64) (wasSample : Bool)
+    (ss : SeriesState V) : SeriesState V × List (Record V) :=
+  if wasSample && ss.rung ≠ .sample then emitHeld cfg now s ss else (ss, [])
+
+/-- Section 7.1 window roll: new start and previous count; flush the pending record; then
+de-escalate, emitting the held run when leaving the sample rung. -/
+def rollWindow (cfg : Config V) (sc : SeriesConfig V) (s : UInt64) (now arr : Int64)
+    (ss : SeriesState V) : SeriesState V × List (Record V) :=
   if decide (arr ≥ satAdd ss.windowStartNs sc.windowNs) then
-    -- exactly one window elapsed: start + w <= arr < start + 2w
-    let prev := if decide (arr < satAdd ss.windowStartNs (satMul 2 sc.windowNs))
-      then ss.windowCount else 0
-    let ss1 := { ss with prevWindowCount := prev, windowCount := 0,
-                         windowStartNs := floorTo arr sc.windowNs,
-                         rung := Rung.max (target sc.budget prev) ss.rung.down }
-    flushPending cfg now ss1
+    let newStart := floorTo arr sc.windowNs
+    let prev := if newStart == satAdd ss.windowStartNs sc.windowNs then ss.windowCount else 0
+    let ss1 := { ss with prevWindowCount := prev, windowCount := 0, windowStartNs := newStart }
+    let r1 := flushPending cfg now ss1
+    let newRung := Rung.max (target sc.budget prev) r1.1.rung.down
+    let r2 := leaveSample cfg now s (r1.1.rung = .sample) (setRung r1.1 newRung)
+    (r2.1, r1.2 ++ r2.2)
   else (ss, [])
 
 /-- Escalation within a window: flush the old rung's pending record, then raise the rung. -/
-def escalate (cfg : Config V) (sc : SeriesConfig V) (now : Int) (ss : SeriesState V) :
+def escalate (cfg : Config V) (sc : SeriesConfig V) (now : Int64) (ss : SeriesState V) :
     SeriesState V × List (Record V) :=
   let t := target sc.budget ss.windowCount
   if t.toNat > ss.rung.toNat then
     let r := flushPending cfg now ss
-    ({ r.1 with rung := t }, r.2)
+    (setRung r.1 t, r.2)
   else (ss, [])
 
-/-- The global window, rolled the same way with the default `window_ns`. -/
+/-- The global window: length is the default `window_ns`; it starts at the first counted
+sample's arrival floored. -/
 def rollGlobal (cfg : Config V) (st : State V) : State V :=
   let w := cfg.default.windowNs
-  let st := if decide (st.now ≥ satAdd st.globalWindowStartNs w)
-    then { st with globalWindowStartNs := floorTo st.now w, globalWindowCount := 0 } else st
+  let st :=
+    if !st.globalStarted || decide (st.now ≥ satAdd st.globalWindowStartNs w) then
+      { st with globalStarted := true, globalWindowStartNs := floorTo st.now w,
+                globalWindowCount := 0 }
+    else st
   { st with globalWindowCount := satU32 (st.globalWindowCount + 1) }
 
 /-! ## Checks (sections 6.2 to 6.7) -/
@@ -159,9 +196,9 @@ def rollGlobal (cfg : Config V) (st : State V) : State V :=
 def outOfOrderB (pre : SeriesState V) (smp : Sample V) : Bool :=
   (smp.seq != 0 && pre.lastSeq != 0 && decide (smp.seq ≤ pre.lastSeq)) ||
   decide (smp.eventNs < pre.lastEventNs) ||
-  (decide (smp.eventNs = pre.lastEventNs) && bitsEq smp.value pre.lastValue)
+  (decide (smp.eventNs = pre.lastEventNs) && pre.hasValue && bitsEq smp.value pre.lastValue)
 
-/-- Section 6.2 (revision 2: the counter-decrease rule applies only when not out of order). -/
+/-- Section 6.2 (the counter-decrease rule applies only when not out of order). -/
 def overflowB (sc : SeriesConfig V) (pre : SeriesState V) (smp : Sample V) : Bool :=
   let v := smp.value
   (!isNaN v && lt sc.max v) ||
@@ -171,12 +208,13 @@ def overflowB (sc : SeriesConfig V) (pre : SeriesState V) (smp : Sample V) : Boo
   (sc.kind == .counter && lt v zero)
 
 /-- The future-timestamp condition of 6.3. -/
-def futureB (sc : SeriesConfig V) (smp : Sample V) (arr : Int) : Bool :=
+def futureB (sc : SeriesConfig V) (smp : Sample V) (arr : Int64) : Bool :=
   decide (smp.eventNs > satAdd arr sc.futureToleranceNs)
 
-def corruptB (sc : SeriesConfig V) (pre : SeriesState V) (smp : Sample V) (arr : Int) : Bool :=
+def corruptB (sc : SeriesConfig V) (pre : SeriesState V) (smp : Sample V) (arr : Int64) :
+    Bool :=
   isNaN smp.value ||
-  (lt smp.value sc.min && sc.kind != .counter) ||
+  (lt smp.value sc.min && sc.kind != .counter && !isInf smp.value) ||
   (sc.kind == .gauge && pre.hasValue && isFinite pre.lastValue && isFinite smp.value &&
     lt sc.maxStep (ValueOps.abs (ValueOps.sub smp.value pre.lastValue))) ||
   futureB sc smp arr
@@ -184,23 +222,24 @@ def corruptB (sc : SeriesConfig V) (pre : SeriesState V) (smp : Sample V) (arr :
 def tooRapidB (cfg : Config V) (sc : SeriesConfig V) (wc gc : Nat) : Bool :=
   decide (wc > sc.budget) || decide (gc > cfg.globalBudget)
 
-def delayedB (sc : SeriesConfig V) (pre : SeriesState V) (lag : Int) : Bool :=
+def delayedB (sc : SeriesConfig V) (pre : SeriesState V) (lag : Int64) : Bool :=
   decide (pre.count ≥ sc.warmup) &&
-  decide (lag > max sc.lagFloorNs (satMul sc.lagFactor pre.lagEwmaNs))
+  decide (lag > max sc.lagFloorNs (satMul (Int64.ofNat sc.lagFactor) pre.lagEwmaNs))
 
-/-- `interval_ewma_ns` after section 6.8 step 1 (revision 2: a gap already reported missing is
-not fed into the estimate). -/
-def intervalAfter (pre : SeriesState V) (arr : Int) : Int :=
-  if pre.count > 0 && !pre.missingReported then ewma pre.intervalEwmaNs (satSub arr pre.lastArrivalNs) EWMA_SHIFT
+/-- `interval_ewma_ns` after section 6.8 step 1 (a gap already reported missing is not fed
+into the estimate). -/
+def intervalAfter (pre : SeriesState V) (arr : Int64) : Int64 :=
+  if pre.count > 0 && !pre.missingReported then
+    ewma3 pre.intervalEwmaNs (satSub arr pre.lastArrivalNs)
   else pre.intervalEwmaNs
 
 /-- `count` after section 6.8 step 5 (`u64`, saturating). -/
 def countAfter (pre : SeriesState V) : Nat := satU64 (pre.count + 1)
 
 /-- Section 6.6, with the updated EWMA and (6.5a) the pre-sample count. -/
-def infrequentB (sc : SeriesConfig V) (pre : SeriesState V) (arr : Int) : Bool :=
+def infrequentB (sc : SeriesConfig V) (pre : SeriesState V) (arr : Int64) : Bool :=
   decide (pre.count ≥ sc.warmup) &&
-  decide (intervalAfter pre arr > satMul sc.infrequentFactor sc.expectedIntervalNs)
+  decide (intervalAfter pre arr > satMul (Int64.ofNat sc.infrequentFactor) sc.expectedIntervalNs)
 
 def mkFlags (missing overflow corrupt ooo rapid infrequent delayed : Bool) : Flags :=
   bitIf missing Flag.MISSING ||| bitIf overflow Flag.OVERFLOW ||| bitIf corrupt Flag.CORRUPT |||
@@ -210,44 +249,46 @@ def mkFlags (missing overflow corrupt ooo rapid infrequent delayed : Bool) : Fla
 /-- The hot-path flags of a sample, computed against the series state `pre` before the
 sample, with window counts `wc` (series) and `gc` (global) after the roll and increment. -/
 def hotFlags (cfg : Config V) (sc : SeriesConfig V) (pre : SeriesState V) (smp : Sample V)
-    (arr : Int) (wc gc : Nat) : Flags :=
+    (arr : Int64) (wc gc : Nat) : Flags :=
   mkFlags pre.missingReported (overflowB sc pre smp) (corruptB sc pre smp arr)
     (outOfOrderB pre smp) (tooRapidB cfg sc wc gc) (infrequentB sc pre arr)
     (delayedB sc pre (satSub arr smp.eventNs))
 
-/-! ## State update (section 6.8, revision 2) -/
+/-! ## State update (section 6.8) -/
 
-def updateState (sc : SeriesConfig V) (pre : SeriesState V) (smp : Sample V) (arr : Int)
+def updateState (sc : SeriesConfig V) (pre : SeriesState V) (smp : Sample V) (arr : Int64)
     (delayed ooo : Bool) : SeriesState V :=
   let lag := satSub arr smp.eventNs
   { pre with
     intervalEwmaNs := intervalAfter pre arr
-    lagEwmaNs := if delayed then pre.lagEwmaNs else ewma pre.lagEwmaNs (max lag 0) EWMA_SHIFT
+    lagEwmaNs := if delayed then pre.lagEwmaNs else ewma3 pre.lagEwmaNs (max lag 0)
     lastEventNs := if ooo || futureB sc smp arr then pre.lastEventNs else smp.eventNs
     lastSeq := if !ooo && smp.seq != 0 then smp.seq else pre.lastSeq
     lastValue := if isNaN smp.value || ooo then pre.lastValue else smp.value
     hasValue := if isNaN smp.value || ooo then pre.hasValue else true
     lastArrivalNs := arr
     count := countAfter pre
-    deadlineNs := satAdd arr (satMul sc.staleFactor sc.expectedIntervalNs)
+    deadlineNs := satAdd arr (satMul (Int64.ofNat sc.staleFactor) sc.expectedIntervalNs)
     missingReported := false }
 
 /-! ## Records per rung (section 7.3) -/
 
-def Run.start (smp : Sample V) (arr : Int) (flags : Flags) (lag : Nat) : Run V :=
+def Run.start (smp : Sample V) (arr : Int64) (flags : Flags) (lag : Nat) (rung : Rung) :
+    Run V :=
   { series := smp.series, value := smp.value, count := 1, firstNs := arr, lastNs := arr,
-    flags := flags ||| Flag.SUMMARISED, lagMs := lag, members := [⟨smp, flags⟩] }
+    flags := flags ||| Flag.SUMMARISED, lagMs := lag, rung, members := [⟨smp, flags⟩] }
 
-def Run.extend (r : Run V) (smp : Sample V) (arr : Int) (flags : Flags) (lag : Nat) : Run V :=
+def Run.extend (r : Run V) (smp : Sample V) (arr : Int64) (flags : Flags) (lag : Nat) :
+    Run V :=
   { r with count := r.count + 1, lastNs := arr, flags := r.flags ||| flags, lagMs := lag,
            members := ⟨smp, flags⟩ :: r.members }
 
-def Summary.empty (series : UInt64) (arr : Int) : Summary V :=
+def Summary.empty (series : UInt64) (arr : Int64) (rung : Rung) : Summary V :=
   { series, count := 0, sum := zero, min := nan, max := nan, last := nan,
-    firstNs := arr, lastNs := arr, sketch := {}, flags := Flag.SUMMARISED, lagMs := 0,
+    firstNs := arr, lastNs := arr, sketch := {}, flags := Flag.SUMMARISED, lagMs := 0, rung,
     members := [] }
 
-def Summary.add (s : Summary V) (smp : Sample V) (arr : Int) (flags : Flags) (lag : Nat) :
+def Summary.add (s : Summary V) (smp : Sample V) (arr : Int64) (flags : Flags) (lag : Nat) :
     Summary V :=
   let v := smp.value
   { s with
@@ -258,22 +299,39 @@ def Summary.add (s : Summary V) (smp : Sample V) (arr : Int) (flags : Flags) (la
     last := v, lastNs := arr, sketch := s.sketch.insert v, flags := s.flags ||| flags,
     lagMs := lag, members := ⟨smp, flags⟩ :: s.members }
 
-def startRun (cfg : Config V) (now arr : Int) (smp : Sample V) (flags : Flags) (lag : Nat)
+def startRun (cfg : Config V) (now arr : Int64) (smp : Sample V) (flags : Flags) (lag : Nat)
     (ss : SeriesState V) : SeriesState V × List (Record V) :=
   let r := flushPending cfg now ss
-  ({ r.1 with pending := .run (Run.start smp arr flags lag) }, r.2)
+  ({ r.1 with pending := .run (Run.start smp arr flags lag ss.rung) }, r.2)
 
-def startSummary (cfg : Config V) (now arr : Int) (smp : Sample V) (flags : Flags) (lag : Nat)
-    (ss : SeriesState V) : SeriesState V × List (Record V) :=
+def startSummary (cfg : Config V) (now arr : Int64) (smp : Sample V) (flags : Flags)
+    (lag : Nat) (ss : SeriesState V) : SeriesState V × List (Record V) :=
   let r := flushPending cfg now ss
-  ({ r.1 with pending := .summary ((Summary.empty smp.series arr).add smp arr flags lag) }, r.2)
+  ({ r.1 with pending :=
+      .summary ((Summary.empty smp.series arr ss.rung).add smp arr flags lag) }, r.2)
 
-def ladder (cfg : Config V) (sc : SeriesConfig V) (now arr : Int) (smp : Sample V)
+/-- Emit a `Sample` record that also accounts for the held samples (their flags OR-ed in),
+and reset the held state. At the pass rung nothing is held (it is emitted on leaving the
+sample rung), so this is the plain pass/annotate record there. -/
+def emitSample (cfg : Config V) (sc : SeriesConfig V) (now : Int64) (smp : Sample V)
+    (flags : Flags) (kept : Bool) (lag : Nat) (ss : SeriesState V) :
+    SeriesState V × List (Record V) :=
+  ({ ss with heldSuppressed := 0, heldFlags := 0, heldMembers := [] },
+    [sampleRecord cfg sc now smp (flags ||| ss.heldFlags) kept ss.heldSuppressed lag ss.rung
+      (⟨smp, flags⟩ :: ss.heldMembers)])
+
+/-- Drop a sample at the sample rung, holding it for later accounting. -/
+def holdSample (smp : Sample V) (arr : Int64) (flags : Flags) (lag : Nat)
+    (ss : SeriesState V) : SeriesState V :=
+  { ss with heldSuppressed := ss.heldSuppressed + 1, heldFlags := ss.heldFlags ||| flags,
+            heldValue := smp.value, heldLastNs := arr,
+            heldFirstNs := if ss.heldSuppressed == 0 then arr else ss.heldFirstNs,
+            heldLagMs := lag, heldMembers := ⟨smp, flags⟩ :: ss.heldMembers }
+
+def ladder (cfg : Config V) (sc : SeriesConfig V) (now arr : Int64) (smp : Sample V)
     (flags : Flags) (lag : Nat) (ss : SeriesState V) : SeriesState V × List (Record V) :=
   match ss.rung with
-  | .pass =>
-    ({ ss with heldSuppressed := 0 },
-      [sampleRecord cfg sc now smp flags false ss.heldSuppressed lag ss.rung])
+  | .pass => emitSample cfg sc now smp flags false lag ss
   | .dedup =>
     match ss.pending with
     | .run r =>
@@ -287,21 +345,22 @@ def ladder (cfg : Config V) (sc : SeriesConfig V) (now arr : Int) (smp : Sample 
     | _ => startSummary cfg now arr smp flags lag ss
   | .sample =>
     let c := satU32 (ss.sampleCounter + 1)
+    let ss := { ss with sampleCounter := c }
     if sc.sampleKeep == 1 || c % sc.sampleKeep == 1 then
-      ({ ss with sampleCounter := c, heldSuppressed := 0 },
-        [sampleRecord cfg sc now smp flags true ss.heldSuppressed lag ss.rung])
-    else
-      ({ ss with sampleCounter := c, heldSuppressed := ss.heldSuppressed + 1 }, [])
+      emitSample cfg sc now smp flags true lag ss
+    else (holdSample smp arr flags lag ss, [])
 
 /-! ## Per-sample procedure (section 5) -/
 
-def initSeries (sc : SeriesConfig V) (arr : Int) : SeriesState V :=
-  { count := 0, lastEventNs := I64_MIN, lastArrivalNs := arr, lastSeq := 0,
+def initSeries (sc : SeriesConfig V) (arr : Int64) : SeriesState V :=
+  { count := 0, lastEventNs := Int64.minValue, lastArrivalNs := arr, lastSeq := 0,
     lastValue := nan, hasValue := false, intervalEwmaNs := sc.expectedIntervalNs,
-    lagEwmaNs := 0, deadlineNs := satAdd arr (satMul sc.staleFactor sc.expectedIntervalNs),
+    lagEwmaNs := 0,
+    deadlineNs := satAdd arr (satMul (Int64.ofNat sc.staleFactor) sc.expectedIntervalNs),
     missingReported := false, windowStartNs := floorTo arr sc.windowNs, windowCount := 0,
     prevWindowCount := 0, rung := .pass, pending := .none, sampleCounter := 0,
-    heldSuppressed := 0 }
+    heldSuppressed := 0, heldFlags := 0, heldValue := nan, heldFirstNs := 0, heldLastNs := 0,
+    heldLagMs := 0, heldMembers := [] }
 
 /-- Result of the per-series part of `observe`. -/
 structure SeriesStep (V : Type) where
@@ -312,10 +371,10 @@ structure SeriesStep (V : Type) where
   /-- the state the checks were evaluated against -/
   pre : SeriesState V
 
-/-- Window roll, escalation, checks, state update and ladder for one sample of a series. -/
-def processSeries (cfg : Config V) (sc : SeriesConfig V) (now : Int) (gc : Nat)
+/-- Window roll, escalation, checks, state update and ladder for one sample of series `s`. -/
+def processSeries (cfg : Config V) (sc : SeriesConfig V) (now : Int64) (gc : Nat)
     (smp : Sample V) (ss0 : SeriesState V) : SeriesStep V :=
-  let r1 := rollWindow cfg sc now now ss0
+  let r1 := rollWindow cfg sc smp.series now now ss0
   let ss2 := { r1.1 with windowCount := satU32 (r1.1.windowCount + 1) }
   let r3 := escalate cfg sc now ss2
   let pre := r3.1
@@ -331,7 +390,8 @@ def observeSeries (cfg : Config V) (st : State V) (smp : Sample V) (ss : SeriesS
   let r := processSeries cfg (cfg.lookup smp.series) st.now st.globalWindowCount smp ss
   let table := st.table
   let index := st.index
-  let st := { st with table := (∅ : Std.HashMap UInt64 (SeriesState V)), index := (∅ : DeadlineIndex) }
+  let st := { st with table := (∅ : Std.HashMap UInt64 (SeriesState V)),
+                      index := (∅ : DeadlineIndex) }
   ({ st with table := table.insert smp.series r.ss,
              index := (index.erase (ss.deadlineNs, smp.series)).insert
                         (r.ss.deadlineNs, smp.series) }, r.out)
@@ -342,7 +402,7 @@ def observe (cfg : Config V) (st : State V) (smp : Sample V) : State V × List (
   let st := r.1
   match st.table[smp.series]? with
   | none =>
-    if st.table.size == cfg.maxSeries then
+    if st.table.size ≥ cfg.maxSeries then
       ({ st with overflowSeries := st.overflowSeries + 1 },
         r.2 ++ [uncheckedRecord cfg smp (lagMs (satSub st.now smp.eventNs))])
     else
@@ -354,27 +414,30 @@ def observe (cfg : Config V) (st : State V) (smp : Sample V) : State V × List (
 
 /-! ## Tick and flush (sections 2.2, 7.5) -/
 
-def tick (cfg : Config V) (st : State V) (nowNs : Int) : State V × List (Record V) :=
+def tick (cfg : Config V) (st : State V) (nowNs : Int64) : State V × List (Record V) :=
   fireStaleness cfg { st with now := max st.now nowNs }
 
-/-- Final flush of one series: its pending record, then a `Run` for held samples. -/
+/-- Final flush of one series: its pending record, then the held run. -/
 def flushSeries (cfg : Config V) (st : State V) (s : UInt64) : State V × List (Record V) :=
   match st.table[s]? with
   | none => (st, [])
   | some ss =>
-    let r := flushPending cfg st.now ss
-    let o2 := if r.1.heldSuppressed > 0 then [heldRunRecord cfg st.now s r.1] else []
+    let r1 := flushPending cfg st.now ss
+    let r2 := emitHeld cfg st.now s r1.1
     let table := st.table
     let st := { st with table := (∅ : Std.HashMap UInt64 (SeriesState V)) }
-    ({ st with table := table.insert s { r.1 with heldSuppressed := 0 } }, r.2 ++ o2)
+    ({ st with table := table.insert s r2.1 }, r1.2 ++ r2.2)
 
 def flush (cfg : Config V) (st : State V) : State V × List (Record V) :=
   forEachSeries (flushSeries cfg) st (st.table.keys.mergeSort (fun a b => decide (a ≤ b)))
 
 /-! ## Event streams -/
 
+/-- A later table replaces the current one only if it is valid and newer (section 2.3). -/
 def step (cs : Config V × State V) : Event V → (Config V × State V) × List (Record V)
-  | .config c => ((c, cs.2), [])
+  | .config c =>
+    if c.valid && decide (c.version > cs.1.version) then ((c, cs.2), [])
+    else ((cs.1, { cs.2 with rejectedTables := cs.2.rejectedTables + 1 }), [])
   | .sample s => let r := observe cs.1 cs.2 s; ((cs.1, r.1), r.2)
   | .tick t => let r := tick cs.1 cs.2 t; ((cs.1, r.1), r.2)
   | .flush => let r := flush cs.1 cs.2; ((cs.1, r.1), r.2)

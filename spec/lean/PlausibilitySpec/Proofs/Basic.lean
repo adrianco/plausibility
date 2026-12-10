@@ -52,15 +52,25 @@ def memberValues (ms : List (Member V)) : List V := ms.reverse.map (·.sample.va
 def foldSum (vs : List V) : V :=
   (vs.filter (fun v => !isNaN v)).foldl (fun acc v => add acc v) zero
 
-/-- Properties of an emitted record (section 10 (5), (6)). -/
+/-- The samples a record accounts for (ghost): itself and the dropped samples it reports for
+a `Sample`; the folded samples for a `Run` (including a held run) or `Summary`; none for
+`Missing`. -/
+def Record.members : Record V → List (Member V)
+  | ⟨.sample _ ms, _⟩ => ms
+  | ⟨.run x, _⟩ => x.members
+  | ⟨.summary x, _⟩ => x.members
+  | ⟨.missing _ _, _⟩ => []
+
+/-- Properties of an emitted record (section 10 (5), (6)): it stands for exactly its members
+(`1 + suppressed` is their number), every flag of every member is in its verdict, every run
+and summary is `SUMMARISED`, and a summary's `count` and `sum` are exact. -/
 def RecOK (r : Record V) : Prop :=
+  r.weight = r.members.length ∧
+  (∀ m ∈ r.members, Flags.subset m.flags r.verdict.flags) ∧
   match r.body with
-  | .run x =>
-    hasFlag r.verdict.flags Flag.SUMMARISED ∧
-    ∀ m ∈ x.members, Flags.subset m.flags r.verdict.flags
+  | .run _ => hasFlag r.verdict.flags Flag.SUMMARISED
   | .summary x =>
     hasFlag r.verdict.flags Flag.SUMMARISED ∧
-    (∀ m ∈ x.members, Flags.subset m.flags r.verdict.flags) ∧
     x.count = x.members.length ∧ x.sum = foldSum (memberValues x.members)
   | _ => True
 
@@ -78,6 +88,12 @@ def PendOK (k : UInt64) : Pending V → Prop
   | .run x => RunOK k x
   | .summary x => SumOK k x
 
+/-- The per-series invariant: the pending record is well formed, and the held samples are
+exactly `held_suppressed` many with their flags in `held_flags`. -/
+def SeriesOK (k : UInt64) (ss : SeriesState V) : Prop :=
+  PendOK k ss.pending ∧ ss.heldMembers.length = ss.heldSuppressed ∧
+  ∀ m ∈ ss.heldMembers, Flags.subset m.flags ss.heldFlags
+
 /-- Every record in `out` belongs to series `k` and satisfies `RecOK`. -/
 def OutOK (k : UInt64) (out : List (Record V)) : Prop :=
   ∀ r ∈ out, r.series = k ∧ RecOK r
@@ -86,7 +102,7 @@ def OutOK (k : UInt64) (out : List (Record V)) : Prop :=
 def AllOK (out : List (Record V)) : Prop := ∀ r ∈ out, RecOK r
 
 /-- The state invariant: every pending record is well formed for its key. -/
-def Inv (st : State V) : Prop := ∀ s ss, st.table[s]? = some ss → PendOK s ss.pending
+def Inv (st : State V) : Prop := ∀ s ss, st.table[s]? = some ss → SeriesOK s ss
 
 /-! ## Flag bit lemmas (bitwise, by `UInt16 → BitVec` extensionality; kernel-checked) -/
 
@@ -152,6 +168,20 @@ theorem hasFlag_or_self_left (a f : Flags) (h : hasFlag f f = true) :
     simp only [UInt16.toBitVec_or, BitVec.getLsbD_or, Bool.or_comm]]
 
 theorem summarised_self : hasFlag Flag.SUMMARISED Flag.SUMMARISED = true := by decide
+
+theorem subset_refl (a : Flags) : Flags.subset a a := by
+  unfold Flags.subset
+  apply flags_ext; intro i _
+  simp only [UInt16.toBitVec_and, BitVec.getLsbD_and, Bool.and_self]
+
+theorem subset_trans {a b c : Flags} (h1 : Flags.subset a b) (h2 : Flags.subset b c) :
+    Flags.subset a c := by
+  unfold Flags.subset at *
+  apply flags_ext; intro i _
+  have g1 := flags_bit h1 i
+  have g2 := flags_bit h2 i
+  simp only [UInt16.toBitVec_and, BitVec.getLsbD_and] at g1 g2 ⊢
+  cases ha : a.toBitVec.getLsbD i <;> cases hb : b.toBitVec.getLsbD i <;> simp_all
 
 theorem subset_hasFlag {a b : Flags} (f : Flags) (h : Flags.subset a b)
     (ha : hasFlag a f = true) : hasFlag b f = true := by

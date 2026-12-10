@@ -47,50 +47,54 @@ def ofDecimal (neg : Bool) (M : Nat) (E : Int) : Float :=
     if M == 0 then 0.0
     else if M < TWO53 && E.natAbs ≤ 22 then
       -- Clinger's fast path: both operands exact, one correctly rounded IEEE operation
-      let m := Float.ofBits (roundRatio M 1)
+      let m := M.toUInt64.toFloat
       if E ≥ 0 then m * pow10Table[E.toNat]! else m / pow10Table[E.natAbs]!
     else
-      let nd : Int := (toString M).length
-      if E + nd > 310 then Float.ofBits 0x7ff0000000000000
-      else if E + nd < -325 then 0.0
+      -- avoid huge powers of ten: beyond these bounds the result is 0 or infinity
+      let big := E.natAbs > 400 &&
+        (let nd : Int := (toString M).length; E + nd > 310 || E + nd < -325)
+      if big then (if E > 0 then Float.ofBits 0x7ff0000000000000 else 0.0)
       else if E ≥ 0 then Float.ofBits (roundRatio (M * 10 ^ E.toNat) 1)
       else Float.ofBits (roundRatio M (10 ^ E.natAbs))
   if neg then Float.ofBits (mag.toBits ||| 0x8000000000000000) else mag
 
-private def isDigit (c : Char) : Bool := '0' ≤ c && c ≤ '9'
+@[inline] private def isDigitB (c : UInt8) : Bool := 48 ≤ c && c ≤ 57
 
-private def digitsVal (cs : List Char) : Nat :=
-  cs.foldl (fun acc c => acc * 10 + (c.toNat - '0'.toNat)) 0
+/-- Digits from `i`: (value, number of digits, end index). -/
+private partial def digits (b : ByteArray) (i : Nat) (acc n : Nat) : Nat × Nat × Nat :=
+  if i < b.size && isDigitB (b.get! i) then
+    digits b (i + 1) (acc * 10 + (b.get! i - 48).toNat) (n + 1)
+  else (acc, n, i)
 
 /-- Parse a JSON number (`-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`) as a double. -/
 def parseFloat? (s : String) : Option Float := Id.run do
-  let mut cs := s.toList
-  let mut neg := false
-  if cs.head? == some '-' then neg := true; cs := cs.tail
-  let intPart := cs.takeWhile isDigit
-  cs := cs.drop intPart.length
-  if intPart.isEmpty then return none
-  let mut frac : List Char := []
-  if cs.head? == some '.' then
-    cs := cs.tail
-    frac := cs.takeWhile isDigit
-    if frac.isEmpty then return none
-    cs := cs.drop frac.length
+  let b := s.toUTF8
+  let mut i := 0
+  let neg := b.size > 0 && b.get! 0 == 45
+  if neg then i := 1
+  let (ip, ni, j) := digits b i 0 0
+  if ni == 0 then return none
+  i := j
+  let mut M := ip
+  let mut nf := 0
+  if i < b.size && b.get! i == 46 then
+    let (fp, n, j) := digits b (i + 1) ip 0
+    if n == 0 then return none
+    M := fp; nf := n; i := j
   let mut exp : Int := 0
-  if cs.head? == some 'e' || cs.head? == some 'E' then
-    cs := cs.tail
+  if i < b.size && (b.get! i == 101 || b.get! i == 69) then
+    i := i + 1
     let mut eneg := false
-    if cs.head? == some '-' then eneg := true; cs := cs.tail
-    else if cs.head? == some '+' then cs := cs.tail
-    let ed := cs.takeWhile isDigit
-    if ed.isEmpty then return none
-    cs := cs.drop ed.length
+    if i < b.size && b.get! i == 45 then eneg := true; i := i + 1
+    else if i < b.size && b.get! i == 43 then i := i + 1
+    let (ev, n, j) := digits b i 0 0
+    if n == 0 then return none
+    i := j
     -- exponents beyond this bound give 0 or infinity whatever the digits
-    let ev := min (digitsVal ed) 100000
+    let ev := min ev 100000
     exp := if eneg then -(ev : Int) else ev
-  if !cs.isEmpty then return none
-  let M := digitsVal (intPart ++ frac)
-  return some (ofDecimal neg M (exp - frac.length))
+  if i != b.size then return none
+  return some (ofDecimal neg M (exp - nf))
 
 /-- `10^k ≤ N / D` -/
 private def gePow (N D : Nat) (k : Int) : Bool :=

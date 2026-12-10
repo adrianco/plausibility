@@ -14,8 +14,8 @@ variable (V : Type)
 /-- Section 2.1. -/
 structure Sample where
   series : UInt64
-  eventNs : Int
-  arrivalNs : Int
+  eventNs : Int64
+  arrivalNs : Int64
   seq : UInt64
   value : V
   deriving Inhabited
@@ -29,20 +29,20 @@ structure SeriesConfig where
   min : V
   max : V
   maxStep : V
-  expectedIntervalNs : Int
+  expectedIntervalNs : Int64
   staleFactor : Nat
   infrequentFactor : Nat
-  lagFloorNs : Int
+  lagFloorNs : Int64
   lagFactor : Nat
-  futureToleranceNs : Int
+  futureToleranceNs : Int64
   budget : Nat
-  windowNs : Int
+  windowNs : Int64
   sampleKeep : Nat
   warmup : Nat
   /-- Cold-path flags (section 8), `0` when absent. -/
   coldFlags : Flags
   /-- `i64::MIN` when absent. -/
-  coldValidUntilNs : Int
+  coldValidUntilNs : Int64
   deriving Inhabited
 
 /-- The threshold table. -/
@@ -70,10 +70,12 @@ structure Run (V : Type) where
   series : UInt64
   value : V
   count : Nat
-  firstNs : Int
-  lastNs : Int
+  firstNs : Int64
+  lastNs : Int64
   flags : Flags
   lagMs : Nat
+  /-- the rung it was built at -/
+  rung : Rung
   /-- newest first -/
   members : List (Member V)
 
@@ -85,11 +87,13 @@ structure Summary (V : Type) where
   min : V
   max : V
   last : V
-  firstNs : Int
-  lastNs : Int
+  firstNs : Int64
+  lastNs : Int64
   sketch : Sketch
   flags : Flags
   lagMs : Nat
+  /-- the rung it was built at -/
+  rung : Rung
   /-- newest first -/
   members : List (Member V)
 
@@ -101,16 +105,16 @@ inductive Pending (V : Type)
 /-- Per-series state, section 3. -/
 structure SeriesState (V : Type) where
   count : Nat
-  lastEventNs : Int
-  lastArrivalNs : Int
+  lastEventNs : Int64
+  lastArrivalNs : Int64
   lastSeq : UInt64
   lastValue : V
   hasValue : Bool
-  intervalEwmaNs : Int
-  lagEwmaNs : Int
-  deadlineNs : Int
+  intervalEwmaNs : Int64
+  lagEwmaNs : Int64
+  deadlineNs : Int64
   missingReported : Bool
-  windowStartNs : Int
+  windowStartNs : Int64
   windowCount : Nat
   prevWindowCount : Nat
   rung : Rung
@@ -118,22 +122,33 @@ structure SeriesState (V : Type) where
   sampleCounter : Nat
   /-- Modelled unbounded; the spec's `u32` saturates only after 2^32-1 dropped samples. -/
   heldSuppressed : Nat
+  heldFlags : Flags
+  heldValue : V
+  heldFirstNs : Int64
+  heldLastNs : Int64
+  heldLagMs : Nat
+  /-- Ghost: the dropped samples not yet accounted for, newest first. -/
+  heldMembers : List (Member V)
 
 /-- Order on staleness index entries: ascending `(deadline_ns, series)`. -/
-def cmpDeadline (a b : Int × UInt64) : Ordering :=
+def cmpDeadline (a b : Int64 × UInt64) : Ordering :=
   match compare a.1 b.1 with
   | .eq => compare a.2 b.2
   | o => o
 
-abbrev DeadlineIndex := Std.TreeSet (Int × UInt64) cmpDeadline
+abbrev DeadlineIndex := Std.TreeSet (Int64 × UInt64) cmpDeadline
 
 /-- Global state, section 3. -/
 structure State (V : Type) where
-  now : Int
+  now : Int64
   table : Std.HashMap UInt64 (SeriesState V)
   overflowSeries : Nat
-  globalWindowStartNs : Int
+  /-- false until the first counted sample starts the global window -/
+  globalStarted : Bool
+  globalWindowStartNs : Int64
   globalWindowCount : Nat
+  /-- later tables rejected as invalid or not newer (section 2.3) -/
+  rejectedTables : Nat
   /-- Acceleration index of `(deadline_ns, series)` for series not yet reported missing. -/
   index : DeadlineIndex
   /-- When true, staleness is computed by the reference definition (scan and sort the table)
@@ -141,11 +156,13 @@ structure State (V : Type) where
   referenceStaleness : Bool
 
 def State.init (referenceStaleness : Bool := false) : State V where
-  now := I64_MIN
+  now := Int64.minValue
   table := {}
   overflowSeries := 0
-  globalWindowStartNs := I64_MIN
+  globalStarted := false
+  globalWindowStartNs := 0
   globalWindowCount := 0
+  rejectedTables := 0
   index := {}
   referenceStaleness
 
@@ -160,17 +177,18 @@ structure Verdict where
   thresholdVersion : Nat
 
 inductive Body (V : Type)
-  | sample (s : Sample V)
+  /-- `members` (ghost): this sample and the dropped samples it accounts for -/
+  | sample (s : Sample V) (members : List (Member V))
   | run (r : Run V)
   | summary (s : Summary V)
-  | missing (series : UInt64) (deadlineNs : Int)
+  | missing (series : UInt64) (deadlineNs : Int64)
 
 structure Record (V : Type) where
   body : Body V
   verdict : Verdict
 
 def Record.series : Record V → UInt64
-  | ⟨.sample s, _⟩ => s.series
+  | ⟨.sample s _, _⟩ => s.series
   | ⟨.run r, _⟩ => r.series
   | ⟨.summary s, _⟩ => s.series
   | ⟨.missing s _, _⟩ => s
@@ -179,7 +197,7 @@ def Record.series : Record V → UInt64
 inductive Event (V : Type)
   | config (c : Config V)
   | sample (s : Sample V)
-  | tick (nowNs : Int)
+  | tick (nowNs : Int64)
   | flush
 
 end Plausibility

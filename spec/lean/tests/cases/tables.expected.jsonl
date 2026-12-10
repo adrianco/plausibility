@@ -1,0 +1,3 @@
+{"kind":"sample","series":"1","event_ns":0,"arrival_ns":0,"seq":"0","value":1.0,"verdict":{"confidence":255,"action":"pass","flags":0,"suppressed":0,"lag_ms":0,"format_version":1,"rung":"pass","threshold_version":1}}
+{"kind":"sample","series":"1","event_ns":10000000,"arrival_ns":10000000,"seq":"0","value":1.0,"verdict":{"confidence":255,"action":"pass","flags":0,"suppressed":0,"lag_ms":0,"format_version":1,"rung":"pass","threshold_version":1}}
+{"kind":"sample","series":"1","event_ns":20000000,"arrival_ns":20000000,"seq":"0","value":1.0,"verdict":{"confidence":255,"action":"pass","flags":0,"suppressed":0,"lag_ms":0,"format_version":1,"rung":"pass","threshold_version":3}}

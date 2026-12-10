@@ -17,7 +17,19 @@ for inp in tests/cases/*.input.jsonl; do
     echo "FAIL $name"; fail=1
   fi
 done
+# batch mode: all cases in one process, separated by {"kind":"end"}
+: > "$TMP/batch.in"; : > "$TMP/batch.want"
+for inp in tests/cases/*.input.jsonl; do
+  cat "$inp" >> "$TMP/batch.in"; echo '{"kind":"end"}' >> "$TMP/batch.in"
+  cat "$TMP/$(basename "$inp" .input.jsonl).out" >> "$TMP/batch.want"; echo '{"kind":"end"}' >> "$TMP/batch.want"
+done
+"$BIN" "$TMP/batch.in" > "$TMP/batch.got"
+if cmp -s "$TMP/batch.got" "$TMP/batch.want"; then echo "ok   batch mode"; else echo "FAIL batch mode"; fail=1; fi
 python3 tests/float_check.py "$BIN" || fail=1
+"$BIN" --selftest-arith || fail=1
+if "$BIN" tests/invalid_initial.jsonl >/dev/null 2>&1; then
+  echo "FAIL invalid initial table accepted"; fail=1
+else echo "ok   invalid initial table rejected"; fi
 for seed in 1 2 3; do
   python3 tests/gen_stream.py 20000 300 $seed > "$TMP/r.jsonl"
   "$BIN" "$TMP/r.jsonl" > "$TMP/a.out"
