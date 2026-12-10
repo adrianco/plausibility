@@ -345,8 +345,175 @@ fn minimise(mut s: Vec<InputRecord>, tmp: &std::path::Path) -> Vec<InputRecord> 
     s
 }
 
+/// A batch-mode implementation (Lean model or `plausibility-run-go`) fed `n` generated streams
+/// through a pipe by a writer thread, with its output read back one stream at a time. Nothing
+/// beyond one stream and the pipe buffers is held, and nothing is written to disk, so campaign
+/// memory stays flat however many chunks run. (The earlier version held each chunk's whole
+/// output, 1 to 3 GB per job and growing with the allocator's high-water mark, and wrote about
+/// 65 GB of temporary files per million streams.)
+struct StreamingChild {
+    child: std::process::Child,
+    out: std::io::BufReader<std::process::ChildStdout>,
+    writer: Option<std::thread::JoinHandle<()>>,
+    line: String,
+}
+
+impl StreamingChild {
+    fn spawn(bin: &str, seed: u64, n: usize) -> Result<Self, String> {
+        use std::process::{Command, Stdio};
+        let mut child = Command::new(bin)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|e| format!("{bin}: {e}"))?;
+        let stdin = child.stdin.take().unwrap();
+        let writer = std::thread::spawn(move || {
+            use std::io::Write;
+            let mut w = std::io::BufWriter::with_capacity(1 << 16, stdin);
+            let mut g = Rng(seed);
+            for _ in 0..n {
+                for r in gen_stream(&mut g) {
+                    if writeln!(w, "{}", cp::io::to_line(&r)).is_err() {
+                        return; // the child exited or was killed
+                    }
+                }
+                if writeln!(w, "{{\"kind\":\"end\"}}").is_err() {
+                    return;
+                }
+            }
+            let _ = w.flush();
+        }); // dropping the writer closes the child's stdin
+        let out = std::io::BufReader::with_capacity(1 << 16, child.stdout.take().unwrap());
+        Ok(StreamingChild { child, out, writer: Some(writer), line: String::new() })
+    }
+
+    /// The output records of the next stream, up to its `{"kind":"end"}` line.
+    fn next_stream(&mut self) -> Result<Vec<OutputRecord>, String> {
+        use std::io::BufRead;
+        let mut v = Vec::new();
+        loop {
+            self.line.clear();
+            if self.out.read_line(&mut self.line).map_err(|e| e.to_string())? == 0 {
+                return Err("output ended before the stream's end record".into());
+            }
+            if self.line.contains("\"kind\":\"end\"") {
+                return Ok(v);
+            }
+            v.push(cp::io::parse_line(self.line.trim_end()).map_err(|e| format!("{e:?}"))?);
+        }
+    }
+
+    /// Wait for the child. With `abort`, kill it first so neither it nor the writer thread
+    /// can block on a pipe that is no longer read.
+    fn finish(mut self, abort: bool) -> Result<(), String> {
+        if abort {
+            let _ = self.child.kill();
+        }
+        if let Some(w) = self.writer.take() {
+            let _ = w.join();
+        }
+        let st = self.child.wait().map_err(|e| e.to_string())?;
+        if !abort && !st.success() {
+            return Err(format!("exited with {st}"));
+        }
+        Ok(())
+    }
+}
+
+/// Check one chunk: Rust against Lean and, if `go_bin` is given, Go against Lean, stream by
+/// stream. Returns (Rust matches, Rust diverges, records, Go diverges, examples).
+fn check_chunk(
+    c: usize,
+    cseed: u64,
+    n: usize,
+    dir: &std::path::Path,
+    go_bin: Option<&str>,
+) -> (usize, usize, usize, usize, Vec<String>) {
+    let (mut ok, mut bad, mut recs, mut go_bad, mut ex) = (0, 0, 0, 0, Vec::new());
+    let mut lean = match StreamingChild::spawn(&lean_path(), cseed, n) {
+        Ok(l) => l,
+        Err(e) => return (0, n, 0, 0, vec![format!("chunk {c} (seed {cseed}): lean error: {e}")]),
+    };
+    let mut go = match go_bin.map(|b| StreamingChild::spawn(b, cseed, n)) {
+        Some(Err(e)) => {
+            go_bad = n;
+            ex.push(format!("chunk {c} (seed {cseed}): go error: {e}"));
+            None
+        }
+        Some(Ok(g)) => Some(g),
+        None => None,
+    };
+    let mut g = Rng(cseed);
+    let mut lean_failed = false;
+    for i in 0..n {
+        let s = gen_stream(&mut g);
+        let l = match lean.next_stream() {
+            Ok(l) => l,
+            Err(e) => {
+                bad += n - i;
+                ex.push(format!("chunk {c} (seed {cseed}) stream {i}: lean error: {e}"));
+                lean_failed = true;
+                break;
+            }
+        };
+        if let Some(gc) = go.as_mut() {
+            match gc.next_stream() {
+                Ok(gv) => {
+                    if let Some(d) = cp::compare::compare_outputs(&gv, &l) {
+                        go_bad += 1;
+                        if ex.len() < 2 {
+                            ex.push(format!("chunk {c} (seed {cseed}) stream {i}: go diverges from lean at record {} field {}\n  go: {:?}\n  lean: {:?}", d.index, d.field, d.left, d.right));
+                        }
+                    }
+                }
+                Err(e) => {
+                    go_bad += n - i;
+                    ex.push(format!("chunk {c} (seed {cseed}) stream {i}: go error: {e}"));
+                    let _ = go.take().unwrap().finish(true);
+                }
+            }
+        }
+        match run_safe(&s) {
+            None => {
+                bad += 1;
+                if ex.len() < 2 {
+                    ex.push(format!("chunk {c} (seed {cseed}) stream {i}: rust panicked"));
+                }
+            }
+            Some(mine) => {
+                recs += mine.len();
+                match cp::compare::compare_outputs(&mine, &l) {
+                    None => ok += 1,
+                    Some(d) => {
+                        bad += 1;
+                        if ex.len() < 2 {
+                            let tmp = dir.join(format!("min-{c}-{i}.jsonl"));
+                            let m = minimise(s.clone(), &tmp);
+                            let _ = std::fs::remove_file(&tmp);
+                            let lines: Vec<String> = m.iter().map(cp::io::to_line).collect();
+                            ex.push(format!("chunk {c} (seed {cseed}) stream {i}: diverge at record {} field {}\n  rust: {:?}\n  lean: {:?}\n  minimised input ({} lines):\n{}",
+                                d.index, d.field, d.left, d.right, lines.len(), lines.join("\n")));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Err(e) = lean.finish(lean_failed) {
+        ex.push(format!("chunk {c} (seed {cseed}): lean {e}"));
+    }
+    if let Some(gc) = go {
+        if let Err(e) = gc.finish(false) {
+            ex.push(format!("chunk {c} (seed {cseed}): go {e}"));
+        }
+    }
+    (ok, bad, recs, go_bad, ex)
+}
+
 /// `campaign <streams> <chunk> <seed> <jobs> <tmpdir>`: generate and compare many streams in
-/// parallel chunks (one Lean process per chunk), deleting temporary files, and summarise.
+/// parallel chunks (one Lean process, and one Go process if `PLAUSIBILITY_GO` is set, per
+/// chunk, fed through pipes), and summarise. `tmpdir` is used only to minimise a divergence.
 fn campaign(args: &[String]) {
     use std::sync::{
         Arc, Mutex,
@@ -373,57 +540,14 @@ fn campaign(args: &[String]) {
     let mut hs = Vec::new();
     for _ in 0..jobs {
         let (next, stats, dir) = (next.clone(), stats.clone(), dir.clone());
+        let go_bin = std::env::var("PLAUSIBILITY_GO").ok();
         hs.push(std::thread::spawn(move || loop {
             let c = next.fetch_add(1, Ordering::SeqCst);
             if c >= nchunks { break; }
             let n = chunk.min(total - c * chunk);
             let cseed = seed.wrapping_add(2 * c as u64) | 1;
-            let mut g = Rng(cseed);
-            let streams: Vec<Vec<InputRecord>> = (0..n).map(|_| gen_stream(&mut g)).collect();
-            let path = dir.join(format!("chunk-{c}.jsonl"));
-            write_streams(&path, &streams);
-            let lean = run_lean(&path, n);
-            // Optional third implementation: the Go port, compared against Lean stream by stream.
-            let go = std::env::var("PLAUSIBILITY_GO").ok().map(|b| run_batch(&b, &path, n));
-            let _ = std::fs::remove_file(&path);
-            let (mut ok, mut bad, mut recs, mut ex) = (0, 0, 0, Vec::new());
-            let mut go_bad = 0usize;
-            if let (Some(go), Ok(lean)) = (&go, &lean) {
-                match go {
-                    Err(e) => { go_bad += n; ex.push(format!("chunk {c} (seed {cseed}): go error: {e}")); }
-                    Ok(go) => for (i, (g, l)) in go.iter().zip(lean.iter()).enumerate() {
-                        if let Some(d) = cp::compare::compare_outputs(g, l) {
-                            go_bad += 1;
-                            if ex.len() < 2 {
-                                ex.push(format!("chunk {c} (seed {cseed}) stream {i}: go diverges from lean at record {} field {}\n  go: {:?}\n  lean: {:?}", d.index, d.field, d.left, d.right));
-                            }
-                        }
-                    },
-                }
-            }
-            match lean {
-                Err(e) => { bad += n; ex.push(format!("chunk {c} (seed {cseed}): lean error: {e}")); }
-                Ok(lean) => for (i, s) in streams.iter().enumerate() {
-                    match run_safe(s) {
-                        None => { bad += 1; if ex.len() < 2 { ex.push(format!("chunk {c} (seed {cseed}) stream {i}: rust panicked")); } }
-                        Some(mine) => { recs += mine.len();
-                            match cp::compare::compare_outputs(&mine, &lean[i]) {
-                                None => ok += 1,
-                                Some(d) => { bad += 1;
-                                    if ex.len() < 2 {
-                                        let tmp = dir.join(format!("min-{c}-{i}.jsonl"));
-                                        let m = minimise(s.clone(), &tmp);
-                                        let _ = std::fs::remove_file(&tmp);
-                                        let lines: Vec<String> = m.iter().map(cp::io::to_line).collect();
-                                        ex.push(format!("chunk {c} (seed {cseed}) stream {i}: diverge at record {} field {}\n  rust: {:?}\n  lean: {:?}\n  minimised input ({} lines):\n{}",
-                                            d.index, d.field, d.left, d.right, lines.len(), lines.join("\n")));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                },
-            }
+            let (ok, bad, recs, go_bad, ex) = check_chunk(c, cseed, n, &dir, go_bin.as_deref());
+            let go = go_bin.as_ref();
             let mut st = stats.lock().unwrap();
             st.0 += ok; st.1 += bad; st.2 += recs; st.3 += 1; st.4.extend(ex);
             st.5 += go_bad; st.6 += if go.is_some() { n } else { 0 };
