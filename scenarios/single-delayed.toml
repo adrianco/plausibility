@@ -1,0 +1,31 @@
+name = "single-delayed"
+description = "Hazard 8, updates delayed: extra lag on the observability path above max(2 s floor, 4x learned lag)."
+duration_s = 1800
+
+[[injection]]
+hazard = "delayed"
+select = { name = "api.requests_total", zone = "a" }
+start_s = 300
+duration_s = 60
+params = { delay_s = 6.0 }
+
+[[injection]]
+hazard = "delayed"
+select = { name = "payment.latency_ms", zone = "b" }
+start_s = 600
+duration_s = 60
+params = { delay_s = 8.0 }
+
+[[injection]]
+hazard = "delayed"
+select = { name = "fraud.cpu_pct", zone = "c" }
+start_s = 900
+duration_s = 120
+params = { delay_s = 10.0 }
+
+[[injection]]
+hazard = "delayed"
+select = { name = "agent.exported_total", zone = "b" }
+start_s = 1200
+duration_s = 120
+params = { delay_s = 5.0 }

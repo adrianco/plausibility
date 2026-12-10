@@ -1,0 +1,6 @@
+name = "clean-run"
+description = "No injections, faults or control hazards: measures the false-positive rate. Diurnal load, noise and routine autoscaling only."
+duration_s = 3600
+base_rps = 200.0
+start_hour = 8.0
+time_compression = 6.0   # six diurnal hours per simulated hour: the morning ramp

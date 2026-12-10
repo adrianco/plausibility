@@ -1,0 +1,31 @@
+name = "single-coordination"
+description = "Hazard 9, coordination problems: agent, schema and unit versions disagree across the graph (cold path)."
+duration_s = 1800
+
+[[injection]]
+hazard = "coordination"
+select = { name = "payment.latency_ms", zone = "a" }
+start_s = 300
+duration_s = 300
+params = { scale = 0.001, unit = "s", agent_version = "1.9.0", schema_version = "1.27.0" }
+
+[[injection]]
+hazard = "coordination"
+select = { name = "fraud.cpu_pct", zone = "b" }
+start_s = 600
+duration_s = 300
+params = { scale = 0.01, unit = "1", agent_version = "1.9.0", schema_version = "1.27.0" }
+
+[[injection]]
+hazard = "coordination"
+select = { name = "api.latency_ms", zone = "c" }
+start_s = 900
+duration_s = 300
+params = { scale = 1000.0, unit = "us", schema_version = "1.27.0" }
+
+[[injection]]
+hazard = "coordination"
+select = { name = "canary.value", zone = "a" }
+start_s = 1200
+duration_s = 300
+params = { scale = 1.0, agent_version = "1.9.0" }

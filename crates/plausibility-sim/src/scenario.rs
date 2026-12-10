@@ -1,0 +1,308 @@
+//! Scenario files (`scenarios/*.toml`).
+//!
+//! ```toml
+//! name = "single-missing"
+//! description = "..."
+//! duration_s = 1800
+//! base_rps = 200.0          # per-zone peak customer load
+//! start_hour = 10.0         # diurnal phase at t = 0
+//! time_compression = 1.0    # diurnal hours advanced per simulated hour
+//!
+//! [[injection]]
+//! hazard = "missing"
+//! select = { name = "payment.requests_total", zone = "a" }
+//! start_s = 300
+//! duration_s = 60
+//! params = {}
+//!
+//! [[fault]]                 # real system faults (not sensor hazards)
+//! kind = "zone_failure"     # zone_failure | capacity_loss | load_surge
+//! zone = "a"
+//! component = "payment"
+//! start_s = 600
+//! duration_s = 300
+//!
+//! [[control]]               # control and model hazards
+//! kind = "conflicting_action"   # conflicting_action | stale_runbook | wrong_bottleneck
+//! zone = "b"
+//! component = "payment"
+//! at_s = 900
+//! ```
+
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+pub const SENSOR_HAZARDS: [&str; 10] = [
+    "missing",
+    "zeroed",
+    "overflow",
+    "corrupt",
+    "out_of_order",
+    "too_rapid",
+    "infrequent",
+    "delayed",
+    "coordination",
+    "degradation",
+];
+
+pub const CONTROL_KINDS: [&str; 3] = ["conflicting_action", "stale_runbook", "wrong_bottleneck"];
+
+fn d_base_rps() -> f64 {
+    200.0
+}
+fn d_start_hour() -> f64 {
+    10.0
+}
+fn d_one() -> f64 {
+    1.0
+}
+fn d_amp() -> f64 {
+    0.25
+}
+fn d_retries() -> u32 {
+    3
+}
+fn d_strikes() -> u32 {
+    3
+}
+fn d_control_duration() -> f64 {
+    600.0
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scenario {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub duration_s: f64,
+    #[serde(default)]
+    pub seed: Option<u64>,
+    #[serde(default = "d_base_rps")]
+    pub base_rps: f64,
+    #[serde(default = "d_start_hour")]
+    pub start_hour: f64,
+    #[serde(default = "d_one")]
+    pub time_compression: f64,
+    #[serde(default = "d_amp")]
+    pub diurnal_amplitude: f64,
+    /// API retries per failed request (the retry-storm amplifier).
+    #[serde(default = "d_retries")]
+    pub max_retries: u32,
+    /// Consecutive 15 s checks of a high error ratio before the AI SRE agent
+    /// shifts traffic away from a zone.
+    #[serde(default = "d_strikes")]
+    pub ai_sre_strikes: u32,
+    #[serde(default, rename = "injection")]
+    pub injections: Vec<InjectionSpec>,
+    #[serde(default, rename = "fault")]
+    pub faults: Vec<FaultSpec>,
+    #[serde(default, rename = "control")]
+    pub controls: Vec<ControlSpec>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Selector {
+    /// Series name; `*` matches any run of characters.
+    pub name: String,
+    /// Zone (`a`, `b`, `c`, `global`); absent matches every zone.
+    #[serde(default)]
+    pub zone: Option<String>,
+}
+
+/// Injector parameters; which apply depends on the hazard.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Params {
+    /// overflow: `counter_reset` | `exceed_max` | `infinity`;
+    /// corrupt: `nan` | `below_min` | `step` | `future_ts`;
+    /// out_of_order: `hold` | `clock_skew`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    /// too_rapid: samples per second during the burst.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_per_s: Option<f64>,
+    /// infrequent: interval multiplier (between infrequent_factor and stale_factor).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub factor: Option<f64>,
+    /// delayed: added path lag.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delay_s: Option<f64>,
+    /// out_of_order clock_skew: how far event time is set back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skew_s: Option<f64>,
+    /// out_of_order: affect one sample in `every`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every: Option<u32>,
+    /// coordination: value multiplier (unit mismatch, e.g. 0.001 for ms -> s).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// degradation: lag added by the end of the interval (linear ramp).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lag_drift_ms: Option<f64>,
+    /// degradation: fractional value drift by the end of the interval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_drift: Option<f64>,
+    /// degradation: drop probability by the end of the interval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drop_rate: Option<f64>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InjectionSpec {
+    pub hazard: String,
+    pub select: Selector,
+    pub start_s: f64,
+    pub duration_s: f64,
+    #[serde(default)]
+    pub params: Params,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FaultSpec {
+    /// `zone_failure` (component down), `capacity_loss` (capacity × factor),
+    /// `slow_dependency` (latency × factor, no CPU cost), `load_surge` (customer load × factor).
+    pub kind: String,
+    pub zone: String,
+    #[serde(default)]
+    pub component: Option<String>,
+    pub start_s: f64,
+    pub duration_s: f64,
+    #[serde(default)]
+    pub factor: Option<f64>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlSpec {
+    pub kind: String,
+    pub zone: String,
+    pub component: String,
+    pub at_s: f64,
+    #[serde(default = "d_control_duration")]
+    pub duration_s: f64,
+}
+
+pub fn secs(s: f64) -> i64 {
+    (s * 1e9).round() as i64
+}
+
+impl Scenario {
+    pub fn load(path: impl AsRef<Path>) -> Result<Scenario, String> {
+        let text = std::fs::read_to_string(path.as_ref())
+            .map_err(|e| format!("{}: {e}", path.as_ref().display()))?;
+        Scenario::parse(&text).map_err(|e| format!("{}: {e}", path.as_ref().display()))
+    }
+
+    pub fn parse(text: &str) -> Result<Scenario, String> {
+        let s: Scenario = toml::from_str(text).map_err(|e| e.to_string())?;
+        s.validate()?;
+        Ok(s)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !(self.duration_s > 0.0 && self.duration_s < 30.0 * 86400.0) {
+            return Err("duration_s must be in (0, 30 days)".into());
+        }
+        for (i, inj) in self.injections.iter().enumerate() {
+            let ctx = format!("injection {i} ({})", inj.hazard);
+            if !SENSOR_HAZARDS.contains(&inj.hazard.as_str()) {
+                return Err(format!("{ctx}: unknown hazard"));
+            }
+            if inj.start_s < 0.0 || inj.duration_s <= 0.0 {
+                return Err(format!("{ctx}: bad interval"));
+            }
+            let mode = inj.params.mode.as_deref();
+            let ok = match inj.hazard.as_str() {
+                "overflow" => matches!(
+                    mode,
+                    None | Some("counter_reset" | "exceed_max" | "infinity")
+                ),
+                "corrupt" => matches!(
+                    mode,
+                    None | Some("nan" | "below_min" | "step" | "future_ts")
+                ),
+                "out_of_order" => matches!(mode, None | Some("hold" | "clock_skew")),
+                _ => mode.is_none(),
+            };
+            if !ok {
+                return Err(format!("{ctx}: bad mode {mode:?}"));
+            }
+            if let Some(f) = inj.params.factor
+                && (f.is_nan() || f <= 1.0)
+            {
+                return Err(format!("{ctx}: factor must exceed 1"));
+            }
+            if (inj.hazard == "too_rapid" || inj.hazard == "infrequent")
+                && inj.select.name.contains(".log.")
+            {
+                return Err(format!(
+                    "{ctx}: rate injections apply to metric series, not log series"
+                ));
+            }
+        }
+        for f in &self.faults {
+            if !matches!(
+                f.kind.as_str(),
+                "zone_failure" | "capacity_loss" | "slow_dependency" | "load_surge"
+            ) {
+                return Err(format!("unknown fault kind {}", f.kind));
+            }
+        }
+        for c in &self.controls {
+            if !CONTROL_KINDS.contains(&c.kind.as_str()) {
+                return Err(format!("unknown control hazard {}", c.kind));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Glob match with `*` only.
+pub fn glob(pattern: &str, s: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    if parts.len() == 1 {
+        return pattern == s;
+    }
+    let mut rest = s;
+    for (i, p) in parts.iter().enumerate() {
+        if i == 0 {
+            match rest.strip_prefix(p) {
+                Some(r) => rest = r,
+                None => return false,
+            }
+        } else if i == parts.len() - 1 {
+            return rest.ends_with(p);
+        } else {
+            match rest.find(p) {
+                Some(k) => rest = &rest[k + p.len()..],
+                None => return false,
+            }
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn globbing() {
+        assert!(glob("*.latency_ms", "api.latency_ms"));
+        assert!(glob("api.*", "api.log.timeout"));
+        assert!(glob("*.log.*", "api.log.timeout"));
+        assert!(!glob("*.log.*", "api.latency_ms"));
+        assert!(glob("x", "x"));
+        assert!(!glob("x", "xy"));
+    }
+}

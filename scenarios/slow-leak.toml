@@ -1,0 +1,25 @@
+name = "slow-leak"
+description = "Zone b's telemetry path degrades over hours (time compressed: a full diurnal day in three simulated hours): lag creeps up, drop rate rises, and latency readings drift."
+duration_s = 10800
+time_compression = 8.0
+
+[[injection]]
+hazard = "degradation"
+select = { name = "*", zone = "b" }
+start_s = 1800
+duration_s = 8400
+params = { lag_drift_ms = 1600.0, drop_rate = 0.12 }
+
+[[injection]]
+hazard = "degradation"
+select = { name = "*.latency_ms", zone = "b" }
+start_s = 1800
+duration_s = 8400
+params = { value_drift = 0.4 }
+
+[[injection]]
+hazard = "degradation"
+select = { name = "canary.value", zone = "c" }
+start_s = 3600
+duration_s = 6000
+params = { lag_drift_ms = 1200.0 }

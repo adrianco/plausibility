@@ -1,0 +1,24 @@
+name = "canary-version-mismatch"
+description = "A canary rollout of agent 1.9.0 / schema 1.27.0 in zone b reports latency in seconds and CPU as a fraction while zones a and c still run 1.8.2 (coordination problems across agent, schema and unit versions)."
+duration_s = 2400
+
+[[injection]]
+hazard = "coordination"
+select = { name = "*.latency_ms", zone = "b" }
+start_s = 600
+duration_s = 1200
+params = { scale = 0.001, unit = "s", agent_version = "1.9.0", schema_version = "1.27.0" }
+
+[[injection]]
+hazard = "coordination"
+select = { name = "*.cpu_pct", zone = "b" }
+start_s = 600
+duration_s = 1200
+params = { scale = 0.01, unit = "1", agent_version = "1.9.0", schema_version = "1.27.0" }
+
+[[injection]]
+hazard = "coordination"
+select = { name = "canary.value", zone = "b" }
+start_s = 600
+duration_s = 1200
+params = { scale = 1.0, agent_version = "1.9.0", schema_version = "1.27.0" }

@@ -8,7 +8,7 @@ All files are JSON Lines (one JSON object per line, UTF-8). They are shared by t
 
 - `series` and `seq` are u64 and are encoded as decimal **strings** (JSON numbers lose precision above 2^53).
 - Times (`*_ns`) are i64 JSON numbers. Simulated times stay below 2^53.
-- f64 values are JSON numbers in shortest round-trip form, or the strings `"NaN"`, `"+Inf"`, `"-Inf"`. Negative zero is `-0.0`.
+- f64 values are JSON numbers, or the strings `"NaN"`, `"+Inf"`, `"-Inf"`. Writers SHOULD use shortest round-trip form; readers MUST accept any JSON number form (`0`, `0.0`, `1.5e4`, `1e+300`) and round correctly to the nearest double. Negative zero is written `-0.0`.
 - Conformance compares **parsed** records field by field, with f64 compared by bit pattern (all NaNs equal to each other), not the bytes of the file. Writers SHOULD emit keys in the order shown.
 
 ## Input stream (`input.jsonl`)
@@ -59,7 +59,9 @@ Written by the simulator.
 {"kind":"action","controller":"autoscaler","action":"scale_in","target":"payment.a","at_ns":120000000000}
 ```
 
-Hazard names: `missing`, `zeroed`, `overflow`, `corrupt`, `out_of_order`, `too_rapid`, `infrequent`, `delayed`, `coordination`, `degradation`, plus control and model hazards named in ADR 13 and 15.
+Hazard names: `missing`, `zeroed`, `overflow`, `corrupt`, `out_of_order`, `too_rapid`, `infrequent`, `delayed`, `coordination`, `degradation`; control and model scenario hazards `conflicting_action`, `stale_runbook`, `wrong_bottleneck`, with `params.stpa` naming the STPA hazard (`control.conflicts`, `model.missing_updates`, `model.mismatch`). Injections with `params.derived = true` are consequences of another injection (for example a backlog burst after a delay) rather than scripted faults.
+
+Further truth line kinds: `meta` (scenario, seed, duration; first line), `controller` (kind, version, runbook version, signals read, actions) and `log` (aggregated template lines with a count). `series` lines MAY carry `attrs` (agent, schema and unit versions).
 
 ## Score report (`score.json`)
 

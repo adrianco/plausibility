@@ -1,0 +1,15 @@
+name = "conflicting-action"
+description = "Control hazard (conflicts): the autoscaler scales a target out while the AI SRE agent scales it in for cost five seconds later."
+duration_s = 1800
+
+[[control]]
+kind = "conflicting_action"
+zone = "b"
+component = "payment"
+at_s = 600
+
+[[control]]
+kind = "conflicting_action"
+zone = "c"
+component = "api"
+at_s = 1200

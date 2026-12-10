@@ -1,0 +1,33 @@
+name = "single-zeroed"
+description = "Hazard 2, zeroed: signals read zero while their upstream and downstream neighbours are non-zero (cold path)."
+duration_s = 1800
+
+[[injection]]
+hazard = "zeroed"
+select = { name = "fraud.throughput_rps", zone = "a" }
+start_s = 300
+duration_s = 120
+
+[[injection]]
+hazard = "zeroed"
+select = { name = "payment.cpu_pct", zone = "b" }
+start_s = 600
+duration_s = 120
+
+[[injection]]
+hazard = "zeroed"
+select = { name = "api.latency_ms", zone = "c" }
+start_s = 900
+duration_s = 60
+
+[[injection]]
+hazard = "zeroed"
+select = { name = "customer.load_rps", zone = "a" }
+start_s = 1200
+duration_s = 120
+
+[[injection]]
+hazard = "zeroed"
+select = { name = "payment.queue_depth", zone = "c" }
+start_s = 1500
+duration_s = 60

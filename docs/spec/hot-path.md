@@ -1,6 +1,6 @@
 # Hot-path specification
 
-Version 1 · 10 December 2026
+Version 1 · 10 December 2026 (revision 2: see changelog at the end)
 
 This is the normative definition of the plausibility filter's hot path. The Lean model in `spec/lean`, the Rust crate `plausibility-core` and the Go package `go/core` implement it, and must produce identical output records for every input stream. Where this document and an implementation disagree, the implementation is wrong; where this document and the Lean model disagree, the Lean model is the tie-breaker and this document is fixed.
 
@@ -127,7 +127,7 @@ A sample arriving after its series was reported missing carries the `MISSING` fl
 `OVERFLOW` is set when any of:
 
 - `value > max` (and `value` is not NaN), or `value` is `+inf` or `-inf` and the corresponding bound is finite. Infinity is overflow, not corruption.
-- `kind == counter` and `has_value` and `value < last_value` (counter reset or wrap).
+- `kind == counter` and `has_value` and `value < last_value` and `OUT_OF_ORDER` is not set (counter reset or wrap; a held-back counter sample is out of order, not overflowed).
 - `kind == counter` and `value < 0` (sign flip).
 
 ### 6.3 Corrupted (hot part)
@@ -152,6 +152,10 @@ An exact duplicate (same `seq`, or same `event_ns` with equal value bits) counts
 
 `TOO_RAPID` is set when this sample makes `window_count` exceed `budget` in the current window (after the window roll in section 7.1), or the global window count exceed `global_budget`.
 
+### 6.5a Counting convention
+
+In every check, `count` means the number of samples received for the series **before** this one (its value before step 6.8.5 increments it).
+
 ### 6.6 Updates infrequent
 
 `INFREQUENT` is set when `count >= warmup` and the updated `interval_ewma_ns` (after step 4's update) exceeds `infrequent_factor × expected_interval_ns`.
@@ -168,10 +172,10 @@ The verdict's `lag_ms` is `clamp(lag / 1_000_000, 0, u32::MAX)`.
 
 In this order:
 
-1. `dt = arrival_ns - last_arrival_ns`. If `count > 0`, `interval_ewma_ns = ewma(interval_ewma_ns, dt, 3)`.
+1. `dt = arrival_ns - last_arrival_ns`. If `count > 0` and the series was not reported missing (`missing_reported` is false before this sample), `interval_ewma_ns = ewma(interval_ewma_ns, dt, 3)`. A gap already reported as `MISSING` is not fed into the interval estimate, so it does not also raise `INFREQUENT` for many samples afterwards.
 2. If `DELAYED` is not set: `lag_ewma_ns = ewma(lag_ewma_ns, max(lag, 0), 3)` (the baseline learns only from undelayed samples).
-3. If `OUT_OF_ORDER` is not set: `last_event_ns = event_ns`; if `seq != 0`, `last_seq = seq`.
-4. If `value` is not NaN: `last_value = value`, `has_value = true`.
+3. If `OUT_OF_ORDER` is not set and the future-timestamp condition of 6.3 does not hold: `last_event_ns = event_ns`. If `OUT_OF_ORDER` is not set and `seq != 0`: `last_seq = seq`. (A corrupt future timestamp must not make every following good sample look out of order.)
+4. If `value` is not NaN and `OUT_OF_ORDER` is not set: `last_value = value`, `has_value = true`. (A held-back sample does not replace the newer value.)
 5. `last_arrival_ns = arrival_ns`; `count += 1`; `deadline_ns = sat_add(arrival_ns, stale_factor × expected_interval_ns)`; `missing_reported = false`.
 
 Then evaluate 6.6 (infrequent) with the updated EWMA.
@@ -285,3 +289,7 @@ The Lean model proves, and the differential tests check, the following:
 4. **Flag soundness and completeness.** Each hot-path flag is set if and only if its condition in section 6 holds.
 5. **No hidden hazards.** If a sample's flags include a hazard bit, every record that accounts for that sample has that bit.
 6. **Summary exactness.** A summary's `count` equals the number of samples added; its `sum` equals the left fold of `+` over their non-NaN values in arrival order.
+
+## Changelog
+
+- **Revision 2 (10 December 2026).** From simulator review: a future-timestamped sample no longer advances `last_event_ns` (6.8.3); an out-of-order sample neither updates `last_value` (6.8.4) nor triggers the counter-decrease overflow rule (6.2); a gap already reported as missing is not fed into the interval EWMA (6.8.1); `count` in checks is defined as the pre-sample count (6.5a).

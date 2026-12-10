@@ -1,0 +1,10 @@
+name = "wrong-bottleneck"
+description = "Model hazard (model mismatch): payment.b slows on a dependency; the AI SRE agent assumes fraud.b is the bottleneck and scales it out, expecting API latency to fall 30% within 120 s. It does not."
+duration_s = 2400
+
+[[control]]
+kind = "wrong_bottleneck"
+zone = "b"
+component = "payment"
+at_s = 1200
+duration_s = 600

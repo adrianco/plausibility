@@ -1,0 +1,373 @@
+//! The series the model system emits, with their identities, intervals and
+//! threshold configuration.
+
+use crate::hash::series_id;
+use plausibility_corpus::{MetricKind, SeriesConfig, SeriesId, SeriesOverride, ThresholdTable};
+use std::collections::BTreeMap;
+
+pub const ZONES: [&str; 3] = ["a", "b", "c"];
+pub const COMPONENTS: [&str; 3] = ["api", "fraud", "payment"];
+pub const SEC: i64 = 1_000_000_000;
+pub const MS: i64 = 1_000_000;
+
+pub const AGENT_VERSION: &str = "1.8.2";
+pub const SCHEMA_VERSION: &str = "1.26.0";
+pub const SERVICE_VERSION: &str = "3.4.0";
+
+/// Log templates (Drain-style template ids).
+pub const LOG_TEMPLATES: [(u32, &str, &str, &str); 2] = [
+    (
+        1,
+        "timeout",
+        "WARN",
+        "upstream timeout after <*> ms calling <*>",
+    ),
+    (2, "error_5xx", "ERROR", "request failed with status <*>"),
+];
+
+/// Where a series' value comes from in the model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Requests(usize, usize),
+    Errors(usize, usize),
+    Latency(usize, usize),
+    Throughput(usize, usize),
+    Queue(usize, usize),
+    Cpu(usize, usize),
+    Instances(usize, usize),
+    /// zone, component, template index
+    Log(usize, usize, usize),
+    AgentExported(usize),
+    AgentQueue(usize),
+    GatewayExported,
+    CustomerLoad(usize),
+    Canary(usize),
+}
+
+#[derive(Clone, Debug)]
+pub struct SeriesDef {
+    pub id: SeriesId,
+    pub name: String,
+    pub zone: String,
+    /// Zone index, or `None` for the global gateway.
+    pub zone_idx: Option<usize>,
+    pub component: String,
+    pub signal: &'static str,
+    pub kind: MetricKind,
+    pub interval_ns: i64,
+    pub min: f64,
+    pub max: f64,
+    pub max_step: f64,
+    pub budget: u32,
+    pub source: Source,
+    pub attrs: BTreeMap<String, String>,
+}
+
+impl SeriesDef {
+    pub fn is_log(&self) -> bool {
+        matches!(self.source, Source::Log(..))
+    }
+
+    /// The resolved filter configuration for this series.
+    pub fn config(&self) -> SeriesConfig {
+        SeriesConfig {
+            kind: self.kind,
+            min: self.min,
+            max: self.max,
+            max_step: self.max_step,
+            expected_interval_ns: self.interval_ns,
+            budget: self.budget,
+            ..SeriesConfig::default()
+        }
+    }
+}
+
+/// 2^53: counters are exact in f64 up to here.
+pub const COUNTER_MAX: f64 = 9_007_199_254_740_992.0;
+
+struct Spec {
+    kind: MetricKind,
+    interval_s: i64,
+    min: f64,
+    max: f64,
+    max_step: f64,
+    budget: u32,
+    unit: &'static str,
+}
+
+const INF: f64 = f64::INFINITY;
+
+fn counter(interval_s: i64, unit: &'static str) -> Spec {
+    Spec {
+        kind: MetricKind::Counter,
+        interval_s,
+        min: 0.0,
+        max: COUNTER_MAX,
+        max_step: INF,
+        budget: 10,
+        unit,
+    }
+}
+
+fn gauge(interval_s: i64, min: f64, max: f64, max_step: f64, unit: &'static str) -> Spec {
+    Spec {
+        kind: MetricKind::Gauge,
+        interval_s,
+        min,
+        max,
+        max_step,
+        budget: 10,
+        unit,
+    }
+}
+
+/// Build the full catalog in a fixed order.
+pub fn catalog() -> Vec<SeriesDef> {
+    let mut out = Vec::new();
+    let mut push = |name: String,
+                    zone: &str,
+                    zone_idx: Option<usize>,
+                    component: &str,
+                    signal: &'static str,
+                    spec: Spec,
+                    source: Source,
+                    extra: &[(&str, &str)]| {
+        let mut attrs = BTreeMap::new();
+        attrs.insert("agent_version".to_string(), AGENT_VERSION.to_string());
+        attrs.insert("schema_version".to_string(), SCHEMA_VERSION.to_string());
+        attrs.insert("unit".to_string(), spec.unit.to_string());
+        for (k, v) in extra {
+            attrs.insert(k.to_string(), v.to_string());
+        }
+        out.push(SeriesDef {
+            id: SeriesId(series_id(&name, &[("zone", zone)])),
+            name,
+            zone: zone.to_string(),
+            zone_idx,
+            component: component.to_string(),
+            signal,
+            kind: spec.kind,
+            interval_ns: spec.interval_s * SEC,
+            min: spec.min,
+            max: spec.max,
+            max_step: spec.max_step,
+            budget: spec.budget,
+            source,
+            attrs,
+        });
+    };
+    for (z, zone) in ZONES.iter().enumerate() {
+        for (c, comp) in COMPONENTS.iter().enumerate() {
+            let sv: &[(&str, &str)] = &[("service_version", SERVICE_VERSION)];
+            push(
+                format!("{comp}.requests_total"),
+                zone,
+                Some(z),
+                comp,
+                "metric",
+                counter(1, "{request}"),
+                Source::Requests(z, c),
+                sv,
+            );
+            push(
+                format!("{comp}.errors_total"),
+                zone,
+                Some(z),
+                comp,
+                "metric",
+                counter(1, "{request}"),
+                Source::Errors(z, c),
+                sv,
+            );
+            push(
+                format!("{comp}.latency_ms"),
+                zone,
+                Some(z),
+                comp,
+                "metric",
+                gauge(1, 0.0, 60_000.0, 5_000.0, "ms"),
+                Source::Latency(z, c),
+                sv,
+            );
+            push(
+                format!("{comp}.throughput_rps"),
+                zone,
+                Some(z),
+                comp,
+                "metric",
+                gauge(5, 0.0, 1e6, 1e5, "{request}/s"),
+                Source::Throughput(z, c),
+                sv,
+            );
+            push(
+                format!("{comp}.queue_depth"),
+                zone,
+                Some(z),
+                comp,
+                "metric",
+                gauge(2, 0.0, 1e6, 1e5, "{request}"),
+                Source::Queue(z, c),
+                sv,
+            );
+            push(
+                format!("{comp}.cpu_pct"),
+                zone,
+                Some(z),
+                comp,
+                "metric",
+                gauge(10, 0.0, 100.0, 80.0, "%"),
+                Source::Cpu(z, c),
+                sv,
+            );
+            push(
+                format!("{comp}.instances"),
+                zone,
+                Some(z),
+                comp,
+                "metric",
+                gauge(10, 0.0, 1000.0, 200.0, "{instance}"),
+                Source::Instances(z, c),
+                sv,
+            );
+            for (t, (tid, tname, _, _)) in LOG_TEMPLATES.iter().enumerate() {
+                let tid_s = tid.to_string();
+                let spec = Spec {
+                    kind: MetricKind::Delta,
+                    interval_s: 10,
+                    min: 0.0,
+                    max: 1e6,
+                    max_step: INF,
+                    budget: 20,
+                    unit: "{line}",
+                };
+                push(
+                    format!("{comp}.log.{tname}"),
+                    zone,
+                    Some(z),
+                    comp,
+                    "log",
+                    spec,
+                    Source::Log(z, c, t),
+                    &[
+                        ("service_version", SERVICE_VERSION),
+                        ("template_id", &tid_s),
+                    ],
+                );
+            }
+        }
+        push(
+            "agent.exported_total".into(),
+            zone,
+            Some(z),
+            "agent",
+            "metric",
+            counter(10, "{sample}"),
+            Source::AgentExported(z),
+            &[],
+        );
+        push(
+            "agent.queue_depth".into(),
+            zone,
+            Some(z),
+            "agent",
+            "metric",
+            gauge(5, 0.0, 1e6, 1e5, "{sample}"),
+            Source::AgentQueue(z),
+            &[],
+        );
+        push(
+            "customer.load_rps".into(),
+            zone,
+            Some(z),
+            "customer",
+            "metric",
+            gauge(5, 0.0, 1e6, 1e5, "{request}/s"),
+            Source::CustomerLoad(z),
+            &[],
+        );
+        push(
+            "canary.value".into(),
+            zone,
+            Some(z),
+            "canary",
+            "canary",
+            gauge(5, 40.0, 49.0, 10.0, "1"),
+            Source::Canary(z),
+            &[("canary", "true")],
+        );
+    }
+    push(
+        "otelgw.exported_total".into(),
+        "global",
+        None,
+        "otelgw",
+        "metric",
+        counter(10, "{sample}"),
+        Source::GatewayExported,
+        &[],
+    );
+    out
+}
+
+/// The threshold table written as the first line of `input.jsonl`.
+pub fn threshold_table(series: &[SeriesDef]) -> ThresholdTable {
+    let default = SeriesConfig::default();
+    let mut t = ThresholdTable {
+        default: default.clone(),
+        ..ThresholdTable::default()
+    };
+    for s in series {
+        let c = s.config();
+        let o = SeriesOverride {
+            kind: (c.kind != default.kind).then_some(c.kind),
+            min: (c.min.to_bits() != default.min.to_bits()).then_some(c.min),
+            max: (c.max.to_bits() != default.max.to_bits()).then_some(c.max),
+            max_step: (c.max_step.to_bits() != default.max_step.to_bits()).then_some(c.max_step),
+            expected_interval_ns: (c.expected_interval_ns != default.expected_interval_ns)
+                .then_some(c.expected_interval_ns),
+            budget: (c.budget != default.budget).then_some(c.budget),
+            ..SeriesOverride::default()
+        };
+        t.series.insert(s.id, o);
+    }
+    t
+}
+
+/// Topology edges: (from, to, relation).
+pub fn edges() -> Vec<(String, String, &'static str)> {
+    let mut e = Vec::new();
+    for z in ZONES {
+        e.push((format!("customer.{z}"), format!("api.{z}"), "calls"));
+        e.push((format!("api.{z}"), format!("fraud.{z}"), "calls"));
+        e.push((format!("fraud.{z}"), format!("payment.{z}"), "calls"));
+        for c in COMPONENTS {
+            e.push((format!("{c}.{z}"), format!("agent.{z}"), "observed_by"));
+            e.push(("autoscaler".to_string(), format!("{c}.{z}"), "controls"));
+        }
+        e.push((format!("canary.{z}"), format!("agent.{z}"), "observed_by"));
+        e.push((format!("agent.{z}"), "otelgw".to_string(), "exports_to"));
+        e.push(("ai_sre".to_string(), format!("zone.{z}"), "controls"));
+        e.push(("operator".to_string(), format!("zone.{z}"), "controls"));
+    }
+    e.push((
+        "otelgw".to_string(),
+        "plausibility".to_string(),
+        "exports_to",
+    ));
+    e
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_unique_and_stable() {
+        let c = catalog();
+        let mut ids: Vec<u64> = c.iter().map(|s| s.id.0).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), c.len());
+        assert_eq!(c.len(), 3 * (3 * 9 + 4) + 1);
+    }
+}

@@ -1,0 +1,13 @@
+name = "zone-failure-retry-storm"
+description = "Payment service in zone a fails. API retries amplify load (retry storm), timeout logs flood far above 16x the per-series budget, zone-a payment signals read zero, the autoscaler scales out, the AI SRE agent shifts traffic away and the operator restores it after recovery."
+duration_s = 1800
+base_rps = 300.0
+max_retries = 3
+ai_sre_strikes = 4
+
+[[fault]]
+kind = "zone_failure"
+zone = "a"
+component = "payment"
+start_s = 600
+duration_s = 300

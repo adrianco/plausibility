@@ -1,0 +1,10 @@
+name = "stale-runbook"
+description = "Model hazard (missing updates): fraud 4.0.0 is deployed, then fraud.b slows; the operator follows runbook 3.1 and restarts pods, which does nothing for the new architecture."
+duration_s = 2400
+
+[[control]]
+kind = "stale_runbook"
+zone = "b"
+component = "fraud"
+at_s = 1200
+duration_s = 600

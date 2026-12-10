@@ -1,0 +1,31 @@
+name = "single-degradation"
+description = "Hazard 10, degradation over time: slow drift in lag, values and drop rate (cold path)."
+duration_s = 3600
+
+[[injection]]
+hazard = "degradation"
+select = { name = "canary.value", zone = "b" }
+start_s = 300
+duration_s = 2400
+params = { lag_drift_ms = 1500.0 }
+
+[[injection]]
+hazard = "degradation"
+select = { name = "payment.latency_ms", zone = "c" }
+start_s = 600
+duration_s = 2400
+params = { value_drift = 0.5 }
+
+[[injection]]
+hazard = "degradation"
+select = { name = "api.requests_total", zone = "a" }
+start_s = 600
+duration_s = 2400
+params = { drop_rate = 0.25 }
+
+[[injection]]
+hazard = "degradation"
+select = { name = "agent.exported_total", zone = "b" }
+start_s = 900
+duration_s = 2400
+params = { lag_drift_ms = 1000.0, drop_rate = 0.1 }

@@ -1,0 +1,31 @@
+name = "single-infrequent"
+description = "Hazard 7, updates infrequent: sources thinned to 2.4-2.5x their expected interval (above the 2x infrequent factor, below the 3x staleness deadline)."
+duration_s = 2400
+
+[[injection]]
+hazard = "infrequent"
+select = { name = "payment.requests_total", zone = "a" }
+start_s = 300
+duration_s = 120
+params = { factor = 2.5 }
+
+[[injection]]
+hazard = "infrequent"
+select = { name = "api.latency_ms", zone = "b" }
+start_s = 600
+duration_s = 120
+params = { factor = 2.5 }
+
+[[injection]]
+hazard = "infrequent"
+select = { name = "fraud.queue_depth", zone = "c" }
+start_s = 900
+duration_s = 240
+params = { factor = 2.5 }
+
+[[injection]]
+hazard = "infrequent"
+select = { name = "payment.throughput_rps", zone = "b" }
+start_s = 1500
+duration_s = 500
+params = { factor = 2.4 }

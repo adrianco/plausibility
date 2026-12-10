@@ -1,0 +1,38 @@
+name = "single-corrupt"
+description = "Hazard 4, corrupted (hot part): NaN, values below minimum, implausible steps and timestamps from the future."
+duration_s = 1800
+
+[[injection]]
+hazard = "corrupt"
+select = { name = "payment.latency_ms", zone = "a" }
+start_s = 300
+duration_s = 5
+params = { mode = "nan" }
+
+[[injection]]
+hazard = "corrupt"
+select = { name = "api.queue_depth", zone = "b" }
+start_s = 600
+duration_s = 6
+params = { mode = "below_min" }
+
+[[injection]]
+hazard = "corrupt"
+select = { name = "fraud.latency_ms", zone = "c" }
+start_s = 900
+duration_s = 5
+params = { mode = "step" }
+
+[[injection]]
+hazard = "corrupt"
+select = { name = "payment.requests_total", zone = "b" }
+start_s = 1200
+duration_s = 5
+params = { mode = "future_ts" }
+
+[[injection]]
+hazard = "corrupt"
+select = { name = "canary.value", zone = "c" }
+start_s = 1500
+duration_s = 15
+params = { mode = "nan" }

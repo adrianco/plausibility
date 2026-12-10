@@ -14,7 +14,11 @@ The simulator produces testing, benchmarking and demo data, and the golden corpu
 - Each hazard has an injector applied to a signal selector for an interval. Every injection is written to the ground-truth log with its hazard, signals and interval.
 - Scenarios are TOML files in `scenarios/`, naming seed, duration, load and injections.
 - Outputs: the hot-path input stream (JSON Lines, ADR 4), OTLP over gRPC or file, ground truth (JSON Lines) and a score report.
-- **Scoring:** a hazard injection counts as detected if a record for an affected signal carries the hazard's flag between injection start and injection end plus a grace period (default 3 × expected interval). False positives are flagged samples on signals with no active injection, divided by all samples. Time to detect is first flag minus injection start.
+- **Scoring:** a hazard injection counts as detected if a record for an affected signal carries the hazard's flag between injection start and injection end plus a grace period of 3 × the largest expected interval among the injection's series. Time to detect is first flag minus injection start.
+  - A record accounts for `1 + suppressed` samples; a `missing` record counts as one.
+  - A record's time is its arrival for `sample`, its first-to-last span for `run` and `summary`, and its deadline for `missing`.
+  - The false-positive rate is flagged samples on series with no active injection (including its grace period) divided by all samples on such series.
+  - Injections marked `derived` (for example the backlog burst that follows a delay) are scored as exclusions from the false-positive count, not as detection targets.
 - **Topology (closes DESIGN.md open question 2 for version 1):** the simulator declares the topology it generates, which the cold path consumes as a declared dependency graph. Derivation from traces is a second source, compared against the declared graph in a scenario.
 
 ## Consequences

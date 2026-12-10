@@ -1,0 +1,38 @@
+name = "single-out_of_order"
+description = "Hazard 5, out of order: samples held back behind newer ones (sequence regression) and stamped by a skewed clock (event time regression)."
+duration_s = 1800
+
+[[injection]]
+hazard = "out_of_order"
+select = { name = "payment.requests_total", zone = "a" }
+start_s = 300
+duration_s = 30
+params = { mode = "hold", every = 4 }
+
+[[injection]]
+hazard = "out_of_order"
+select = { name = "api.latency_ms", zone = "b" }
+start_s = 600
+duration_s = 30
+params = { mode = "clock_skew", every = 3 }
+
+[[injection]]
+hazard = "out_of_order"
+select = { name = "fraud.queue_depth", zone = "c" }
+start_s = 900
+duration_s = 60
+params = { mode = "hold", every = 5 }
+
+[[injection]]
+hazard = "out_of_order"
+select = { name = "canary.value", zone = "a" }
+start_s = 1200
+duration_s = 60
+params = { mode = "clock_skew", every = 2 }
+
+[[injection]]
+hazard = "out_of_order"
+select = { name = "agent.queue_depth", zone = "b" }
+start_s = 1500
+duration_s = 60
+params = { mode = "hold", every = 3 }
