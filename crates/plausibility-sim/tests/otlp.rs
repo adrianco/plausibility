@@ -12,7 +12,7 @@ fn scenario(name: &str, duration_s: f64) -> Scenario {
     sc
 }
 
-fn export(sc: &Scenario) -> (Vec<u8>, Vec<u8>, Vec<ExportRequest>, u64) {
+fn export(sc: &Scenario) -> (Vec<u8>, Vec<u8>, Vec<ExportRequest>, u64, u64) {
     let (mut input, mut truth, mut otlp) = (Vec::new(), Vec::new(), Vec::new());
     let stats = run_with_otlp(
         sc,
@@ -27,15 +27,17 @@ fn export(sc: &Scenario) -> (Vec<u8>, Vec<u8>, Vec<ExportRequest>, u64) {
         .filter(|l| !l.is_empty())
         .map(|l| serde_json::from_slice(l).unwrap())
         .collect();
-    (input, truth, reqs, stats.samples)
+    (input, truth, reqs, stats.samples, stats.retired)
 }
 
 #[test]
 fn otlp_file_is_complete_and_side_effect_free() {
     let sc = scenario("messy-clean", 1200.0);
-    let (input, truth, reqs, samples) = export(&sc);
+    let (input, truth, reqs, samples, retired) = export(&sc);
     let points: usize = reqs.iter().map(|r| r.data_points()).sum();
-    assert_eq!(points as u64, samples);
+    // Every sample, plus one staleness marker per retired series.
+    assert!(retired > 0);
+    assert_eq!(points as u64, samples + retired);
     assert!(reqs.len() > 1000);
     let (mut i2, mut t2) = (Vec::new(), Vec::new());
     run(&sc, 3, &mut i2, &mut t2).unwrap();
@@ -49,6 +51,8 @@ fn otlp_file_is_complete_and_side_effect_free() {
     assert!(text.contains("\"isMonotonic\":true"));
     assert!(text.contains("\"plausibility.series_id\""));
     assert!(text.contains("\"cloud.availability_zone\""));
+    assert!(text.contains("\"plausibility.class\""));
+    assert_eq!(text.matches("\"flags\":1").count() as u64, retired);
     // Arrival-ordered batches.
     let arr: Vec<i64> = reqs
         .iter()
@@ -57,7 +61,7 @@ fn otlp_file_is_complete_and_side_effect_free() {
     assert!(arr.windows(2).all(|w| w[0] <= w[1]));
     // Non-finite doubles use the proto3 JSON spellings.
     let sc = scenario("single-corrupt", 400.0);
-    let (_, _, reqs, _) = export(&sc);
+    let (_, _, reqs, _, _) = export(&sc);
     let text = serde_json::to_string(&reqs).unwrap();
     assert!(text.contains("\"asDouble\":\"NaN\""));
 }
@@ -104,7 +108,8 @@ mod grpc {
     #[test]
     fn grpc_playback_delivers_every_point() {
         let sc = scenario("clean-run", 120.0);
-        let (_, _, reqs, samples) = export(&sc);
+        let (_, _, reqs, samples, retired) = export(&sc);
+        let samples = samples + retired;
         let port = std::net::TcpListener::bind("127.0.0.1:0")
             .unwrap()
             .local_addr()

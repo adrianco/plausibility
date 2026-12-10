@@ -64,7 +64,7 @@ func newLogsProcessor(cfg *Config, logger *zap.Logger, clock Clock, tel *telemet
 	if err != nil {
 		return nil, err
 	}
-	return &logsProcessor{cfg: cfg, va: verdictAttrs(va), eng: newEngine("logs", t, cfg.MaxSeries, cfg.RetentionFactor, logger, clock, tel),
+	return &logsProcessor{cfg: cfg, va: verdictAttrs(va), eng: newEngine("logs", t, cfg.MaxSeries, cfg.RetentionFactor, cfg.UseArrivalAttribute, logger, clock, tel),
 		next: next, logger: logger, meta: map[uint64]*logMeta{}}, nil
 }
 
@@ -124,7 +124,7 @@ func (p *logsProcessor) processLogs(ctx context.Context, ld plog.Logs) (plog.Log
 			lrs.RemoveIf(func(plog.LogRecord) bool { d++; return drop[d-1] })
 		}
 	}
-	p.sweep(now)
+	p.sweep(e.now())
 	p.out.moveTo(ld)
 	p.out = nil
 	e.flushTelemetry(ctx)
@@ -135,12 +135,7 @@ func (p *logsProcessor) processRecord(lr plog.LogRecord, res pcommon.Map, resKey
 	body := lr.Body().AsString()
 	tpl := Template(body)
 	id := logSeriesID(res, scope.Name(), lr.SeverityNumber(), lr.SeverityText(), tpl)
-	arrival := now
-	if p.cfg.UseArrivalAttribute {
-		if a, ok := u64Attr(lr.Attributes(), attrArrival); ok && a <= math.MaxInt64 {
-			arrival = int64(a)
-		}
-	}
+	arrival := p.eng.arrival(lr.Attributes(), now)
 	m := p.meta[id]
 	created := false
 	if m == nil {
@@ -190,9 +185,11 @@ func (p *logsProcessor) sweep(now int64) {
 func (p *logsProcessor) tick(ctx context.Context) {
 	e := p.eng
 	e.mu.Lock()
-	now := e.clock.Now().UnixNano()
+	now := e.now()
 	p.out = &outLogs{va: p.va, ld: plog.NewLogs(), scopes: map[uint64]plog.ScopeLogs{}}
-	e.guarded(func() { e.f.Tick(now, p) })
+	if now != 0 {
+		e.guarded(func() { e.f.Tick(now, p) })
+	}
 	p.sweep(now)
 	ld := plog.NewLogs()
 	p.out.moveTo(ld)

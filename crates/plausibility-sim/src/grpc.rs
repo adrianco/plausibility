@@ -35,6 +35,7 @@ fn dp(p: &otlp::NumberDataPoint) -> NumberDataPoint {
         start_time_unix_nano: p.start_time_unix_nano.parse().unwrap_or(0),
         time_unix_nano: p.time_unix_nano.parse().unwrap_or(0),
         value: Some(number_data_point::Value::AsDouble(p.as_double)),
+        flags: p.flags,
         ..Default::default()
     }
 }

@@ -1,0 +1,10 @@
+apiVersion: 1
+providers:
+  - name: plausibility
+    folder: Plausibility
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      # deploy/grafana/dashboards (set by deploy/check.sh)
+      path: ${PLAUSIBILITY_DASHBOARDS}

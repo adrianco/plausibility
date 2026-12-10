@@ -448,6 +448,9 @@ func (f *Filter) Observe(s *Sample, out Sink) {
 	if !sr.armed || deadline < sr.sched {
 		sr.armed = true
 		sr.sched = deadline
+		if len(f.timers.heap) == cap(f.timers.heap) {
+			f.compactTimers()
+		}
 		f.timers.push(uint32(i), sr.id, deadline)
 	}
 
@@ -604,6 +607,28 @@ func (f *Filter) flushHeld(sr *series, e *SeriesEntry, out Sink) {
 	r.Sketch = nil
 	r.Verdict = f.verdict(e, hf|FlagSummarised, ActionSample, n-1, sr.heldLagMs, RungSample)
 	out.Emit(r)
+}
+
+// compactTimers drops superseded entries from the timer heap (those of
+// retired series, of disarmed series, and keys replaced by an earlier
+// deadline) and restores the heap order. Entries are lazy (timer.go), so
+// without this, retiring or re-arming series faster than their old entries
+// surface grows the heap without bound. Each series has at most one live
+// entry, and the heap holds twice the series capacity, so a compaction
+// at full frees at least half of it: amortized O(1) per push, and no
+// allocation. Firing order is unchanged: it depends only on the live keys.
+func (f *Filter) compactTimers() {
+	h := f.timers.heap
+	n := 0
+	for _, e := range h {
+		sr := &f.series[e.idx]
+		if sr.armed && sr.id == e.series && sr.sched == e.deadline {
+			h[n] = e
+			n++
+		}
+	}
+	f.timers.heap = h[:n]
+	f.timers.heapify()
 }
 
 // fireStale fires staleness for every armed series with deadline <= now in

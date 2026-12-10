@@ -171,8 +171,13 @@ func seqOf(m pcommon.Map) uint64 {
 	return s
 }
 
-// actions x signal counters, flushed to telemetry once per batch.
-type recordCounts [6]int64
+// Per-batch counters, flushed to telemetry once per batch: records by
+// action, samples accounted for, and samples carrying each flag bit.
+type recordCounts struct {
+	actions [6]int64
+	samples int64
+	flagged [len(core.FlagNames)]int64
+}
 
 // engine holds one core filter with its lock, the series metadata needed to
 // turn records back into OTLP, and self-telemetry. It is shared by the
@@ -190,21 +195,55 @@ type engine struct {
 	panics    int64
 	retired   int64
 	lastSweep int64
-	lastNow   int64
+
+	// replay is set with use_arrival_attribute: time is then driven only by
+	// the arrival attributes in the data (dataNow, the latest seen), never by
+	// the wall clock, so that a replay of recorded traffic is deterministic
+	// and a tick cannot jump the filter to wall time (which would report
+	// every replayed series missing and every later sample delayed).
+	replay  bool
+	dataNow int64
 
 	tel *telemetry
 }
 
-func newEngine(signal string, t *core.Table, capacity uint64, retainF uint32, logger *zap.Logger, clock Clock, tel *telemetry) *engine {
+func newEngine(signal string, t *core.Table, capacity uint64, retainF uint32, replay bool, logger *zap.Logger, clock Clock, tel *telemetry) *engine {
 	if clock == nil {
 		clock = wallClock{}
 	}
-	e := &engine{signal: signal, logger: logger, clock: clock, table: t, retainF: retainF, tel: tel}
+	e := &engine{signal: signal, logger: logger, clock: clock, table: t, retainF: retainF, replay: replay, tel: tel}
 	e.f = core.NewFilterWithCapacity(t, int(min(capacity, 1<<26)))
 	if tel != nil {
 		tel.register(e)
 	}
 	return e
+}
+
+// now is the processor's current time: the wall clock, or in replay mode
+// the latest arrival attribute seen (0 before any). Called with e.mu held.
+func (e *engine) now() int64 {
+	if e.replay {
+		return e.dataNow
+	}
+	return e.clock.Now().UnixNano()
+}
+
+// arrival is the arrival time of a point or record with attributes m: in
+// replay mode its arrival attribute (or, without one, the latest seen, or
+// the wall clock before any), otherwise the wall clock time now.
+func (e *engine) arrival(m pcommon.Map, now int64) int64 {
+	if !e.replay {
+		return now
+	}
+	a, ok := u64Attr(m, attrArrival)
+	switch {
+	case ok && a <= math.MaxInt64:
+		e.dataNow = max(e.dataNow, int64(a))
+		return int64(a)
+	case e.dataNow != 0:
+		return e.dataNow
+	}
+	return e.clock.Now().UnixNano()
 }
 
 // retention for a series' configuration: retainF x stale deadline.
@@ -255,7 +294,23 @@ func (e *engine) guarded(fn func()) {
 	fn()
 }
 
-func (e *engine) count(r *core.Record) { e.counts[r.Verdict.Action]++ }
+// count tallies a record: its action, the samples it accounts for, and those
+// samples under each flag it carries (a Missing record counts as one, as in
+// the simulator's scorer).
+func (e *engine) count(r *core.Record) {
+	c := &e.counts
+	c.actions[r.Verdict.Action]++
+	n := int64(r.AccountsFor())
+	c.samples += n
+	if fl := r.Verdict.Flags; fl != 0 {
+		w := max(n, 1)
+		for b := range c.flagged {
+			if fl&(1<<b) != 0 {
+				c.flagged[b] += w
+			}
+		}
+	}
+}
 
 // flushTelemetry publishes per-batch counters. Called with e.mu held.
 func (e *engine) flushTelemetry(ctx context.Context) {
@@ -274,19 +329,30 @@ var testHookObserve func(*core.Sample)
 // telemetry holds the processor's self-metrics (ADR 7).
 type telemetry struct {
 	records metric.Int64Counter
+	samples metric.Int64Counter
+	flagged metric.Int64Counter
 	panics  metric.Int64Counter
 	retired metric.Int64Counter
-	sets    map[string]*[6]attribute.Set
+	sets    map[string]*signalSets
 	mu      sync.Mutex
 	engines []*engine
 }
 
 func newTelemetry(mp metric.MeterProvider) (*telemetry, error) {
 	m := mp.Meter("github.com/adrianco/plausibility/go/processor/plausibilityprocessor")
-	t := &telemetry{sets: map[string]*[6]attribute.Set{}}
+	t := &telemetry{sets: map[string]*signalSets{}}
 	var err error
 	if t.records, err = m.Int64Counter("otelcol_processor_plausibility_records",
 		metric.WithDescription("Output records by signal and verdict action"), metric.WithUnit("{record}")); err != nil {
+		return nil, err
+	}
+	if t.samples, err = m.Int64Counter("otelcol_processor_plausibility_samples",
+		metric.WithDescription("Samples accounted for by output records (1 + suppressed per record)"), metric.WithUnit("{sample}")); err != nil {
+		return nil, err
+	}
+	if t.flagged, err = m.Int64Counter("otelcol_processor_plausibility_flagged_samples",
+		metric.WithDescription("Samples accounted for by records carrying each verdict flag (a Missing record counts as one)"),
+		metric.WithUnit("{sample}")); err != nil {
 		return nil, err
 	}
 	if t.panics, err = m.Int64Counter("otelcol_processor_plausibility_panics",
@@ -337,19 +403,37 @@ func newTelemetry(mp metric.MeterProvider) (*telemetry, error) {
 func (t *telemetry) register(e *engine) {
 	t.mu.Lock()
 	t.engines = append(t.engines, e)
-	sets := &[6]attribute.Set{}
-	for a := range sets {
-		sets[a] = attribute.NewSet(attribute.String("signal", e.signal), attribute.String("action", core.Action(a).String()))
+	sets := &signalSets{signal: attribute.NewSet(attribute.String("signal", e.signal))}
+	for a := range sets.actions {
+		sets.actions[a] = attribute.NewSet(attribute.String("signal", e.signal), attribute.String("action", core.Action(a).String()))
+	}
+	for b, name := range core.FlagNames {
+		sets.flags[b] = attribute.NewSet(attribute.String("signal", e.signal), attribute.String("flag", name))
 	}
 	t.sets[e.signal] = sets
 	t.mu.Unlock()
 }
 
+// signalSets are the precomputed attribute sets of one signal.
+type signalSets struct {
+	signal  attribute.Set
+	actions [6]attribute.Set
+	flags   [len(core.FlagNames)]attribute.Set
+}
+
 func (t *telemetry) add(ctx context.Context, signal string, c *recordCounts, panics, retired int64) {
 	sets := t.sets[signal]
-	for a, n := range c {
+	for a, n := range c.actions {
 		if n > 0 {
-			t.records.Add(ctx, n, metric.WithAttributeSet(sets[a]))
+			t.records.Add(ctx, n, metric.WithAttributeSet(sets.actions[a]))
+		}
+	}
+	if c.samples > 0 {
+		t.samples.Add(ctx, c.samples, metric.WithAttributeSet(sets.signal))
+	}
+	for b, n := range c.flagged {
+		if n > 0 {
+			t.flagged.Add(ctx, n, metric.WithAttributeSet(sets.flags[b]))
 		}
 	}
 	sig := metric.WithAttributes(attribute.String("signal", signal))

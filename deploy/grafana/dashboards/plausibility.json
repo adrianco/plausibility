@@ -1,0 +1,92 @@
+{
+  "uid": "plausibility",
+  "title": "Plausibility filter",
+  "description": "Verdicts of the plausibility processor (docs/spec/hot-path.md): samples flagged per hazard from the processor's telemetry, and confidence and flags from the verdict attributes on the exported metrics.",
+  "tags": ["plausibility", "opentelemetry"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "time": { "from": "now-15m", "to": "now" },
+  "templating": { "list": [] },
+  "annotations": { "list": [] },
+  "panels": [
+    {
+      "id": 1, "type": "stat", "title": "Samples judged",
+      "description": "Samples accounted for by output records (1 + suppressed per record).",
+      "gridPos": { "x": 0, "y": 0, "w": 4, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "sum(otelcol_processor_plausibility_samples{signal=\"metrics\"})", "instant": true }],
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "none", "graphMode": "none" }
+    },
+    {
+      "id": 2, "type": "stat", "title": "Samples with a hazard flag",
+      "description": "Samples whose verdict carries any hazard flag (bits 0 to 9); a sample with two flags counts under both in the panel to the right.",
+      "gridPos": { "x": 4, "y": 0, "w": 4, "h": 5 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "sum(otelcol_processor_plausibility_flagged_samples{signal=\"metrics\",flag!~\"unchecked|summarised\"})", "instant": true }],
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "none", "graphMode": "none" }
+    },
+    {
+      "id": 3, "type": "bargauge", "title": "Flagged samples by hazard",
+      "description": "Samples carrying each verdict flag, from the processor's flagged_samples counter. A Missing record counts as one.",
+      "gridPos": { "x": 8, "y": 0, "w": 16, "h": 9 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "sum by (flag) (otelcol_processor_plausibility_flagged_samples{signal=\"metrics\"})", "instant": true, "legendFormat": "{{flag}}" }],
+      "options": { "orientation": "horizontal", "displayMode": "basic", "showUnfilled": true, "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "fieldConfig": { "defaults": { "min": 0, "color": { "mode": "fixed", "fixedColor": "#2a78d6" } } }
+    },
+    {
+      "id": 4, "type": "stat", "title": "Active series",
+      "gridPos": { "x": 0, "y": 5, "w": 4, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "sum(otelcol_processor_plausibility_series{signal=\"metrics\"})", "instant": true }],
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "none", "graphMode": "none" }
+    },
+    {
+      "id": 5, "type": "stat", "title": "Passed UNCHECKED at the cap",
+      "gridPos": { "x": 4, "y": 5, "w": 4, "h": 4 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "sum(otelcol_processor_plausibility_overflow_series{signal=\"metrics\"})", "instant": true }],
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "none", "graphMode": "none" }
+    },
+    {
+      "id": 6, "type": "timeseries", "title": "Flagged samples per second, by hazard",
+      "gridPos": { "x": 0, "y": 9, "w": 12, "h": 9 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "sum by (flag) (rate(otelcol_processor_plausibility_flagged_samples{signal=\"metrics\",flag!=\"summarised\"}[30s]))", "legendFormat": "{{flag}}" }],
+      "fieldConfig": { "defaults": { "unit": "short", "min": 0, "custom": { "lineWidth": 2, "fillOpacity": 0 } } },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 7, "type": "timeseries", "title": "Output records per second, by action",
+      "gridPos": { "x": 12, "y": 9, "w": 12, "h": 9 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "sum by (action) (rate(otelcol_processor_plausibility_records{signal=\"metrics\"}[30s]))", "legendFormat": "{{action}}" }],
+      "fieldConfig": { "defaults": { "unit": "short", "min": 0, "custom": { "lineWidth": 2, "fillOpacity": 0 } } },
+      "options": { "legend": { "displayMode": "list", "placement": "bottom" }, "tooltip": { "mode": "multi" } }
+    },
+    {
+      "id": 8, "type": "barchart", "title": "Exported series by confidence (verdict attribute)",
+      "description": "Series exported by the Collector, grouped by the plausibility.confidence attribute of their latest point (255 = no flags).",
+      "gridPos": { "x": 0, "y": 18, "w": 10, "h": 9 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "count by (plausibility_confidence) ({job=\"plausibility\",plausibility_confidence!=\"\"})", "instant": true, "format": "table" }],
+      "transformations": [{ "id": "sortBy", "options": { "sort": [{ "field": "plausibility_confidence" }] } }],
+      "options": { "xField": "plausibility_confidence", "orientation": "vertical", "showValue": "auto", "legend": { "showLegend": false } },
+      "fieldConfig": { "defaults": { "color": { "mode": "fixed", "fixedColor": "#2a78d6" }, "custom": { "lineWidth": 0, "fillOpacity": 90 } } }
+    },
+    {
+      "id": 9, "type": "table", "title": "Exported series with hazard flags (verdict attributes)",
+      "description": "Points whose plausibility.flags is not 0. Flag bits: 1 missing, 2 zeroed, 4 overflow, 8 corrupt, 16 out_of_order, 32 too_rapid, 64 infrequent, 128 delayed, 256 coordination, 512 degradation, 1024 unchecked, 2048 summarised.",
+      "gridPos": { "x": 10, "y": 18, "w": 14, "h": 9 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [{ "refId": "A", "expr": "{job=\"plausibility\",plausibility_flags!=\"\",plausibility_flags!=\"0\"}", "instant": true, "format": "table" }],
+      "transformations": [{ "id": "organize", "options": {
+        "indexByName": { "__name__": 0, "plausibility_series_id": 1, "zone": 2, "plausibility_confidence": 3, "plausibility_flags": 4, "plausibility_action": 5, "plausibility_rung": 6, "Value": 7 },
+        "excludeByName": { "Time": true, "job": true, "instance": true, "otel_scope_name": true, "otel_scope_version": true, "otel_scope_schema_url": true, "plausibility_threshold_version": true, "plausibility_class": true }
+      } }],
+      "options": { "sortBy": [{ "displayName": "plausibility_confidence", "desc": false }] }
+    }
+  ]
+}
