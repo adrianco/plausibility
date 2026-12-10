@@ -1,6 +1,6 @@
 # Hot-path specification
 
-Version 1 · 10 December 2026 (revision 5: see changelog at the end)
+Version 1 · 10 December 2026 (revision 6: see changelog at the end)
 
 This is the normative definition of the plausibility filter's hot path. The Lean model in `spec/lean`, the Rust crate `plausibility-core` and the Go package `go/core` implement it, and must produce identical output records for every input stream. Where this document and an implementation disagree, the implementation is wrong; where this document and the Lean model disagree, the Lean model is the tie-breaker and this document is fixed.
 
@@ -24,6 +24,8 @@ Key words MUST, MUST NOT and SHOULD are used as in RFC 2119.
 | `arrival_ns` | i64 | Time the filter received it |
 | `seq` | u64 | Source sequence number; `0` means absent |
 | `value` | f64 | The measurement |
+| `start_ns` | i64 | Counter epoch (OTLP `startTimeUnixNano` of a cumulative sum); `0` means absent |
+| `class` | u32 | Configuration class chosen by the host; `0` means the default |
 
 Arrival times passed to the filter MUST be non-decreasing; the filter is driven only by `arrival_ns` and never reads a clock. An implementation receiving a decreasing arrival time MUST treat it as equal to the previous one (`now = max(now, arrival_ns)`). Everywhere below, `arrival_ns` means this effective arrival time `now` (for lag, the future-timestamp check, windows, deadlines and the times recorded in runs, summaries and held runs); only the echoed `Sample` record keeps the original value.
 
@@ -31,9 +33,13 @@ Arrival times passed to the filter MUST be non-decreasing; the filter is driven 
 
 `tick(now_ns)` advances time without a sample, so that missing updates are detected when nothing arrives. It sets `now = max(now, now_ns)` and fires staleness (section 6.1).
 
+### 2.2a Retire
+
+`retire(series)` ends a series that the host knows has gone (a pod replaced, a scale-in, a target removed from discovery). It flushes the series' pending record and held run (section 7.5), then deletes its state and its staleness entry, freeing its slot. It emits no `Missing` record. A later sample for the same id creates a new series. Retiring an unknown series does nothing.
+
 ### 2.3 Series configuration
 
-Configuration is looked up by series id in the current threshold table, falling back to the table's default. The table is immutable once published and carries a `u16` version.
+Configuration is resolved for each sample, most specific first: the table's per-series entry for the series id, else the class entry for the sample's `class`, else the table's default. Each entry overrides only the fields it names, on top of the default. A `class` with no entry uses the default. Classes let a host configure new series (from metric-name and attribute rules it owns) without republishing the table. The table is immutable once published and carries a `u16` version.
 
 | Field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -67,6 +73,7 @@ Per series, created on first sample:
 | `last_event_ns` | i64 | `i64::MIN` |
 | `last_arrival_ns` | i64 | first arrival |
 | `last_seq` | u64 | 0 |
+| `last_start_ns` | i64 | 0 |
 | `last_value` | f64 | NaN (no previous value) |
 | `has_value` | bool | false |
 | `interval_ewma_ns` | i64 | `expected_interval_ns` |
@@ -136,12 +143,16 @@ When several series fire at once, they are emitted in ascending `(deadline_ns, s
 
 A sample arriving after its series was reported missing carries the `MISSING` flag too (the gap is visible on the first sample after it), and clears `missing_reported`.
 
+### 6.1a Counter epochs
+
+Let `epoch_change` be `start_ns != 0` and `last_start_ns != 0` and `start_ns > last_start_ns`: the source restarted and its cumulative counters and sequence numbers began again. Let `old_epoch` be `start_ns != 0` and `last_start_ns != 0` and `start_ns < last_start_ns`: a sample from before the restart.
+
 ### 6.2 Overflowed
 
 `OVERFLOW` is set when any of:
 
 - `value > max` (and `value` is not NaN), or `value` is `+inf` or `-inf` and the corresponding bound is finite. Infinity is overflow, not corruption.
-- `kind == counter` and `has_value` and `value < last_value` and `OUT_OF_ORDER` is not set (counter reset or wrap; a held-back counter sample is out of order, not overflowed).
+- `kind == counter` and `has_value` and `value < last_value` and `OUT_OF_ORDER` is not set and not `epoch_change` (counter reset or wrap without a declared restart; a held-back counter sample is out of order, not overflowed).
 - `kind == counter` and `value < 0` (sign flip).
 
 ### 6.3 Corrupted (hot part)
@@ -157,7 +168,8 @@ A sample arriving after its series was reported missing carries the `MISSING` fl
 
 `OUT_OF_ORDER` is set when either:
 
-- `seq != 0` and `last_seq != 0` and `seq <= last_seq`, or
+- `seq != 0` and `last_seq != 0` and `seq <= last_seq` and not `epoch_change`, or
+- `old_epoch`, or
 - `event_ns < last_event_ns`.
 
 A sample with `event_ns == last_event_ns` and `has_value` and value bits equal to `last_value` is also out of order (an exact duplicate), whether or not it has a sequence number.
@@ -188,7 +200,7 @@ In this order:
 
 1. `dt = arrival_ns - last_arrival_ns`. If `count > 0` and the series was not reported missing (`missing_reported` is false before this sample), `interval_ewma_ns = ewma(interval_ewma_ns, dt, 3)`. A gap already reported as `MISSING` is not fed into the interval estimate, so it does not also raise `INFREQUENT` for many samples afterwards.
 2. If `DELAYED` is not set: `lag_ewma_ns = ewma(lag_ewma_ns, max(lag, 0), 3)` (the baseline learns only from undelayed samples).
-3. If `OUT_OF_ORDER` is not set and the future-timestamp condition of 6.3 does not hold: `last_event_ns = event_ns`. If `OUT_OF_ORDER` is not set and `seq != 0`: `last_seq = seq`. (A corrupt future timestamp must not make every following good sample look out of order.)
+3. If `OUT_OF_ORDER` is not set and the future-timestamp condition of 6.3 does not hold: `last_event_ns = event_ns`. If `OUT_OF_ORDER` is not set and (`seq != 0` or `epoch_change`): `last_seq = seq`. If `OUT_OF_ORDER` is not set and `start_ns != 0`: `last_start_ns = start_ns`. (A corrupt future timestamp must not make every following good sample look out of order.)
 4. If `value` is not NaN and `OUT_OF_ORDER` is not set: `last_value = value`, `has_value = true`. (A held-back sample does not replace the newer value.)
 5. `last_arrival_ns = arrival_ns`; `count += 1`; `deadline_ns = sat_add(arrival_ns, stale_factor × expected_interval_ns)`; `missing_reported = false`.
 
@@ -322,3 +334,4 @@ The Lean model proves, and the differential tests check, the following:
 - **Revision 3 (10 December 2026).** From the Lean model: flags of samples dropped at the sample rung are carried in `held_flags` (bug, broke property 5); the held run is fully specified; records carry the rung they were built at and window rolls flush before re-choosing the rung; `-inf` is overflow only; cap uses `>=`; `sample_counter` resets on entering the sample rung; duplicate rule guarded by `has_value`; global window, exact-one-window test, lag of aggregate records, summary arithmetic, cold-flag application, pass/annotate for `UNCHECKED`, and table validation are specified.
 - **Revision 4 (10 December 2026).** NaN bounds are invalid; the held run is emitted early rather than let `held_suppressed` saturate; action and rung of `Run` and `Missing` records, and window-length changes on table replacement, are stated.
 - **Revision 5 (10 December 2026).** From the Rust implementation, each matched against the Lean model: effective arrival time used everywhere except the echoed sample; duplicate rule independent of `seq`; `sample_counter` reset on any entry to the sample rung and wraps; pass/annotate uses final flags including cold bits; runs and summaries flush before `count` saturates; rung byte encoding; cap-overflow samples carry no cold bits; capacity versus `max_series`.
+- **Revision 6 (10 December 2026).** From the messy-clean simulation (restarts, pod churn, scaling): counter epochs (`start_ns`) so a declared restart resets counters and sequence numbers without `OVERFLOW` or `OUT_OF_ORDER`, and samples from an older epoch are out of order; `retire` frees a series without a `Missing` record (fixes state leaking under pod churn until the cap); configuration classes resolve config for new series without republishing the table.

@@ -22,11 +22,13 @@ The first line is the threshold table; then events in arrival order.
             "future_tolerance_ns":1000000000,"budget":100,"window_ns":1000000000,"sample_keep":16,"warmup":4},
  "series":{"1234":{"kind":"counter","min":0}}}
 {"kind":"sample","series":"1234","event_ns":0,"arrival_ns":5000000,"seq":"1","value":42.0}
+{"kind":"sample","series":"1234","event_ns":0,"arrival_ns":5000000,"seq":"1","value":42.0,"start_ns":-3600000000000,"class":2}
+{"kind":"retire","series":"1234"}
 {"kind":"tick","now_ns":20000000000}
 {"kind":"flush"}
 ```
 
-Per-series entries override only the fields they name. `kind` is `gauge`, `counter` or `delta`. A `config` line later in the stream replaces the table from that point (cold-path publication; the version must increase). It may carry per-series `cold_flags` (int) and `cold_valid_until_ns`.
+Per-series entries, and class entries under `"classes":{"<u32>":{...}}`, override only the fields they name. Sample fields `start_ns` and `class` are optional (default 0); `start_ns` is a JSON number like other times. `kind` is `gauge`, `counter` or `delta`. A `config` line later in the stream replaces the table from that point (cold-path publication; the version must increase). It may carry per-series `cold_flags` (int) and `cold_valid_until_ns`.
 
 ## Output stream (`output.jsonl`)
 
