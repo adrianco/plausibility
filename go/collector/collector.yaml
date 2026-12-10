@@ -1,18 +1,26 @@
 # Sample configuration for otelcol-plausibility (go/collector/builder-config.yaml).
+# Environment overrides (all optional):
+#   PLAUSIBILITY_REPLAY=true       take arrival times from plausibility.arrival_unix_nano
+#                                  (exact replay of simulator traffic; time is then the data's)
+#   PLAUSIBILITY_TABLE=FILE        threshold table (formats.md config line, e.g. a simulator
+#                                  input.jsonl) as the base configuration
+#   PLAUSIBILITY_OTLP_GRPC, PLAUSIBILITY_OTLP_HTTP, PLAUSIBILITY_PROM, PLAUSIBILITY_TELEMETRY_PORT,
+#   PLAUSIBILITY_DEBUG_VERBOSITY   endpoints and debug exporter verbosity
 receivers:
   otlp:
     protocols:
       grpc:
-        endpoint: 127.0.0.1:4317
+        endpoint: ${env:PLAUSIBILITY_OTLP_GRPC:-127.0.0.1:4317}
       http:
-        endpoint: 127.0.0.1:4318
+        endpoint: ${env:PLAUSIBILITY_OTLP_HTTP:-127.0.0.1:4318}
 
 processors:
   plausibility:
     max_series: 100000          # cardinality cap and table capacity (ADR 7)
     tick_interval: 1s           # staleness checks without traffic
     retention_factor: 10        # retire series unseen for 10 x stale deadline
-    use_arrival_attribute: false  # true to replay simulator output exactly
+    use_arrival_attribute: ${env:PLAUSIBILITY_REPLAY:-false}  # true to replay simulator output exactly
+    threshold_table_file: ${env:PLAUSIBILITY_TABLE:-}
     # Every attribute becomes a Prometheus label: leave out per-point values
     # (lag_ms, suppressed) when exporting to Prometheus. Default: all seven.
     verdict_attributes: [confidence, flags, action, rung, threshold_version]
@@ -31,9 +39,9 @@ processors:
 
 exporters:
   debug:
-    verbosity: basic
+    verbosity: ${env:PLAUSIBILITY_DEBUG_VERBOSITY:-basic}
   prometheus:
-    endpoint: 127.0.0.1:8889
+    endpoint: ${env:PLAUSIBILITY_PROM:-127.0.0.1:8889}
 
 service:
   telemetry:
@@ -44,7 +52,7 @@ service:
             exporter:
               prometheus:
                 host: 127.0.0.1
-                port: 8888
+                port: ${env:PLAUSIBILITY_TELEMETRY_PORT:-8888}
   pipelines:
     metrics:
       receivers: [otlp]
