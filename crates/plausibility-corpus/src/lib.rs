@@ -23,7 +23,7 @@ pub use input::{
 };
 pub use io::{CorpusError, JsonlWriter, parse_line, read_file, read_records, to_line};
 pub use output::{Action, OutputRecord, Rung, Sketch, Verdict, flags};
-pub use truth::{FalsePositive, HazardScore, ScoreReport, TruthRecord};
+pub use truth::{EventScore, FalsePositive, HazardScore, ScoreReport, TruthRecord};
 
 /// Format version written in verdicts and truth metadata.
 pub const FORMAT_VERSION: u8 = 1;

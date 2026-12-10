@@ -84,6 +84,25 @@ pub enum TruthRecord {
         body: String,
         count: u64,
     },
+    /// Extension: a benign event (deploy restart, network blip, clock skew,
+    /// scale-out, ...). `series` empty means every series, or every series in
+    /// `params.zone` when that is given.
+    Event {
+        id: u64,
+        event: String,
+        series: Vec<SeriesId>,
+        start_ns: i64,
+        end_ns: i64,
+        #[serde(default = "empty_object")]
+        params: serde_json::Value,
+    },
+    /// Extension: a series stops for good (pod removed). A filter reports it
+    /// missing once; it must not keep doing so.
+    SeriesEnd {
+        series: SeriesId,
+        at_ns: i64,
+        reason: String,
+    },
 }
 
 /// Per-hazard score.
@@ -106,6 +125,18 @@ pub struct FalsePositive {
     pub rate: f64,
 }
 
+/// False positives attributed to one benign event type (extension).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EventScore {
+    pub events: u64,
+    /// Clean samples on affected series during the event windows.
+    pub samples: u64,
+    pub flagged_samples: u64,
+    pub rate: f64,
+    /// Flagged samples by flag name.
+    pub flags: BTreeMap<String, u64>,
+}
+
 /// `score.json`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ScoreReport {
@@ -114,4 +145,8 @@ pub struct ScoreReport {
     pub hazards: BTreeMap<String, HazardScore>,
     pub false_positive: FalsePositive,
     pub unchecked_samples: u64,
+    /// Extension: false positives by benign event type; `none` collects
+    /// flagged clean samples no event explains.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub events: BTreeMap<String, EventScore>,
 }

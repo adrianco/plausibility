@@ -42,6 +42,9 @@ pub enum Source {
     GatewayExported,
     CustomerLoad(usize),
     Canary(usize),
+    /// Per-pod series, indexed into the simulator's pod table.
+    PodCpu(usize),
+    PodErrors(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -309,10 +312,54 @@ pub fn catalog() -> Vec<SeriesDef> {
     out
 }
 
+/// The two series of one pod: CPU (gauge) and its errors counter (sparse,
+/// legitimately flat at zero most of the time).
+pub fn pod_series(z: usize, c: usize, pod: &str, pod_idx: usize) -> [SeriesDef; 2] {
+    let zone = ZONES[z];
+    let comp = COMPONENTS[c];
+    let mk = |metric: &str, spec: Spec, source: Source| {
+        let name = format!("{comp}.pod.{metric}");
+        let mut attrs = BTreeMap::new();
+        attrs.insert("agent_version".to_string(), AGENT_VERSION.to_string());
+        attrs.insert("schema_version".to_string(), SCHEMA_VERSION.to_string());
+        attrs.insert("unit".to_string(), spec.unit.to_string());
+        attrs.insert("pod".to_string(), pod.to_string());
+        SeriesDef {
+            id: SeriesId(series_id(&name, &[("zone", zone), ("pod", pod)])),
+            name,
+            zone: zone.to_string(),
+            zone_idx: Some(z),
+            component: comp.to_string(),
+            signal: "metric",
+            kind: spec.kind,
+            interval_ns: spec.interval_s * SEC,
+            min: spec.min,
+            max: spec.max,
+            max_step: spec.max_step,
+            budget: spec.budget,
+            source,
+            attrs,
+        }
+    };
+    [
+        mk(
+            "cpu_pct",
+            gauge(10, 0.0, 100.0, 80.0, "%"),
+            Source::PodCpu(pod_idx),
+        ),
+        mk(
+            "errors_total",
+            counter(10, "{request}"),
+            Source::PodErrors(pod_idx),
+        ),
+    ]
+}
+
 /// The threshold table written as the first line of `input.jsonl`.
-pub fn threshold_table(series: &[SeriesDef]) -> ThresholdTable {
+pub fn threshold_table(series: &[SeriesDef], version: u16) -> ThresholdTable {
     let default = SeriesConfig::default();
     let mut t = ThresholdTable {
+        threshold_version: version,
         default: default.clone(),
         ..ThresholdTable::default()
     };

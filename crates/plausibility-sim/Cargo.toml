@@ -16,3 +16,12 @@ plausibility-corpus = { path = "../plausibility-corpus" }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.150", features = ["float_roundtrip"] }
 toml = "0.8.23"
+
+# Live OTLP/gRPC playback (`--otlp-grpc`). Off by default so the core
+# simulator builds with no network stack.
+opentelemetry-proto = { version = "=0.31.0", default-features = false, features = ["gen-tonic", "metrics"], optional = true }
+tonic = { version = "=0.14.10", features = ["server", "router"], optional = true }
+tokio = { version = "=1.54.1", features = ["rt", "rt-multi-thread", "time", "macros", "net"], optional = true }
+
+[features]
+grpc = ["dep:opentelemetry-proto", "dep:tonic", "dep:tokio"]

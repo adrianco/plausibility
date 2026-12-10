@@ -1,5 +1,5 @@
 //! A **non-normative** flag oracle: the hot-path checks of
-//! `docs/spec/hot-path.md` section 6 (missing, overflow, corrupt, out of
+//! `docs/spec/hot-path.md` section 6 (revision 2 rules) (missing, overflow, corrupt, out of
 //! order, too rapid, infrequent, delayed), applied per sample with no spike
 //! ladder: every sample is emitted as a `sample` record at rung `pass`.
 //!
@@ -148,6 +148,17 @@ pub fn run(input: &[InputRecord]) -> Vec<OutputRecord> {
                 if x.missing_reported {
                     f |= flags::MISSING;
                 }
+                // Out of order (needed first: it gates the counter rule).
+                let dup = smp.event_ns == x.last_event
+                    && x.has_value
+                    && v.to_bits() == x.last_value.to_bits();
+                if (smp.seq != 0 && x.last_seq != 0 && smp.seq <= x.last_seq)
+                    || smp.event_ns < x.last_event
+                    || dup
+                {
+                    f |= flags::OUT_OF_ORDER;
+                }
+                let ooo = f & flags::OUT_OF_ORDER != 0;
                 // Overflow.
                 if (!v.is_nan() && v > c.max)
                     || (v == f64::INFINITY && c.max.is_finite())
@@ -155,26 +166,23 @@ pub fn run(input: &[InputRecord]) -> Vec<OutputRecord> {
                 {
                     f |= flags::OVERFLOW;
                 }
-                if c.kind == MetricKind::Counter && ((x.has_value && v < x.last_value) || v < 0.0) {
+                if c.kind == MetricKind::Counter
+                    && ((x.has_value && v < x.last_value && !ooo) || v < 0.0)
+                {
                     f |= flags::OVERFLOW;
                 }
                 // Corrupt.
+                let future = smp.event_ns > smp.arrival_ns.saturating_add(c.future_tolerance_ns);
                 if v.is_nan()
-                    || (v < c.min && c.kind != MetricKind::Counter)
+                    || (v < c.min && c.kind != MetricKind::Counter && v.is_finite())
                     || (c.kind == MetricKind::Gauge
                         && x.has_value
                         && x.last_value.is_finite()
                         && v.is_finite()
                         && (v - x.last_value).abs() > c.max_step)
-                    || smp.event_ns > smp.arrival_ns.saturating_add(c.future_tolerance_ns)
+                    || future
                 {
                     f |= flags::CORRUPT;
-                }
-                // Out of order.
-                if (smp.seq != 0 && x.last_seq != 0 && smp.seq <= x.last_seq)
-                    || smp.event_ns < x.last_event
-                {
-                    f |= flags::OUT_OF_ORDER;
                 }
                 // Window and too rapid.
                 if smp.arrival_ns >= x.window_start + c.window_ns {
@@ -195,19 +203,22 @@ pub fn run(input: &[InputRecord]) -> Vec<OutputRecord> {
                     f |= flags::DELAYED;
                 }
                 // State update.
-                if x.count > 0 {
+                let pre_count = x.count;
+                if x.count > 0 && !x.missing_reported {
                     x.interval_ewma = ewma(x.interval_ewma, smp.arrival_ns - x.last_arrival);
                 }
                 if f & flags::DELAYED == 0 {
                     x.lag_ewma = ewma(x.lag_ewma, lag.max(0));
                 }
-                if f & flags::OUT_OF_ORDER == 0 {
-                    x.last_event = smp.event_ns;
+                if !ooo {
+                    if !future {
+                        x.last_event = smp.event_ns;
+                    }
                     if smp.seq != 0 {
                         x.last_seq = smp.seq;
                     }
                 }
-                if !v.is_nan() {
+                if !v.is_nan() && !ooo {
                     x.last_value = v;
                     x.has_value = true;
                 }
@@ -218,7 +229,7 @@ pub fn run(input: &[InputRecord]) -> Vec<OutputRecord> {
                     .saturating_add(i64::from(c.stale_factor) * c.expected_interval_ns);
                 x.missing_reported = false;
                 deadlines.insert((x.deadline, smp.series));
-                if x.count >= u64::from(c.warmup)
+                if pre_count >= u64::from(c.warmup)
                     && x.interval_ewma > i64::from(c.infrequent_factor) * c.expected_interval_ns
                 {
                     f |= flags::INFREQUENT;

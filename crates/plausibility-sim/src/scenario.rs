@@ -99,6 +99,81 @@ pub struct Scenario {
     pub faults: Vec<FaultSpec>,
     #[serde(default, rename = "control")]
     pub controls: Vec<ControlSpec>,
+    /// Benign-but-messy behaviour of real systems (all off by default).
+    #[serde(default)]
+    pub messy: Messy,
+}
+
+fn d_blip_ms() -> f64 {
+    1200.0
+}
+fn d_zone_interval() -> f64 {
+    240.0
+}
+fn d_restart_gap() -> f64 {
+    8.0
+}
+
+/// Benign behaviour a plausibility filter must not flag, or must flag
+/// honestly. Every occurrence is recorded in truth as an `event`.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Messy {
+    /// Per-pod series (`<component>.pod.cpu_pct`, `<component>.pod.errors_total`)
+    /// that appear on scale-out and end on scale-in or pod replacement.
+    #[serde(default)]
+    pub pods: bool,
+    /// Scrape times jitter by up to this much after the nominal schedule.
+    #[serde(default)]
+    pub scrape_jitter_ms: f64,
+    /// Network blips per zone agent per hour: the agent stalls and then
+    /// flushes its batch late, within normal lag.
+    #[serde(default)]
+    pub network_blips_per_hour: f64,
+    #[serde(default = "d_blip_ms")]
+    pub blip_max_ms: f64,
+    #[serde(default, rename = "clock_skew")]
+    pub clock_skews: Vec<ClockSkewSpec>,
+    #[serde(default, rename = "deploy")]
+    pub deploys: Vec<DeploySpec>,
+    #[serde(default, rename = "scale")]
+    pub scales: Vec<ScaleSpec>,
+}
+
+/// One agent's clock is off by `offset_ms` from `start_s` until `end_s`
+/// (an NTP step, later corrected).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClockSkewSpec {
+    pub zone: String,
+    pub offset_ms: f64,
+    pub start_s: f64,
+    pub end_s: f64,
+}
+
+/// Rolling deploy of a component across zones a, b, c, `zone_interval_s`
+/// apart: the zone's service process restarts (counters reset to 0, a
+/// short gap of up to `restart_gap_s`) and its pods are replaced.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeploySpec {
+    pub component: String,
+    pub start_s: f64,
+    #[serde(default = "d_zone_interval")]
+    pub zone_interval_s: f64,
+    #[serde(default = "d_restart_gap")]
+    pub restart_gap_s: f64,
+    pub version: String,
+}
+
+/// A routine autoscaler action (positive `by` scales out).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScaleSpec {
+    pub zone: String,
+    pub component: String,
+    pub at_s: f64,
+    pub by: i32,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

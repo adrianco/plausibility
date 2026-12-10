@@ -18,9 +18,12 @@
 pub mod catalog;
 pub mod detmath;
 pub mod engine;
+#[cfg(feature = "grpc")]
+pub mod grpc;
 pub mod hash;
 pub mod model;
 pub mod oracle;
+pub mod otlp;
 pub mod rng;
 pub mod scenario;
 pub mod score;

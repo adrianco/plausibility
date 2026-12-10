@@ -1,7 +1,8 @@
 //! `plausibility-sim` command line.
 
 use plausibility_corpus::{InputRecord, JsonlWriter, OutputRecord, TruthRecord, read_file};
-use plausibility_sim::{Scenario, oracle, run, score};
+use plausibility_sim::otlp::{DEFAULT_EPOCH_UNIX_NS, ExportRequest, OtlpWriter};
+use plausibility_sim::{Scenario, oracle, score, sim::run_with_otlp};
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -13,11 +14,22 @@ plausibility-sim: deterministic telemetry simulator, hazard injector and scorer
 
 USAGE:
   plausibility-sim run   --scenario FILE.toml [--seed N] --out DIR
-        Write DIR/input.jsonl and DIR/truth.jsonl.
+                         [--otlp-file FILE] [--otlp-epoch-ns NS]
+                         [--otlp-grpc URL [--speed F]]
+        Write DIR/input.jsonl and DIR/truth.jsonl. --otlp-file also writes
+        OTLP/JSON (one ExportMetricsServiceRequest per line); --otlp-grpc
+        then plays those requests to a collector (e.g. http://127.0.0.1:4317)
+        at F simulated seconds per wall second (default 60; 0 = flat out).
+        gRPC needs a build with `--features grpc`.
+  plausibility-sim play  --otlp-file FILE --otlp-grpc URL [--speed F]
+        Play a recorded OTLP/JSON file to a collector.
   plausibility-sim all   --scenarios DIR [--seed N] --out DIR
         Run every scenario in DIR into OUT/<name>-<seed>/.
   plausibility-sim score --truth truth.jsonl --output output.jsonl [--out score.json]
+                         [--legacy-missing-settle]
         Score a filter's output against the ground truth (stdout if no --out).
+        --legacy-missing-settle restores the spec revision 1 exclusion of the
+        interval-EWMA settling time after missing gaps.
   plausibility-sim oracle --input input.jsonl --out output.jsonl
         Non-normative per-sample flag oracle (hot-path checks, no spike
         ladder), for checking scenarios without plausibility-core.
@@ -40,7 +52,49 @@ fn seed(args: &[String], sc: &Scenario) -> Result<u64, String> {
     }
 }
 
+#[derive(Default)]
+struct OtlpOpts {
+    file: Option<PathBuf>,
+    grpc: Option<String>,
+    speed: f64,
+    epoch: i64,
+}
+
+fn parse_requests(bytes: &[u8]) -> Result<Vec<ExportRequest>, String> {
+    bytes
+        .split(|&b| b == b'\n')
+        .filter(|l| !l.is_empty())
+        .map(|l| serde_json::from_slice(l).map_err(|e| format!("otlp: {e}")))
+        .collect()
+}
+
+#[cfg(feature = "grpc")]
+fn play(url: &str, reqs: &[ExportRequest], speed: f64) -> Result<(), String> {
+    let st = plausibility_sim::grpc::play(url, reqs, speed)?;
+    eprintln!(
+        "played {} requests ({} points) to {url} in {:.2} s",
+        st.requests,
+        st.points,
+        st.wall.as_secs_f64()
+    );
+    Ok(())
+}
+
+#[cfg(not(feature = "grpc"))]
+fn play(_url: &str, _reqs: &[ExportRequest], _speed: f64) -> Result<(), String> {
+    Err("--otlp-grpc needs plausibility-sim built with `--features grpc`".into())
+}
+
 fn run_one(path: &Path, seed_arg: Option<u64>, out: &Path) -> Result<(), String> {
+    run_one_otlp(path, seed_arg, out, &OtlpOpts::default())
+}
+
+fn run_one_otlp(
+    path: &Path,
+    seed_arg: Option<u64>,
+    out: &Path,
+    o: &OtlpOpts,
+) -> Result<(), String> {
     let sc = Scenario::load(path)?;
     let seed = seed_arg.unwrap_or(sc.seed.unwrap_or(1));
     fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
@@ -50,8 +104,20 @@ fn run_one(path: &Path, seed_arg: Option<u64>, out: &Path) -> Result<(), String>
             .map_err(|e| e.to_string())
     };
     let t0 = Instant::now();
-    let stats =
-        run(&sc, seed, open("input.jsonl")?, open("truth.jsonl")?).map_err(|e| e.to_string())?;
+    let mut otlp_buf: Vec<u8> = Vec::new();
+    let otlp = match (&o.file, &o.grpc) {
+        (Some(f), _) => {
+            let w = File::create(f).map_err(|e| format!("{}: {e}", f.display()))?;
+            Some(OtlpWriter::new(
+                Box::new(BufWriter::with_capacity(1 << 20, w)),
+                o.epoch,
+            ))
+        }
+        (None, Some(_)) => Some(OtlpWriter::new(Box::new(&mut otlp_buf), o.epoch)),
+        _ => None,
+    };
+    let stats = run_with_otlp(&sc, seed, open("input.jsonl")?, open("truth.jsonl")?, otlp)
+        .map_err(|e| e.to_string())?;
     let wall = t0.elapsed().as_secs_f64();
     let sim_s = stats.sim_ns as f64 / 1e9;
     eprintln!(
@@ -69,6 +135,24 @@ input {ib:.1} MB, truth {tl} lines; max per-series window count {mw}; {sim_s:.0}
         mw = stats.max_window_count,
         speed = sim_s / wall.max(1e-9),
     );
+    if stats.otlp_requests > 0 {
+        eprintln!(
+            "  otlp: {} requests, {} data points; {} series ({} ended), {} threshold tables, {} benign events",
+            stats.otlp_requests,
+            stats.otlp_points,
+            stats.series,
+            stats.series_ended,
+            stats.config_lines,
+            stats.events
+        );
+    }
+    if let Some(url) = &o.grpc {
+        let bytes = match &o.file {
+            Some(f) => fs::read(f).map_err(|e| format!("{}: {e}", f.display()))?,
+            None => otlp_buf,
+        };
+        play(url, &parse_requests(&bytes)?, o.speed)?;
+    }
     Ok(())
 }
 
@@ -78,7 +162,26 @@ fn main_inner(args: Vec<String>) -> Result<(), String> {
             let path = PathBuf::from(need(&args, "--scenario")?);
             let sc = Scenario::load(&path)?;
             let seed = seed(&args, &sc)?;
-            run_one(&path, Some(seed), Path::new(&need(&args, "--out")?))
+            let o = OtlpOpts {
+                file: arg(&args, "--otlp-file").map(PathBuf::from),
+                grpc: arg(&args, "--otlp-grpc"),
+                speed: arg(&args, "--speed").map_or(Ok(60.0), |s| {
+                    s.parse().map_err(|_| format!("bad --speed {s}"))
+                })?,
+                epoch: arg(&args, "--otlp-epoch-ns").map_or(Ok(DEFAULT_EPOCH_UNIX_NS), |s| {
+                    s.parse().map_err(|_| format!("bad --otlp-epoch-ns {s}"))
+                })?,
+            };
+            run_one_otlp(&path, Some(seed), Path::new(&need(&args, "--out")?), &o)
+        }
+        Some("play") => {
+            let f = need(&args, "--otlp-file")?;
+            let url = need(&args, "--otlp-grpc")?;
+            let speed = arg(&args, "--speed").map_or(Ok(60.0), |s| {
+                s.parse().map_err(|_| format!("bad --speed {s}"))
+            })?;
+            let bytes = fs::read(&f).map_err(|e| format!("{f}: {e}"))?;
+            play(&url, &parse_requests(&bytes)?, speed)
         }
         Some("all") => {
             let dir = PathBuf::from(need(&args, "--scenarios")?);
@@ -105,7 +208,10 @@ fn main_inner(args: Vec<String>) -> Result<(), String> {
                 read_file(need(&args, "--truth")?).map_err(|e| format!("truth: {e}"))?;
             let output: Vec<OutputRecord> =
                 read_file(need(&args, "--output")?).map_err(|e| format!("output: {e}"))?;
-            let report = score::score(&truth, &output);
+            let opts = score::ScoreOptions {
+                missing_settle: args.iter().any(|a| a == "--legacy-missing-settle"),
+            };
+            let report = score::score_with(&truth, &output, opts);
             let text = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())? + "\n";
             match arg(&args, "--out") {
                 Some(p) => fs::write(&p, text).map_err(|e| format!("{p}: {e}")),

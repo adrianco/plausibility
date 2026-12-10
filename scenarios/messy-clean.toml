@@ -1,0 +1,55 @@
+name = "messy-clean"
+description = "No injections: the benign mess real systems produce. Rolling deploys restart processes (counters reset to zero, short gaps) and replace pods; routine scale-out adds pod series and scale-in ends them; network blips deliver batches late but within normal lag; one agent's clock steps 350 ms ahead and is later corrected; scrapes jitter; per-pod error counters sit flat at zero. Every occurrence is a truth `event`, so false positives can be attributed by event type."
+duration_s = 3600
+start_hour = 9.0
+time_compression = 4.0
+
+[messy]
+pods = true
+scrape_jitter_ms = 150.0
+network_blips_per_hour = 6.0
+blip_max_ms = 1200.0
+
+[[messy.clock_skew]]
+zone = "c"
+offset_ms = 350.0
+start_s = 900
+end_s = 2400
+
+[[messy.deploy]]
+component = "payment"
+start_s = 600
+zone_interval_s = 240
+restart_gap_s = 8
+version = "3.5.0"
+
+[[messy.deploy]]
+component = "api"
+start_s = 2000
+zone_interval_s = 180
+restart_gap_s = 5
+version = "3.5.1"
+
+[[messy.scale]]
+zone = "b"
+component = "payment"
+at_s = 1500
+by = 3
+
+[[messy.scale]]
+zone = "a"
+component = "fraud"
+at_s = 1800
+by = 2
+
+[[messy.scale]]
+zone = "b"
+component = "payment"
+at_s = 2700
+by = -2
+
+[[messy.scale]]
+zone = "c"
+component = "api"
+at_s = 3000
+by = -1

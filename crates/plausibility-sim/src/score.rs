@@ -10,16 +10,24 @@
 //!   (outside every `[start, end + grace]` window of every injection on that
 //!   series) whose record carries any hazard flag (bits 0 to 9), over all
 //!   such samples. A record stands for `1 + suppressed` samples; a `missing`
-//!   record counts as one. For `missing` and `infrequent` injections the
-//!   window is extended by the settling time of the interval EWMA (shift 3):
-//!   the number of expected intervals for the excess `(gap/E)/8` (missing) or
-//!   `factor - 1` (infrequent) to decay below 1 by 7/8 per sample, plus one,
-//!   because a correct filter keeps flagging `INFREQUENT` until it settles.
+//!   record counts as one. For `infrequent` (and `degradation`) injections
+//!   the window is extended by the settling time of the interval EWMA (shift
+//!   3): the expected intervals needed for the excess `factor - 1` to decay
+//!   below 1 by 7/8 per sample, plus one. Since hot-path.md revision 2 a gap
+//!   already reported missing is not fed into the EWMA, so `missing`
+//!   injections need no settling; [`ScoreOptions::missing_settle`] restores
+//!   the revision-1 allowance for comparison.
+//! - **Benign events** (truth `event` lines): each flagged clean sample is
+//!   attributed to the narrowest event (series-specific before zone-wide
+//!   before global) whose window `[start, end + grace]`
+//!   covers it on that series (an event with no series covers every series,
+//!   or every series in `params.zone`), so each sample counts once. Clean
+//!   samples no event covers are reported under `none`.
 //! - Hazards without a verdict flag (control and model hazards) are listed
 //!   with their injection count and zero detections until those filters exist.
 
 use plausibility_corpus::{
-    FalsePositive, HazardScore, OutputRecord, ScoreReport, SeriesId, TruthRecord, flags,
+    EventScore, FalsePositive, HazardScore, OutputRecord, ScoreReport, SeriesId, TruthRecord, flags,
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -32,6 +40,26 @@ pub fn hazard_path(h: &str) -> &'static str {
     }
 }
 
+const FLAG_NAMES: [&str; 10] = [
+    "missing",
+    "zeroed",
+    "overflow",
+    "corrupt",
+    "out_of_order",
+    "too_rapid",
+    "infrequent",
+    "delayed",
+    "coordination",
+    "degradation",
+];
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ScoreOptions {
+    /// Exclude the interval-EWMA settling time after `missing` injections
+    /// from false positives (needed only for hot-path.md revision 1).
+    pub missing_settle: bool,
+}
+
 struct Inj<'a> {
     hazard: &'a str,
     series: &'a [SeriesId],
@@ -42,12 +70,19 @@ struct Inj<'a> {
 }
 
 /// Settling time of the interval EWMA after an injection that stretches intervals.
-fn settle_ns(hazard: &str, start: i64, end: i64, e: i64, params: &serde_json::Value) -> i64 {
+fn settle_ns(
+    hazard: &str,
+    start: i64,
+    end: i64,
+    e: i64,
+    params: &serde_json::Value,
+    opts: ScoreOptions,
+) -> i64 {
     if e <= 0 {
         return 0;
     }
     let mut excess = match hazard {
-        "missing" => (end - start) as f64 / e as f64 / 8.0,
+        "missing" if opts.missing_settle => (end - start) as f64 / e as f64 / 8.0,
         "infrequent" => params.get("factor").and_then(|f| f.as_f64()).unwrap_or(2.5) - 1.0,
         "degradation" => 1.5,
         _ => return 0,
@@ -60,10 +95,34 @@ fn settle_ns(hazard: &str, start: i64, end: i64, e: i64, params: &serde_json::Va
     n.saturating_mul(e)
 }
 
+/// The narrowest event in `evs` whose window (plus grace) overlaps `[t0, t1]`.
+fn covering<'a>(evs: Option<&Vec<Ev<'a>>>, t0: i64, t1: i64, grace: i64) -> Option<&'a str> {
+    evs.into_iter()
+        .flatten()
+        .filter(|e| t1 >= e.start && t0 <= e.end.saturating_add(grace))
+        .min_by_key(|e| e.end - e.start)
+        .map(|e| e.kind)
+}
+
 pub fn score(truth: &[TruthRecord], output: &[OutputRecord]) -> ScoreReport {
+    score_with(truth, output, ScoreOptions::default())
+}
+
+struct Ev<'a> {
+    kind: &'a str,
+    start: i64,
+    end: i64,
+}
+
+pub fn score_with(
+    truth: &[TruthRecord],
+    output: &[OutputRecord],
+    opts: ScoreOptions,
+) -> ScoreReport {
     let mut scenario = String::new();
     let mut seed = 0;
     let mut interval: HashMap<SeriesId, i64> = HashMap::new();
+    let mut zone_of: HashMap<SeriesId, &str> = HashMap::new();
     for r in truth {
         match r {
             TruthRecord::Meta {
@@ -77,42 +136,77 @@ pub fn score(truth: &[TruthRecord], output: &[OutputRecord]) -> ScoreReport {
             TruthRecord::Series {
                 series,
                 expected_interval_ns,
+                zone,
                 ..
             } => {
                 interval.insert(*series, *expected_interval_ns);
+                zone_of.insert(*series, zone.as_str());
             }
             _ => {}
         }
     }
+    let e_of = |s: &SeriesId| interval.get(s).copied().unwrap_or(10_000_000_000);
     let mut injs = Vec::new();
+    // Benign events: per-series, per-zone and global.
+    let mut ev_series: HashMap<SeriesId, Vec<Ev>> = HashMap::new();
+    let mut ev_zone: HashMap<&str, Vec<Ev>> = HashMap::new();
+    let mut ev_global: Vec<Ev> = Vec::new();
+    let mut ev_counts: BTreeMap<String, u64> = BTreeMap::new();
     for r in truth {
-        if let TruthRecord::Injection {
-            hazard,
-            series,
-            start_ns,
-            end_ns,
-            params,
-            ..
-        } = r
-        {
-            let e = series
-                .iter()
-                .map(|s| interval.get(s).copied().unwrap_or(10_000_000_000))
-                .max()
-                .unwrap_or(0);
-            let window_end = end_ns.saturating_add(3 * e);
-            let fp_end =
-                window_end.saturating_add(settle_ns(hazard, *start_ns, *end_ns, e, params));
-            injs.push(Inj {
+        match r {
+            TruthRecord::Injection {
                 hazard,
                 series,
-                start: *start_ns,
-                window_end,
-                fp_end,
-            });
+                start_ns,
+                end_ns,
+                params,
+                ..
+            } => {
+                let e = series.iter().map(e_of).max().unwrap_or(0);
+                let window_end = end_ns.saturating_add(3 * e);
+                let fp_end = window_end
+                    .saturating_add(settle_ns(hazard, *start_ns, *end_ns, e, params, opts));
+                injs.push(Inj {
+                    hazard,
+                    series,
+                    start: *start_ns,
+                    window_end,
+                    fp_end,
+                });
+            }
+            TruthRecord::Event {
+                event,
+                series,
+                start_ns,
+                end_ns,
+                params,
+                ..
+            } => {
+                *ev_counts.entry(event.clone()).or_default() += 1;
+                if series.is_empty() {
+                    let ev = Ev {
+                        kind: event,
+                        start: *start_ns,
+                        end: *end_ns,
+                    };
+                    match params.get("zone").and_then(|z| z.as_str()) {
+                        Some(z) => ev_zone.entry(z).or_default().push(ev),
+                        None => ev_global.push(ev),
+                    }
+                } else {
+                    for s in series {
+                        ev_series.entry(*s).or_default().push(Ev {
+                            kind: event,
+                            start: *start_ns,
+                            end: *end_ns,
+                        });
+                    }
+                }
+            }
+            _ => {}
         }
     }
-    // Active windows per series.
+    // Active injection windows per series.
     let mut windows: HashMap<SeriesId, Vec<(i64, i64)>> = HashMap::new();
     for i in &injs {
         for s in i.series {
@@ -123,6 +217,28 @@ pub fn score(truth: &[TruthRecord], output: &[OutputRecord]) -> ScoreReport {
     let mut flagged = 0u64;
     let mut clean = 0u64;
     let mut unchecked = 0u64;
+    let mut events: BTreeMap<String, EventScore> = ev_counts
+        .iter()
+        .map(|(k, n)| {
+            (
+                k.clone(),
+                EventScore {
+                    events: *n,
+                    samples: 0,
+                    flagged_samples: 0,
+                    rate: 0.0,
+                    flags: BTreeMap::new(),
+                },
+            )
+        })
+        .collect();
+    let mut none = EventScore {
+        events: 0,
+        samples: 0,
+        flagged_samples: 0,
+        rate: 0.0,
+        flags: BTreeMap::new(),
+    };
     for (k, rec) in output.iter().enumerate() {
         let v = rec.verdict();
         let n = rec.sample_count().max(1);
@@ -134,14 +250,52 @@ pub fn score(truth: &[TruthRecord], output: &[OutputRecord]) -> ScoreReport {
         let active = windows
             .get(&s)
             .is_some_and(|w| w.iter().any(|&(a, b)| t1 >= a && t0 <= b));
-        if !active {
-            clean += n;
-            if v.flags & flags::HAZARD_MASK != 0 {
-                flagged += n;
-            }
-        }
-        if v.flags & flags::HAZARD_MASK != 0 {
+        let hazard_flags = v.flags & flags::HAZARD_MASK;
+        if hazard_flags != 0 {
             by_series.entry(s).or_default().push(k);
+        }
+        if active {
+            continue;
+        }
+        clean += n;
+        if hazard_flags != 0 {
+            flagged += n;
+        }
+        if ev_counts.is_empty() {
+            continue;
+        }
+        // Attribute to the narrowest benign event covering this sample.
+        let grace = 3 * e_of(&s);
+        let zone = zone_of.get(&s).copied().unwrap_or("");
+        let covering = |evs| covering(evs, t0, t1, grace);
+        // Series-specific events first, then zone-wide, then global.
+        let kind = covering(ev_series.get(&s))
+            .or_else(|| covering(ev_zone.get(zone)))
+            .or_else(|| covering(Some(&ev_global)));
+        let add = |es: &mut EventScore| {
+            es.samples += n;
+            if hazard_flags != 0 {
+                es.flagged_samples += n;
+                for (b, name) in FLAG_NAMES.iter().enumerate() {
+                    if hazard_flags & (1 << b) != 0 {
+                        *es.flags.entry(name.to_string()).or_default() += n;
+                    }
+                }
+            }
+        };
+        match kind.and_then(|k| events.get_mut(k)) {
+            Some(es) => add(es),
+            None => add(&mut none),
+        }
+    }
+    if !ev_counts.is_empty() {
+        events.insert("none".into(), none);
+        for es in events.values_mut() {
+            es.rate = if es.samples > 0 {
+                es.flagged_samples as f64 / es.samples as f64
+            } else {
+                0.0
+            };
         }
     }
 
@@ -204,5 +358,6 @@ pub fn score(truth: &[TruthRecord], output: &[OutputRecord]) -> ScoreReport {
             },
         },
         unchecked_samples: unchecked,
+        events,
     }
 }

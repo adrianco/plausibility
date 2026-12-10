@@ -28,6 +28,7 @@ fn deterministic_byte_identical() {
         "zone-failure-retry-storm",
         "single-degradation",
         "stale-dashboard",
+        "messy-clean",
     ] {
         let sc = load(name);
         let a = generate(&sc, 7);
@@ -62,7 +63,7 @@ fn every_scenario_scores_as_expected_under_oracle() {
         .filter(|p| p.extension().is_some_and(|x| x == "toml"))
         .collect();
     files.sort();
-    assert_eq!(files.len(), 18, "expected 18 scenarios");
+    assert_eq!(files.len(), 19, "expected 19 scenarios");
     for f in files {
         let sc = Scenario::load(&f).unwrap();
         let (input, truth) = generate(&sc, 1);
@@ -93,11 +94,25 @@ fn every_scenario_scores_as_expected_under_oracle() {
                 .map(|(h, v)| format!("{h} {}/{}", v.detected, v.injections))
                 .collect::<Vec<_>>()
         );
-        assert_eq!(
-            rep.false_positive.flagged_samples, 0,
-            "{}: false positives under the oracle",
-            sc.name
-        );
+        if !rep.events.is_empty() {
+            // Benign mess: only the honest flags (a restart gap, a counter
+            // reset, a removed series reported missing once) are allowed.
+            for (k, e) in &rep.events {
+                let allowed = matches!(k.as_str(), "process_restart" | "pod_replace" | "scale_in");
+                assert!(
+                    allowed || e.flagged_samples == 0,
+                    "{}: event {k} flagged {:?}",
+                    sc.name,
+                    e.flags
+                );
+            }
+        } else {
+            assert_eq!(
+                rep.false_positive.flagged_samples, 0,
+                "{}: false positives under the oracle",
+                sc.name
+            );
+        }
         for (h, v) in &rep.hazards {
             if score::hazard_path(h) == "hot" {
                 assert_eq!(

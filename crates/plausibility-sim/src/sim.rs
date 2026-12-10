@@ -5,6 +5,7 @@ use crate::catalog::{self, COMPONENTS, LOG_TEMPLATES, MS, SEC, SeriesDef, Source
 use crate::detmath;
 use crate::engine::EventQueue;
 use crate::model::Model;
+use crate::otlp::{OtlpWriter, Point};
 use crate::rng::Rng;
 use crate::scenario::{Params, Scenario, glob, secs};
 use plausibility_corpus::{
@@ -125,6 +126,10 @@ enum Ev {
     AiSre,
     Operator,
     Scripted(u32),
+    /// Rolling deploy `deploy` reaching zone `zone`.
+    Deploy(u32, u32),
+    /// Routine scale action from `messy.scale`.
+    MessyScale(u32),
 }
 
 /// Per-series runtime state.
@@ -141,6 +146,42 @@ struct SeriesRt {
     win: i64,
     win_count: u32,
     flag_open: Option<(i64, i64)>,
+    /// No emission before this time (process restarting).
+    suppress_until: i64,
+    /// The series has ended (pod removed); it emits nothing more.
+    ended: bool,
+    /// Counter epoch: when the process that owns the counter started.
+    start_ns: i64,
+}
+
+fn new_rt(seed: u64, i: usize, interval_ns: i64, first_at: i64, start_ns: i64) -> SeriesRt {
+    let mut rng = Rng::derive(seed, "series", i as u64);
+    let phase = first_at + rng.below(interval_ns as u64) as i64;
+    SeriesRt {
+        seq: 0,
+        phase,
+        last_arrival: i64::MIN,
+        rng,
+        lines_since_hb: 0,
+        next_hb: phase,
+        canary_k: 0,
+        win: i64::MIN,
+        win_count: 0,
+        flag_open: None,
+        suppress_until: i64::MIN,
+        ended: false,
+        start_ns,
+    }
+}
+
+/// A pod and its two series.
+struct Pod {
+    z: usize,
+    c: usize,
+    series: [usize; 2],
+    errors: u64,
+    cpu_bias: f64,
+    alive: bool,
 }
 
 /// Counts reported after a run.
@@ -157,6 +198,11 @@ pub struct RunStats {
     pub actions: u64,
     pub sim_ns: i64,
     pub max_window_count: u32,
+    pub events: u64,
+    pub series_ended: u64,
+    pub config_lines: u64,
+    pub otlp_requests: u64,
+    pub otlp_points: u64,
 }
 
 pub struct Sim<'a, WI: Write, WT: Write> {
@@ -177,6 +223,16 @@ pub struct Sim<'a, WI: Write, WT: Write> {
     agent_sent: [u64; 3],
     derived: Vec<(usize, i64, i64)>,
     next_inj_id: u64,
+    // Benign messiness.
+    messy_rng: Rng,
+    pods: Vec<Pod>,
+    table_version: u16,
+    /// Network blips per zone: (start, end).
+    blips: [Vec<(i64, i64)>; 3],
+    /// Clock skews: (zone, start, end, offset).
+    skews: Vec<(usize, i64, i64, i64)>,
+    next_event_id: u64,
+    otlp: Option<OtlpWriter<'a>>,
 }
 
 fn zone_index(z: &str) -> Option<usize> {
@@ -198,7 +254,20 @@ pub fn run<WI: Write, WT: Write>(
     input: WI,
     truth: WT,
 ) -> io::Result<RunStats> {
+    run_with_otlp(sc, seed, input, truth, None)
+}
+
+/// As [`run`], also writing OTLP/JSON (one `ExportMetricsServiceRequest` per
+/// line) to `otlp` when given. The OTLP output does not change the other files.
+pub fn run_with_otlp<'a, WI: Write, WT: Write>(
+    sc: &'a Scenario,
+    seed: u64,
+    input: WI,
+    truth: WT,
+    otlp: Option<OtlpWriter<'a>>,
+) -> io::Result<RunStats> {
     let mut sim = Sim::new(sc, seed, input, truth)?;
+    sim.otlp = otlp;
     sim.run()?;
     let Sim {
         mut input,
@@ -217,22 +286,7 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
         let rt = series
             .iter()
             .enumerate()
-            .map(|(i, s)| {
-                let mut rng = Rng::derive(seed, "series", i as u64);
-                let phase = rng.below(s.interval_ns as u64) as i64;
-                SeriesRt {
-                    seq: 0,
-                    phase,
-                    last_arrival: i64::MIN,
-                    rng,
-                    lines_since_hb: 0,
-                    next_hb: phase,
-                    canary_k: 0,
-                    win: i64::MIN,
-                    win_count: 0,
-                    flag_open: None,
-                }
-            })
+            .map(|(i, s)| new_rt(seed, i, s.interval_ns, 0, -86_400 * SEC))
             .collect();
         let model = Model::new(
             sc.base_rps,
@@ -264,6 +318,13 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
             agent_sent: [0; 3],
             derived: Vec::new(),
             next_inj_id: 1,
+            messy_rng: Rng::derive(seed, "messy", 0),
+            pods: Vec::new(),
+            table_version: 1,
+            blips: [Vec::new(), Vec::new(), Vec::new()],
+            skews: Vec::new(),
+            next_event_id: 1,
+            otlp: None,
         };
         sim.setup()?;
         Ok(sim)
@@ -572,10 +633,23 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
             }
         }
         self.scripted.sort_by_key(|a| a.at);
+        if sc.messy.pods {
+            for z in 0..3 {
+                for c in 0..3 {
+                    for _ in 0..self.model.zones[z].comps[c].instances {
+                        self.add_pod(z, c, 0, false)?;
+                    }
+                }
+            }
+        }
 
         // Header lines.
         self.input
-            .write(&InputRecord::Config(catalog::threshold_table(&self.series)))?;
+            .write(&InputRecord::Config(catalog::threshold_table(
+                &self.series,
+                1,
+            )))?;
+        self.stats.config_lines += 1;
         self.truth.write(&TruthRecord::Meta {
             scenario: sc.name.clone(),
             seed: self.seed,
@@ -666,6 +740,8 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
             })?;
         }
 
+        self.setup_messy()?;
+
         // Initial events.
         self.q.schedule(0, Ev::Step);
         self.q.schedule(0, Ev::Tick);
@@ -710,6 +786,24 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
                     self.operator(t)?;
                     self.q.schedule(t + 60 * SEC, Ev::Operator);
                 }
+                Ev::Deploy(d, z) => self.deploy_zone(d as usize, z as usize, t)?,
+                Ev::MessyScale(i) => {
+                    let sp = self.sc.messy.scales[i as usize].clone();
+                    let z = zone_index(&sp.zone).unwrap_or(0);
+                    let c = comp_index(&sp.component).unwrap_or(0);
+                    let inst = self.model.zones[z].comps[c].instances;
+                    let new = (i64::from(inst) + i64::from(sp.by)).clamp(1, 1000) as u32;
+                    let action = if sp.by >= 0 { "scale_out" } else { "scale_in" };
+                    self.model.zones[z].comps[c].instances = new;
+                    self.action(
+                        "autoscaler",
+                        action,
+                        format!("{}.{}", sp.component, sp.zone),
+                        t,
+                        json!({"by": sp.by.abs(), "from": inst, "routine": true}),
+                    )?;
+                    self.reconcile_pods(z, c, t)?;
+                }
                 Ev::Scripted(i) => {
                     let a = self.scripted[i as usize].clone();
                     if let Some((z, c, d)) = a.scale {
@@ -717,6 +811,7 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
                         comp.instances =
                             (i64::from(comp.instances) + i64::from(d)).clamp(1, 1000) as u32;
                         comp.cooldown_until_ns = t + 120 * SEC;
+                        self.reconcile_pods(z, c, t)?;
                     }
                     self.action(
                         a.controller,
@@ -729,6 +824,11 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
             }
         }
         self.input.write(&InputRecord::Flush)?;
+        if let Some(o) = &mut self.otlp {
+            o.finish(&self.series)?;
+            self.stats.otlp_requests = o.requests;
+            self.stats.otlp_points = o.points;
+        }
         // Close derived too-rapid intervals and record them.
         for s in 0..self.rt.len() {
             if let Some((a, b)) = self.rt[s].flag_open.take() {
@@ -750,6 +850,8 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
             self.stats.derived_injections += 1;
         }
         self.stats.injections = self.next_inj_id - 1;
+        self.stats.events = self.next_event_id - 1;
+        self.stats.series = self.series.len();
         self.stats.sim_ns = self.end_ns;
         self.stats.input_bytes = self.input.bytes();
         self.stats.truth_lines = self.truth.lines();
@@ -805,7 +907,36 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
                 }
             }
         }
+        let before: Vec<u64> = if self.sc.messy.pods {
+            self.model
+                .zones
+                .iter()
+                .flat_map(|z| z.comps.iter().map(|c| c.errors_total))
+                .collect()
+        } else {
+            Vec::new()
+        };
         self.model.step(t);
+        if self.sc.messy.pods {
+            for z in 0..3 {
+                for c in 0..3 {
+                    let after = self.model.zones[z].comps[c].errors_total;
+                    let delta = after.saturating_sub(before[z * 3 + c]);
+                    let alive: Vec<usize> = (0..self.pods.len())
+                        .filter(|&i| {
+                            self.pods[i].alive && self.pods[i].z == z && self.pods[i].c == c
+                        })
+                        .collect();
+                    if delta == 0 || alive.is_empty() {
+                        continue;
+                    }
+                    let per = delta as f64 / alive.len() as f64;
+                    for i in alive {
+                        self.pods[i].errors += self.messy_rng.round_count(per);
+                    }
+                }
+            }
+        }
         for z in 0..3 {
             self.model.zones[z].agent_queue =
                 (self.agent_sent[z] as f64 * AGENT_FLUSH_NS as f64 / SEC as f64).round();
@@ -817,6 +948,13 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
             let Source::Log(z, c, tmpl) = self.series[s].source else {
                 continue;
             };
+            if t < self.rt[s].suppress_until {
+                self.rt[s].lines_since_hb = 0;
+                if t >= self.rt[s].next_hb {
+                    self.rt[s].next_hb += self.series[s].interval_ns;
+                }
+                continue;
+            }
             if t >= self.rt[s].next_hb {
                 if self.rt[s].lines_since_hb == 0 {
                     self.emit(s, t, 0.0)?;
@@ -865,6 +1003,14 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
             Source::AgentQueue(z) => m.zones[z].agent_queue,
             Source::GatewayExported => m.gateway_exported as f64,
             Source::CustomerLoad(z) => detmath::round_to(m.zones[z].load_rps, 10.0),
+            Source::PodCpu(i) => {
+                let p = &self.pods[i];
+                let base = m.zones[p.z].comps[p.c].cpu;
+                let bias = p.cpu_bias;
+                let noise = self.rt[s].rng.normal();
+                detmath::round_to((base * bias + 2.0 * noise).clamp(0.0, 100.0), 10.0)
+            }
+            Source::PodErrors(i) => self.pods[i].errors as f64,
             Source::Canary(_) => {
                 let k = self.rt[s].canary_k;
                 self.rt[s].canary_k += 1;
@@ -881,8 +1027,13 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
     }
 
     fn emit_scheduled(&mut self, s: usize, t: i64) -> io::Result<()> {
-        let v = self.read_value(s);
-        self.emit(s, t, v)?;
+        if self.rt[s].ended {
+            return Ok(());
+        }
+        if t >= self.rt[s].suppress_until {
+            let v = self.read_value(s);
+            self.emit(s, t, v)?;
+        }
         // Next emission: burst, thinning or the nominal grid.
         let e = self.series[s].interval_ns;
         let mut next = None;
@@ -896,7 +1047,13 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
             }
         }
         let phase = self.rt[s].phase;
-        let grid = phase + ((t - phase).div_euclid(e) + 1) * e;
+        let mut grid = phase + ((t - phase).div_euclid(e) + 1) * e;
+        if self.sc.messy.scrape_jitter_ms > 0.0 {
+            // Scrapes happen a little after their nominal time; keep the
+            // grid nominal so the jitter does not accumulate.
+            let j = (self.sc.messy.scrape_jitter_ms * 1e6) as u64;
+            grid += self.rt[s].rng.below(j + 1) as i64;
+        }
         self.q.schedule(next.unwrap_or(grid), Ev::Emit(s as u32));
         Ok(())
     }
@@ -990,6 +1147,18 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
         let flush = phase + (t - phase).div_euclid(period) * period + period;
         let gw = rt.rng.range_i64(15 * MS, 60 * MS) + rt.rng.range_i64(0, 5 * MS);
         let mut arrival = flush + gw + extra_lag;
+        if let Some(z) = zone {
+            // A network blip holds the agent's batch until the link recovers.
+            if let Some(&(_, b_end)) = self.blips[z].iter().find(|&&(a, b)| t >= a && t < b) {
+                arrival = arrival.max(b_end + gw);
+            }
+            // A skewed agent clock stamps event times off by a few hundred ms.
+            for &(sz, a, b, off) in &self.skews {
+                if sz == z && t >= a && t < b {
+                    event += off;
+                }
+            }
+        }
         if !bypass_fifo {
             arrival = arrival.max(rt.last_arrival);
             rt.last_arrival = arrival;
@@ -1022,6 +1191,19 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
             value: p.value,
         }))?;
         self.stats.samples += 1;
+        if let Some(o) = &mut self.otlp {
+            o.push(
+                &self.series,
+                Point {
+                    series: s,
+                    event_ns: p.event_ns,
+                    arrival_ns: p.arrival_ns,
+                    seq: p.seq,
+                    value: p.value,
+                    start_ns: self.rt[s].start_ns,
+                },
+            )?;
+        }
         // Derived too-rapid truth: arrival windows over the series budget.
         let w = p.arrival_ns.div_euclid(SEC);
         let budget = self.series[s].budget;
@@ -1077,6 +1259,7 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
                 comp.cooldown_until_ns = t + 60 * SEC;
                 let params = json!({"by": delta.abs(), "from": inst, "utilization": detmath::round_to(u, 100.0)});
                 self.action("autoscaler", action, format!("{cname}.{zname}"), t, params)?;
+                self.reconcile_pods(z, c, t)?;
             }
         }
         Ok(())
@@ -1132,6 +1315,314 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
                     json!({"weight": 1.0}),
                 )?;
             }
+        }
+        Ok(())
+    }
+    fn write_event(
+        &mut self,
+        event: &str,
+        series: Vec<usize>,
+        start: i64,
+        end: i64,
+        params: Value,
+    ) -> io::Result<()> {
+        let id = self.next_event_id;
+        self.next_event_id += 1;
+        self.truth.write(&TruthRecord::Event {
+            id,
+            event: event.into(),
+            series: series.iter().map(|&s| self.series[s].id).collect(),
+            start_ns: start,
+            end_ns: end,
+            params,
+        })
+    }
+
+    fn setup_messy(&mut self) -> io::Result<()> {
+        let m = &self.sc.messy;
+        let end = self.end_ns;
+        for p in 0..self.pods.len() {
+            let s = self.pods[p].series[1];
+            let pod = self.series[s].attrs.get("pod").cloned().unwrap_or_default();
+            self.write_event("sparse_counter", vec![s], 0, end, json!({"pod": pod}))?;
+        }
+        if m.scrape_jitter_ms > 0.0 {
+            self.write_event(
+                "scrape_jitter",
+                Vec::new(),
+                0,
+                end,
+                json!({"jitter_ms": m.scrape_jitter_ms}),
+            )?;
+        }
+        if m.network_blips_per_hour > 0.0 {
+            let mean_gap = 3600.0 / m.network_blips_per_hour;
+            for z in 0..3 {
+                let mut t = 0.0;
+                loop {
+                    t += mean_gap * (0.5 + self.messy_rng.uniform());
+                    let start = secs(t);
+                    if start >= end {
+                        break;
+                    }
+                    let dur = secs(
+                        (0.3 + self.messy_rng.uniform() * (m.blip_max_ms / 1000.0 - 0.3)).max(0.1),
+                    );
+                    self.blips[z].push((start, start + dur));
+                }
+            }
+            for (z, zname) in ZONES.iter().enumerate() {
+                for (a, b) in self.blips[z].clone() {
+                    self.write_event(
+                        "network_blip",
+                        Vec::new(),
+                        a,
+                        b + SEC,
+                        json!({"zone": zname, "stall_ms": (b - a) / MS}),
+                    )?;
+                }
+            }
+        }
+        for sk in m.clock_skews.clone() {
+            let z = zone_index(&sk.zone)
+                .ok_or_else(|| io::Error::other(format!("bad zone {}", sk.zone)))?;
+            let (a, b, off) = (
+                secs(sk.start_s),
+                secs(sk.end_s),
+                (sk.offset_ms * 1e6).round() as i64,
+            );
+            self.skews.push((z, a, b, off));
+            self.write_event(
+                "clock_skew",
+                Vec::new(),
+                a,
+                b + 2 * SEC,
+                json!({"zone": sk.zone, "offset_ms": sk.offset_ms}),
+            )?;
+        }
+        for (d, dep) in m.deploys.clone().iter().enumerate() {
+            let c = comp_index(&dep.component)
+                .ok_or_else(|| io::Error::other(format!("bad component {}", dep.component)))?;
+            let start = secs(dep.start_s);
+            let last = start + 2 * secs(dep.zone_interval_s) + secs(dep.restart_gap_s);
+            let series: Vec<usize> = (0..self.series.len())
+                .filter(|&s| {
+                    self.series[s].component == COMPONENTS[c]
+                        && !matches!(
+                            self.series[s].source,
+                            Source::PodCpu(_) | Source::PodErrors(_)
+                        )
+                })
+                .collect();
+            self.write_event(
+                "rolling_deploy",
+                series,
+                start,
+                last,
+                json!({"component": dep.component, "version": dep.version}),
+            )?;
+            for z in 0..3 {
+                self.q.schedule(
+                    start + z as i64 * secs(dep.zone_interval_s),
+                    Ev::Deploy(d as u32, z as u32),
+                );
+            }
+        }
+        for (i, sp) in m.scales.iter().enumerate() {
+            self.q.schedule(secs(sp.at_s), Ev::MessyScale(i as u32));
+        }
+        Ok(())
+    }
+
+    /// Create a pod with its two series. `publish` writes the series to truth
+    /// and leaves the config to be republished by the caller.
+    fn add_pod(&mut self, z: usize, c: usize, t: i64, announce: bool) -> io::Result<usize> {
+        let idx = self.pods.len();
+        let name = format!(
+            "{}-{}-{:05x}",
+            COMPONENTS[c],
+            ZONES[z],
+            self.messy_rng.below(0x10_0000)
+        );
+        let defs = catalog::pod_series(z, c, &name, idx);
+        let mut ids = [0usize; 2];
+        for (k, def) in defs.into_iter().enumerate() {
+            let s = self.series.len();
+            // A new pod is scraped from a few seconds after it starts.
+            let ready = if announce {
+                t + 2 * SEC + self.messy_rng.below(4 * SEC as u64) as i64
+            } else {
+                0
+            };
+            self.rt.push(new_rt(
+                self.seed,
+                s,
+                def.interval_ns,
+                ready,
+                if announce { t } else { -3_600 * SEC },
+            ));
+            self.inj_by_series.push(Vec::new());
+            if announce {
+                self.truth.write(&TruthRecord::Series {
+                    series: def.id,
+                    name: def.name.clone(),
+                    zone: def.zone.clone(),
+                    component: def.component.clone(),
+                    signal: def.signal.to_string(),
+                    metric_kind: def.kind.as_str().to_string(),
+                    expected_interval_ns: def.interval_ns,
+                    attrs: def.attrs.clone(),
+                })?;
+                self.q.schedule(self.rt[s].phase, Ev::Emit(s as u32));
+            }
+            self.series.push(def);
+            ids[k] = s;
+        }
+        let cpu_bias = 0.9 + 0.2 * self.messy_rng.uniform();
+        self.pods.push(Pod {
+            z,
+            c,
+            series: ids,
+            errors: 0,
+            cpu_bias,
+            alive: true,
+        });
+        if announce {
+            self.write_event(
+                "sparse_counter",
+                vec![ids[1]],
+                t,
+                self.end_ns,
+                json!({"pod": name}),
+            )?;
+        }
+        Ok(idx)
+    }
+
+    fn end_series(&mut self, s: usize, t: i64, reason: &str) -> io::Result<()> {
+        self.rt[s].ended = true;
+        self.stats.series_ended += 1;
+        self.truth.write(&TruthRecord::SeriesEnd {
+            series: self.series[s].id,
+            at_ns: t,
+            reason: reason.into(),
+        })
+    }
+
+    fn publish_config(&mut self) -> io::Result<()> {
+        self.table_version = self.table_version.saturating_add(1);
+        self.stats.config_lines += 1;
+        self.input
+            .write(&InputRecord::Config(catalog::threshold_table(
+                &self.series,
+                self.table_version,
+            )))
+    }
+
+    /// Match the pods of (z, c) to its instance count: scale-out adds pods
+    /// (new series, a republished threshold table), scale-in removes the
+    /// newest (their series end).
+    fn reconcile_pods(&mut self, z: usize, c: usize, t: i64) -> io::Result<()> {
+        if !self.sc.messy.pods {
+            return Ok(());
+        }
+        let want = self.model.zones[z].comps[c].instances as usize;
+        let alive: Vec<usize> = (0..self.pods.len())
+            .filter(|&i| self.pods[i].alive && self.pods[i].z == z && self.pods[i].c == c)
+            .collect();
+        if alive.len() < want {
+            let mut new = Vec::new();
+            for _ in alive.len()..want {
+                let p = self.add_pod(z, c, t, true)?;
+                new.extend(self.pods[p].series);
+            }
+            self.publish_config()?;
+            self.write_event(
+                "scale_out",
+                new,
+                t,
+                t + 20 * SEC,
+                json!({"target": format!("{}.{}", COMPONENTS[c], ZONES[z])}),
+            )?;
+        } else if alive.len() > want {
+            let mut gone = Vec::new();
+            for &p in alive.iter().rev().take(alive.len() - want) {
+                self.pods[p].alive = false;
+                for s in self.pods[p].series {
+                    self.end_series(s, t, "scale_in")?;
+                    gone.push(s);
+                }
+            }
+            self.write_event(
+                "scale_in",
+                gone,
+                t,
+                t + 10 * SEC,
+                json!({"target": format!("{}.{}", COMPONENTS[c], ZONES[z])}),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// One zone of a rolling deploy: the zone's service process restarts
+    /// (counters reset to zero, a short gap) and its pods are replaced.
+    fn deploy_zone(&mut self, d: usize, z: usize, t: i64) -> io::Result<()> {
+        let dep = self.sc.messy.deploys[d].clone();
+        let c = comp_index(&dep.component).unwrap_or(0);
+        let gap = secs(3.0 + self.messy_rng.uniform() * (dep.restart_gap_s - 3.0).max(0.0));
+        let restart_at = t + gap;
+        let comp = &mut self.model.zones[z].comps[c];
+        comp.requests_total = 0;
+        comp.errors_total = 0;
+        let series: Vec<usize> = (0..self.series.len())
+            .filter(|&s| {
+                let def = &self.series[s];
+                def.zone_idx == Some(z)
+                    && def.component == COMPONENTS[c]
+                    && !matches!(def.source, Source::PodCpu(_) | Source::PodErrors(_))
+            })
+            .collect();
+        for &s in &series {
+            self.rt[s].suppress_until = restart_at;
+            self.rt[s].start_ns = restart_at;
+        }
+        let target = format!("{}.{}", dep.component, ZONES[z]);
+        self.action(
+            "deployer",
+            "deploy",
+            target.clone(),
+            t,
+            json!({"version": dep.version, "rolling": true}),
+        )?;
+        self.write_event(
+            "process_restart",
+            series,
+            t,
+            restart_at,
+            json!({"target": target, "version": dep.version, "start_time_ns": restart_at, "gap_ms": gap / MS}),
+        )?;
+        if self.sc.messy.pods {
+            let old: Vec<usize> = (0..self.pods.len())
+                .filter(|&i| self.pods[i].alive && self.pods[i].z == z && self.pods[i].c == c)
+                .collect();
+            let mut touched = Vec::new();
+            for &p in &old {
+                let np = self.add_pod(z, c, t, true)?;
+                touched.extend(self.pods[np].series);
+                self.pods[p].alive = false;
+                for s in self.pods[p].series {
+                    self.end_series(s, t + gap, "pod_replaced")?;
+                    touched.push(s);
+                }
+            }
+            self.publish_config()?;
+            self.write_event(
+                "pod_replace",
+                touched,
+                t,
+                t + gap + 10 * SEC,
+                json!({"target": target, "version": dep.version}),
+            )?;
         }
         Ok(())
     }
