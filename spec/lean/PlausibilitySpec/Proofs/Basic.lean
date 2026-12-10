@@ -89,10 +89,11 @@ def PendOK (k : UInt64) : Pending V → Prop
   | .summary x => SumOK k x
 
 /-- The per-series invariant: the pending record is well formed, and the held samples are
-exactly `held_suppressed` many with their flags in `held_flags`. -/
+exactly `held_suppressed` many with their flags in `held_flags`, and `held_suppressed` fits
+in a `u32` without saturating. -/
 def SeriesOK (k : UInt64) (ss : SeriesState V) : Prop :=
   PendOK k ss.pending ∧ ss.heldMembers.length = ss.heldSuppressed ∧
-  ∀ m ∈ ss.heldMembers, Flags.subset m.flags ss.heldFlags
+  (∀ m ∈ ss.heldMembers, Flags.subset m.flags ss.heldFlags) ∧ ss.heldSuppressed ≤ U32_MAX
 
 /-- Every record in `out` belongs to series `k` and satisfies `RecOK`. -/
 def OutOK (k : UInt64) (out : List (Record V)) : Prop :=

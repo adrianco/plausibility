@@ -1,6 +1,6 @@
 import PlausibilitySpec.Types
 /-!
-# The hot-path state machine (hot-path.md revision 3, sections 5 to 8)
+# The hot-path state machine (hot-path.md revision 4, sections 5 to 8)
 
 `observe`, `tick` and `flush` are pure functions `Config → State → input → State × List Record`.
 Section references are to `docs/spec/hot-path.md`.
@@ -14,7 +14,7 @@ open ValueOps
 
 def SeriesConfig.valid (sc : SeriesConfig V) : Bool :=
   sc.windowNs > 0 && sc.expectedIntervalNs > 0 && sc.sampleKeep != 0 && sc.budget != 0 &&
-  !lt sc.max sc.min
+  !isNaN sc.min && !isNaN sc.max && !isNaN sc.maxStep && !lt sc.max sc.min
 
 def Config.valid (c : Config V) : Bool :=
   c.maxSeries != 0 && c.default.valid && c.overrides.fold (fun acc _ sc => acc && sc.valid) true
@@ -348,7 +348,10 @@ def ladder (cfg : Config V) (sc : SeriesConfig V) (now arr : Int64) (smp : Sampl
     let ss := { ss with sampleCounter := c }
     if sc.sampleKeep == 1 || c % sc.sampleKeep == 1 then
       emitSample cfg sc now smp flags true lag ss
-    else (holdSample smp arr flags lag ss, [])
+    else
+      -- never let `held_suppressed` saturate: emit the held run first (revision 4)
+      let r := if ss.heldSuppressed ≥ U32_MAX then emitHeld cfg now smp.series ss else (ss, [])
+      (holdSample smp arr flags lag r.1, r.2)
 
 /-! ## Per-sample procedure (section 5) -/
 

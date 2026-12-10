@@ -154,7 +154,7 @@ theorem observe_ok (cfg : Config V) (st : State V) (smp : Sample V) (h : Inv st)
     · have hold : tpend r.1.table smp.series = (initSeries (cfg.lookup smp.series) r.1.now).pend := by
         simp [tpend, hnone, initSeries, SeriesState.pend, Pending.count]
       obtain ⟨o1, o2, o3⟩ := observeSeries_ok cfg r.1 smp _ f1 hold
-        ⟨trivial, rfl, fun m hm => by simp [initSeries] at hm⟩
+        ⟨trivial, rfl, fun m hm => (by simp [initSeries] at hm), Nat.zero_le _⟩
       refine ⟨o1, AllOK.append f2 o2, fun s => ?_⟩
       have := f3' s; have := o3 s; simp only [acct_append] at *; omega
   · rename_i ss hss
@@ -323,5 +323,17 @@ theorem fail_open (cfg : Config V) (st : State V) (smp : Sample V) (h : Inv st) 
     acct s (observe cfg st smp).2 + (observe cfg st smp).1.pend s =
       st.pend s + (if smp.series = s then 1 else 0) :=
   (observe_ok cfg st smp h).2.2 s
+
+end Plausibility
+
+namespace Plausibility
+variable {V : Type} [ValueOps V]
+
+/-- Revision 4: `held_suppressed` is a `u32` that never saturates, in every reachable state. -/
+theorem held_bounded (b : Bool) (cfg : Config V) (evs : List (Event V)) (s : UInt64)
+    (ss : SeriesState V)
+    (h : (runEvents (cfg, State.init b) evs).1.2.table[s]? = some ss) :
+    ss.heldSuppressed ≤ U32_MAX :=
+  ((runEvents_ok evs (cfg, State.init b) (init_inv b)).1 s ss h).2.2.2
 
 end Plausibility

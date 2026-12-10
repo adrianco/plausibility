@@ -27,7 +27,7 @@ done
 if cmp -s "$TMP/batch.got" "$TMP/batch.want"; then echo "ok   batch mode"; else echo "FAIL batch mode"; fail=1; fi
 python3 tests/float_check.py "$BIN" || fail=1
 "$BIN" --selftest-arith || fail=1
-if "$BIN" tests/invalid_initial.jsonl >/dev/null 2>&1; then
+if "$BIN" tests/invalid_initial.jsonl >/dev/null 2>&1 || "$BIN" tests/invalid_nan.jsonl >/dev/null 2>&1; then
   echo "FAIL invalid initial table accepted"; fail=1
 else echo "ok   invalid initial table rejected"; fi
 for seed in 1 2 3; do

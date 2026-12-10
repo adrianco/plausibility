@@ -6,6 +6,7 @@ import PlausibilitySpec.Proofs.Arith
 /-! Axiom audit: none of the main theorems depends on `sorryAx`. -/
 open Plausibility
 #print axioms accounting
+#print axioms held_bounded
 #print axioms satAdd_toInt
 #print axioms satSub_toInt
 #print axioms accounting_after_flush

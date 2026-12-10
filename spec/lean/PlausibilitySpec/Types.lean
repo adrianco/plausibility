@@ -120,7 +120,7 @@ structure SeriesState (V : Type) where
   rung : Rung
   pending : Pending V
   sampleCounter : Nat
-  /-- Modelled unbounded; the spec's `u32` saturates only after 2^32-1 dropped samples. -/
+  /-- A `u32` that never saturates: proved `≤ U32_MAX` (`SeriesOK`, revision 4). -/
   heldSuppressed : Nat
   heldFlags : Flags
   heldValue : V

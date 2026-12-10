@@ -75,11 +75,12 @@ theorem StageOK.same {k : UInt64} {ss ss' : SeriesState V} (h : SeriesOK k ss)
     (hp : ss'.pending = ss.pending) (hh : ss'.heldSuppressed = ss.heldSuppressed)
     (hf : ss'.heldFlags = ss.heldFlags) (hm : ss'.heldMembers = ss.heldMembers) :
     StageOK k ss (ss', []) 0 := by
-  obtain ⟨h1, h2, h3⟩ := h
-  refine ⟨OutOK.nil k, by simp [SeriesState.pend, hp, hh], ?_, ?_, ?_⟩
+  obtain ⟨h1, h2, h3, h4⟩ := h
+  refine ⟨OutOK.nil k, by simp [SeriesState.pend, hp, hh], ?_, ?_, ?_, ?_⟩
   · rw [hp]; exact h1
   · rw [hm, hh]; exact h2
   · rw [hm, hf]; exact h3
+  · rw [hh]; exact h4
 
 /-! ## Flush of the pending record and of the held run -/
 
@@ -111,7 +112,7 @@ theorem flushPending_stage {k : UInt64} (cfg : Config V) (now : Int64) (ss : Ser
 
 theorem heldRun_ok {k : UInt64} (ss : SeriesState V) (h : SeriesOK k ss)
     (hpos : ss.heldSuppressed > 0) : RunOK k (heldRun k ss) := by
-  obtain ⟨_, hl, hsub⟩ := h
+  obtain ⟨_, hl, hsub, _⟩ := h
   refine ⟨rfl, hl.symm, ?_, hasFlag_or_self_right _ _ summarised_self, ?_⟩
   · intro hn; simp only [heldRun] at hn; rw [hn] at hl; simp at hl; omega
   · intro m hm; exact subset_or_of_subset _ (hsub m hm)
@@ -122,7 +123,7 @@ theorem emitHeld_stage {k : UInt64} (cfg : Config V) (now : Int64) (ss : SeriesS
   split
   · rename_i hpos
     obtain ⟨o1, o2⟩ := runRecord_ok cfg now _ (heldRun_ok ss h hpos)
-    refine ⟨o1, ?_, h.1, rfl, fun m hm => by cases hm⟩
+    refine ⟨o1, ?_, ⟨h.1, rfl, fun m hm => (by cases hm), Nat.zero_le _⟩⟩
     rw [o2]; simp [SeriesState.pend, heldRun]; omega
   · exact StageOK.nil h
 
@@ -235,8 +236,8 @@ theorem emitSample_stage (cfg : Config V) (sc : SeriesConfig V) (now : Int64) (s
     (flags : Flags) (kept : Bool) (lag : Nat) (ss : SeriesState V)
     (h : SeriesOK smp.series ss) :
     StageOK smp.series ss (emitSample cfg sc now smp flags kept lag ss) 1 := by
-  obtain ⟨hp, hl, hsub⟩ := h
-  refine ⟨?_, ?_, hp, rfl, fun m hm => by cases hm⟩
+  obtain ⟨hp, hl, hsub, _⟩ := h
+  refine ⟨?_, ?_, ⟨hp, rfl, fun m hm => (by cases hm), Nat.zero_le _⟩⟩
   · intro r hr
     simp only [emitSample, List.mem_singleton] at hr
     subst hr
@@ -252,10 +253,10 @@ theorem emitSample_stage (cfg : Config V) (sc : SeriesConfig V) (now : Int64) (s
     omega
 
 theorem holdSample_stage (smp : Sample V) (arr : Int64) (flags : Flags) (lag : Nat)
-    (ss : SeriesState V) (h : SeriesOK smp.series ss) :
+    (ss : SeriesState V) (h : SeriesOK smp.series ss) (hlt : ss.heldSuppressed < U32_MAX) :
     StageOK smp.series ss (holdSample smp arr flags lag ss, []) 1 := by
-  obtain ⟨hp, hl, hsub⟩ := h
-  refine ⟨OutOK.nil _, ?_, hp, ?_, ?_⟩
+  obtain ⟨hp, hl, hsub, _⟩ := h
+  refine ⟨OutOK.nil _, ?_, hp, ?_, ?_, ?_⟩
   · simp [holdSample, SeriesState.pend]; omega
   · simp [holdSample, hl]
   · intro m hm
@@ -263,6 +264,25 @@ theorem holdSample_stage (smp : Sample V) (arr : Int64) (flags : Flags) (lag : N
     rcases hm with hm | hm
     · subst hm; exact subset_or_right _ _
     · exact subset_or_of_subset _ (hsub m hm)
+  · simp only [holdSample]; omega
+
+/-- Revision 4: before a drop that would saturate `held_suppressed`, the held run is emitted;
+so the count stays a `u32` and accounting stays exact. -/
+theorem drop_stage (cfg : Config V) (now arr : Int64) (smp : Sample V) (flags : Flags)
+    (lag : Nat) (ss : SeriesState V) (h : SeriesOK smp.series ss) :
+    StageOK smp.series ss
+      (holdSample smp arr flags lag
+        (if ss.heldSuppressed ≥ U32_MAX then emitHeld cfg now smp.series ss else (ss, [])).1,
+       (if ss.heldSuppressed ≥ U32_MAX then emitHeld cfg now smp.series ss else (ss, [])).2) 1 := by
+  split
+  · rename_i hge
+    have e := emitHeld_stage cfg now ss h
+    have hz : (emitHeld cfg now smp.series ss).1.heldSuppressed = 0 := by
+      unfold emitHeld; rw [ite_eq_left (by unfold U32_MAX at hge; omega)]
+    have d := holdSample_stage smp arr flags lag _ e.2.2 (by rw [hz]; decide)
+    simpa using e.comp d
+  · rename_i hlt
+    exact holdSample_stage smp arr flags lag ss h (by omega)
 
 theorem startRun_stage (cfg : Config V) (now arr : Int64) (smp : Sample V) (flags : Flags)
     (lag : Nat) (ss : SeriesState V) (h : SeriesOK smp.series ss) :
@@ -314,7 +334,7 @@ theorem ladder_stage (cfg : Config V) (sc : SeriesConfig V) (now arr : Int64) (s
       h
     split
     · exact (emitSample_stage cfg sc now smp flags true lag _ h').of_pend rfl
-    · exact (holdSample_stage smp arr flags lag _ h').of_pend rfl
+    · exact (drop_stage cfg now arr smp flags lag _ h').of_pend rfl
 
 /-- The whole per-series step: conservation with increment one (fail-open, per series). -/
 theorem processSeries_stage (cfg : Config V) (sc : SeriesConfig V) (now : Int64) (gc : Nat)
