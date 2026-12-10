@@ -10,7 +10,9 @@ package core
 // differs from it, or whose series is no longer armed, are discarded when they
 // surface. Invariant: the live key <= the true deadline, so popping in heap
 // order fires exactly in ascending (deadline_ns, series) order (section 6.1).
-// No position index is kept, so sifting touches only the heap array.
+// No position index is kept, so sifting touches only the heap array. Dead
+// entries are also dropped in bulk when the heap is full (Filter.compactTimers);
+// the heap is sized at twice the series capacity so that this is rare.
 
 type timerEntry struct {
 	deadline int64
@@ -26,7 +28,18 @@ type timerHeap struct {
 	heap []timerEntry
 }
 
-func newTimerHeap(n int) timerHeap { return timerHeap{heap: make([]timerEntry, 0, n)} }
+// newTimerHeap returns a heap for n series: room for 2n entries, live and dead.
+func newTimerHeap(n int) timerHeap { return timerHeap{heap: make([]timerEntry, 0, 2*n)} }
+
+// heapify restores the heap order of an arbitrary array.
+func (h *timerHeap) heapify() {
+	if len(h.heap) < 2 {
+		return
+	}
+	for i := (len(h.heap) - 2) / heapArity; i >= 0; i-- {
+		h.siftDown(i)
+	}
+}
 
 const heapArity = 4
 
