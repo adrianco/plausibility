@@ -11,6 +11,7 @@ open Plausibility
 #print axioms satSub_toInt
 #print axioms accounting_after_flush
 #print axioms fail_open
+#print axioms retire_ok
 #print axioms observe_ok
 #print axioms determinism
 #print axioms missing_iff

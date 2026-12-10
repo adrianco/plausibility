@@ -50,7 +50,7 @@ fn traffic(f: &mut Filter, sink: &mut CountingSink, n_series: u64, rounds: u64, 
                     _ => ((x >> 8) % 4) as f64,
                 };
                 let ev = if x.is_multiple_of(97) { t - 5000 * MS } else { t };
-                f.observe(&Sample { series: s, event_ns: ev, arrival_ns: t + k, seq: r * 64 + k as u64 + 1, value: v }, sink);
+                f.observe(&Sample::new(s, ev, t + k, r * 64 + k as u64 + 1, v), sink);
             }
         }
         if r % 7 == 3 {

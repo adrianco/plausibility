@@ -93,6 +93,8 @@ pub enum ConfigError {
     NanBound(Option<u64>),
     /// `max_series == 0`.
     MaxSeries,
+    /// A class entry is invalid (any of the per-series reasons).
+    Class(u32),
 }
 
 /// Default cardinality cap.
@@ -107,6 +109,8 @@ pub struct ThresholdTable {
     cold_enabled: bool,
     default: SeriesEntry,
     entries: Vec<(u64, SeriesEntry)>,
+    /// Class entries (configuration only), sorted by class.
+    classes: Vec<(u32, SeriesConfig)>,
     /// Open-addressing index into `entries` (0 = empty, else entry index + 1).
     slots: Vec<u32>,
     mask: usize,
@@ -121,6 +125,7 @@ pub struct TableBuilder {
     cold_enabled: bool,
     default: SeriesEntry,
     entries: Vec<(u64, SeriesEntry)>,
+    classes: Vec<(u32, SeriesConfig)>,
 }
 
 #[inline]
@@ -163,7 +168,14 @@ impl TableBuilder {
             cold_enabled: false,
             default: SeriesEntry::default(),
             entries: Vec::new(),
+            classes: Vec::new(),
         }
+    }
+    /// Full (already merged over the default) configuration for a class
+    /// (section 2.3, revision 6). A later call for the same class replaces it.
+    pub fn class(mut self, class: u32, config: SeriesConfig) -> Self {
+        self.classes.push((class, config));
+        self
     }
     pub fn max_series(mut self, n: usize) -> Self {
         self.max_series = n;
@@ -211,6 +223,12 @@ impl TableBuilder {
         for (id, e) in &self.entries {
             check(&e.config, Some(*id))?;
         }
+        self.classes.reverse();
+        self.classes.sort_by_key(|e| e.0);
+        self.classes.dedup_by_key(|e| e.0);
+        for (c, cfg) in &self.classes {
+            check(cfg, None).map_err(|_| ConfigError::Class(*c))?;
+        }
         let cap = (self.entries.len() * 2).next_power_of_two().max(2);
         let mut slots = vec![0u32; cap];
         let mask = cap - 1;
@@ -228,6 +246,7 @@ impl TableBuilder {
             cold_enabled: self.cold_enabled,
             default: self.default,
             entries: self.entries,
+            classes: self.classes,
             slots,
             mask,
         })
@@ -284,6 +303,20 @@ impl ThresholdTable {
             h = (h + 1) & self.mask;
         }
         &self.default
+    }
+    /// Configuration for a sample (section 2.3): the per-series entry, else
+    /// the class entry, else the default. Cold-path flags always come from
+    /// [`ThresholdTable::lookup`] (per series).
+    #[inline]
+    pub fn resolve(&self, id: u64, class: u32) -> &SeriesConfig {
+        let e = self.lookup(id);
+        if !core::ptr::eq(e, &self.default) || self.classes.is_empty() {
+            return &e.config;
+        }
+        match self.classes.binary_search_by_key(&class, |c| c.0) {
+            Ok(k) => &self.classes[k].1,
+            Err(_) => &self.default.config,
+        }
     }
     /// Cold-path bits for a verdict of this series at time `now` (section 8).
     #[inline]

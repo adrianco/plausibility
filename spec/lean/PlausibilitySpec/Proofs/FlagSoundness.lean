@@ -20,9 +20,18 @@ open ValueOps
 /-- 6.1: a sample arriving after its series was reported missing. -/
 def MissingCond (pre : SeriesState V) : Prop := pre.missingReported = true
 
+/-- 6.1a: a declared restart (newer counter epoch). -/
+def EpochChange (pre : SeriesState V) (smp : Sample V) : Prop :=
+  smp.startNs ≠ 0 ∧ pre.lastStartNs ≠ 0 ∧ smp.startNs > pre.lastStartNs
+
+/-- 6.1a: a sample from an older counter epoch. -/
+def OldEpoch (pre : SeriesState V) (smp : Sample V) : Prop :=
+  smp.startNs ≠ 0 ∧ pre.lastStartNs ≠ 0 ∧ smp.startNs < pre.lastStartNs
+
 /-- 6.4, including the exact-duplicate rule (guarded by `has_value`). -/
 def OutOfOrderCond (pre : SeriesState V) (smp : Sample V) : Prop :=
-  (smp.seq ≠ 0 ∧ pre.lastSeq ≠ 0 ∧ smp.seq ≤ pre.lastSeq) ∨
+  (smp.seq ≠ 0 ∧ pre.lastSeq ≠ 0 ∧ smp.seq ≤ pre.lastSeq ∧ ¬ EpochChange pre smp) ∨
+  OldEpoch pre smp ∨
   smp.eventNs < pre.lastEventNs ∨
   (smp.eventNs = pre.lastEventNs ∧ pre.hasValue = true ∧ bitsEq smp.value pre.lastValue = true)
 
@@ -34,9 +43,9 @@ def OverflowCond (sc : SeriesConfig V) (pre : SeriesState V) (smp : Sample V) : 
   -- `value` is `+inf` and `max` is finite, or `-inf` and `min` is finite
   (isInf v = true ∧ signBit v = false ∧ isNaN sc.max = false ∧ isInf sc.max = false) ∨
   (isInf v = true ∧ signBit v = true ∧ isNaN sc.min = false ∧ isInf sc.min = false) ∨
-  -- counter reset or wrap, unless out of order
+  -- counter reset or wrap, unless out of order or a declared restart
   (sc.kind = .counter ∧ pre.hasValue = true ∧ lt v pre.lastValue = true ∧
-    ¬ OutOfOrderCond pre smp) ∨
+    ¬ OutOfOrderCond pre smp ∧ ¬ EpochChange pre smp) ∨
   -- counter sign flip
   (sc.kind = .counter ∧ lt v zero = true)
 
@@ -131,6 +140,7 @@ theorem overflow_iff :
     hasFlag (hotFlags cfg sc pre smp arr wc gc) Flag.OVERFLOW = true ↔
       OverflowCond sc pre smp := by
   simp only [hotFlags, mkFlags_overflow, overflowB, OverflowCond, OutOfOrderCond, outOfOrderB,
+    EpochChange, OldEpoch, epochChangeB, oldEpochB,
     isPosInf, isNegInf, isFinite, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, ne_eq,
     Bool.not_eq_eq_eq_not, Bool.not_true]
   grind (splits := 100)
@@ -146,7 +156,8 @@ theorem corrupt_iff :
 theorem outOfOrder_iff :
     hasFlag (hotFlags cfg sc pre smp arr wc gc) Flag.OUT_OF_ORDER = true ↔
       OutOfOrderCond pre smp := by
-  simp only [hotFlags, mkFlags_ooo, outOfOrderB, OutOfOrderCond, Bool.or_eq_true,
+  simp only [hotFlags, mkFlags_ooo, outOfOrderB, OutOfOrderCond, EpochChange, OldEpoch,
+    epochChangeB, oldEpochB, Bool.not_eq_eq_eq_not, Bool.not_true, Bool.or_eq_true,
     Bool.and_eq_true, bne_iff_ne, ne_eq, decide_eq_true_eq]
   grind (splits := 100)
 
@@ -171,14 +182,15 @@ end
 
 /-- The fields the checks read. -/
 def SeriesState.checkFields (ss : SeriesState V) :=
-  (ss.count, ss.lastEventNs, ss.lastArrivalNs, ss.lastSeq, ss.hasValue, ss.intervalEwmaNs,
-    ss.lagEwmaNs, ss.missingReported)
+  (ss.count, ss.lastEventNs, ss.lastArrivalNs, ss.lastSeq, ss.lastStartNs, ss.hasValue,
+    ss.intervalEwmaNs, ss.lagEwmaNs, ss.missingReported)
 
 theorem setRung_fields (ss : SeriesState V) (r : Rung) :
     (setRung ss r).count = ss.count ∧
     (setRung ss r).lastEventNs = ss.lastEventNs ∧
     (setRung ss r).lastArrivalNs = ss.lastArrivalNs ∧
     (setRung ss r).lastSeq = ss.lastSeq ∧
+    (setRung ss r).lastStartNs = ss.lastStartNs ∧
     (setRung ss r).hasValue = ss.hasValue ∧
     (setRung ss r).intervalEwmaNs = ss.intervalEwmaNs ∧
     (setRung ss r).lagEwmaNs = ss.lagEwmaNs ∧
@@ -193,6 +205,7 @@ theorem leaveSample_fields (cfg : Config V) (now : Int64) (k : UInt64) (b : Bool
     (leaveSample cfg now k b ss).1.lastEventNs = ss.lastEventNs ∧
     (leaveSample cfg now k b ss).1.lastArrivalNs = ss.lastArrivalNs ∧
     (leaveSample cfg now k b ss).1.lastSeq = ss.lastSeq ∧
+    (leaveSample cfg now k b ss).1.lastStartNs = ss.lastStartNs ∧
     (leaveSample cfg now k b ss).1.hasValue = ss.hasValue ∧
     (leaveSample cfg now k b ss).1.intervalEwmaNs = ss.intervalEwmaNs ∧
     (leaveSample cfg now k b ss).1.lagEwmaNs = ss.lagEwmaNs ∧

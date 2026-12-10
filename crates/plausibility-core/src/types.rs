@@ -56,6 +56,17 @@ pub struct Sample {
     /// Source sequence number; 0 means absent.
     pub seq: u64,
     pub value: f64,
+    /// Counter epoch (OTLP start time); 0 means absent (revision 6).
+    pub start_ns: i64,
+    /// Configuration class chosen by the host; 0 means the default (revision 6).
+    pub class: u32,
+}
+
+impl Sample {
+    /// A sample without epoch or class.
+    pub const fn new(series: u64, event_ns: i64, arrival_ns: i64, seq: u64, value: f64) -> Sample {
+        Sample { series, event_ns, arrival_ns, seq, value, start_ns: 0, class: 0 }
+    }
 }
 
 /// Verdict action byte (section 8).
@@ -99,6 +110,7 @@ impl Action {
 /// The verdict byte is 0 to 3 in ladder order (hot-path.md section 8 does not
 /// state the encoding; this is the reference choice).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 #[repr(u8)]
 pub enum Rung {
     #[default]

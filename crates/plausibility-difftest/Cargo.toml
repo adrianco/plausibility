@@ -10,6 +10,10 @@ publish = false
 name = "difftest"
 path = "src/main.rs"
 
+[[bin]]
+name = "plausibility-run"
+path = "src/bin/plausibility-run.rs"
+
 [dependencies]
 plausibility-core = { path = "../plausibility-core" }
 plausibility-corpus = { path = "../plausibility-corpus" }

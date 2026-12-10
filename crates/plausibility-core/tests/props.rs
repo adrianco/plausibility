@@ -10,7 +10,8 @@ const MS: i64 = 1_000_000;
 
 #[derive(Clone, Debug)]
 enum Ev {
-    Sample { series: u64, event_back: i64, adv: i64, seq: u64, value: f64 },
+    Sample { series: u64, event_back: i64, adv: i64, seq: u64, value: f64, start_ns: i64, class: u32 },
+    Retire(u64),
     Tick(i64),
     /// `n` samples of one series in quick succession (1 ms apart), values cycling.
     Burst { series: u64, n: u32, period: u8, nan_at: u32 },
@@ -32,14 +33,19 @@ fn value() -> impl Strategy<Value = f64> {
 
 fn ev() -> impl Strategy<Value = Ev> {
     prop_oneof![
-        20 => (0u64..6, -2i64..40, 0i64..30, 0u64..8, value()).prop_map(|(series, eb, adv, seq, value)| Ev::Sample {
-            series,
-            event_back: eb * 10 * MS,
-            // mostly small steps, sometimes a decreasing arrival (negative)
-            adv: (adv - 2) * 20 * MS,
-            seq,
-            value
-        }),
+        20 => (0u64..6, -2i64..40, 0i64..30, 0u64..8, value(), prop_oneof![3 => Just(0i64), 1 => 1i64..4], 0u32..3).prop_map(
+            |(series, eb, adv, seq, value, start_ns, class)| Ev::Sample {
+                series,
+                event_back: eb * 10 * MS,
+                // mostly small steps, sometimes a decreasing arrival (negative)
+                adv: (adv - 2) * 20 * MS,
+                seq,
+                value,
+                start_ns,
+                class,
+            }
+        ),
+        1 => (0u64..6).prop_map(Ev::Retire),
         2 => (0i64..400).prop_map(|a| Ev::Tick(a * 10 * MS)),
         1 => (0u64..6, 1u32..80, 1u8..4, 0u32..100).prop_map(|(series, n, period, nan_at)| Ev::Burst { series, n, period, nan_at }),
         1 => (0u8..4).prop_map(Ev::Publish),
@@ -77,7 +83,8 @@ fn table(version: u16, k: u8, max_series: usize) -> Arc<ThresholdTable> {
         .max_series(max_series)
         .global_budget(if k.is_multiple_of(2) { 6 } else { u32::MAX })
         .cold_enabled(k % 2 == 1)
-        .series(1, config(k + 1));
+        .series(1, config(k + 1))
+        .class(1, config(k + 3));
     b = b.series_entry(2, SeriesEntry { config: config(k + 2), cold_flags: ZEROED | DEGRADATION, cold_valid_until_ns: (k as i64) * 300 * MS });
     Arc::new(b.build().unwrap())
 }
@@ -197,11 +204,11 @@ fn drive(evs: &[Ev], max_series: usize, capacity: usize, k0: u8) -> Run {
     for e in evs {
         let start = ck.out.len();
         match *e {
-            Ev::Sample { series, event_back, adv, seq, value } => {
+            Ev::Sample { series, event_back, adv, seq, value, start_ns, class } => {
                 clock += adv;
                 let arrival = clock;
                 *received.entry(series).or_default() += 1;
-                f.observe(&Sample { series, event_ns: arrival - event_back, arrival_ns: arrival, seq, value }, &mut ck);
+                f.observe(&Sample { start_ns, class, ..Sample::new(series, arrival - event_back, arrival, seq, value) }, &mut ck);
                 now = now.max(arrival);
                 let exp = expect_missing(now, &mut shadow);
                 assert_eq!(missing_in(&ck.out[start..]), exp, "staleness order");
@@ -209,7 +216,7 @@ fn drive(evs: &[Ev], max_series: usize, capacity: usize, k0: u8) -> Run {
                     if !known.contains(&series) {
                         known.push(series);
                     }
-                    let c = f.table().lookup(series).config;
+                    let c = *f.table().resolve(series, class);
                     let d = now.saturating_add(c.expected_interval_ns.saturating_mul(c.stale_factor as i64));
                     shadow.insert(series, (d, false));
                 } else {
@@ -224,7 +231,7 @@ fn drive(evs: &[Ev], max_series: usize, capacity: usize, k0: u8) -> Run {
                     let value = if j == nan_at { f64::NAN } else { (j % period as u32) as f64 };
                     *received.entry(series).or_default() += 1;
                     let start = ck.out.len();
-                    f.observe(&Sample { series, event_ns: arrival, arrival_ns: arrival, seq: 0, value }, &mut ck);
+                    f.observe(&Sample::new(series, arrival, arrival, 0, value), &mut ck);
                     now = now.max(arrival);
                     let exp = expect_missing(now, &mut shadow);
                     assert_eq!(missing_in(&ck.out[start..]), exp, "staleness order (burst)");
@@ -232,7 +239,7 @@ fn drive(evs: &[Ev], max_series: usize, capacity: usize, k0: u8) -> Run {
                         if !known.contains(&series) {
                             known.push(series);
                         }
-                        let c = f.table().lookup(series).config;
+                        let c = *f.table().resolve(series, 0);
                         shadow.insert(series, (now.saturating_add(c.expected_interval_ns.saturating_mul(c.stale_factor as i64)), false));
                     }
                 }
@@ -247,6 +254,12 @@ fn drive(evs: &[Ev], max_series: usize, capacity: usize, k0: u8) -> Run {
                 version += 1;
                 k = (k + d) % 4;
                 f.publish(table(version, k, max_series)).unwrap();
+            }
+            Ev::Retire(series) => {
+                f.retire(series, &mut ck);
+                assert!(missing_in(&ck.out[start..]).is_empty(), "retire emits no Missing");
+                shadow.remove(&series);
+                known.retain(|&x| x != series);
             }
             Ev::Flush => {
                 f.flush(&mut ck);
@@ -303,7 +316,7 @@ fn sample_rung_carries_held_hazards() {
     // 1 pass, 2..=4 dedup, 5..=16 summarise, 17.. sample: counter 1 kept, 2 held (NaN), 3 kept
     for k in 0..19i64 {
         let v = if k == 17 { f64::NAN } else { 1.0 };
-        f.observe(&Sample { series: 1, event_ns: k, arrival_ns: k, seq: 0, value: v }, &mut ck);
+        f.observe(&Sample::new(1, k, k, 0, v), &mut ck);
     }
     let last = ck.out.last().unwrap().verdict();
     assert_eq!((last.action, last.suppressed), (Action::Sample, 1));

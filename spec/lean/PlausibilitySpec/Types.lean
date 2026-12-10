@@ -18,6 +18,10 @@ structure Sample where
   arrivalNs : Int64
   seq : UInt64
   value : V
+  /-- counter epoch (OTLP start time); `0` means absent (revision 6) -/
+  startNs : Int64 := 0
+  /-- configuration class chosen by the host; `0` means the default (revision 6) -/
+  cls : Nat := 0
   deriving Inhabited
 
 inductive Kind | gauge | counter | delta
@@ -53,11 +57,20 @@ structure Config where
   coldEnabled : Bool
   default : SeriesConfig V
   overrides : Std.HashMap UInt64 (SeriesConfig V)
+  /-- class entries (revision 6), resolved over the default -/
+  classes : Std.HashMap Nat (SeriesConfig V) := {}
 
 variable {V}
 
+/-- The per-series entry, else the default: used for cold-path flags, which are per series. -/
 def Config.lookup (c : Config V) (s : UInt64) : SeriesConfig V :=
   c.overrides.getD s c.default
+
+/-- Section 2.3 (revision 6): the per-series entry, else the class entry, else the default. -/
+def Config.resolve (c : Config V) (s : UInt64) (cls : Nat) : SeriesConfig V :=
+  match c.overrides[s]? with
+  | some sc => sc
+  | none => c.classes.getD cls c.default
 
 /-- A sample folded into a run or summary, with the hot flags computed for it. This is a
 ghost list used only by the proofs of section 10 properties 5 and 6; it is never output and
@@ -108,6 +121,8 @@ structure SeriesState (V : Type) where
   lastEventNs : Int64
   lastArrivalNs : Int64
   lastSeq : UInt64
+  /-- last counter epoch (revision 6) -/
+  lastStartNs : Int64
   lastValue : V
   hasValue : Bool
   intervalEwmaNs : Int64
@@ -199,5 +214,7 @@ inductive Event (V : Type)
   | sample (s : Sample V)
   | tick (nowNs : Int64)
   | flush
+  /-- revision 6: the host retires a series -/
+  | retire (series : UInt64)
 
 end Plausibility

@@ -118,6 +118,23 @@ impl TimerHeap {
         self.sift_down(0);
     }
 
+    /// Disarm series `idx` if armed.
+    pub fn remove(&mut self, idx: u32) {
+        let p = self.pos[idx as usize];
+        if p == NO_POS {
+            return;
+        }
+        self.pos[idx as usize] = NO_POS;
+        let p = p as usize;
+        let Some(last) = self.heap.pop() else { return };
+        if p < self.heap.len() {
+            self.place(p, last);
+            self.sift_up(p);
+            let q = self.pos[last.idx as usize] as usize;
+            self.sift_down(q);
+        }
+    }
+
     /// Remove the top entry.
     pub fn pop(&mut self) -> Option<Entry> {
         let top = *self.heap.first()?;
@@ -128,6 +145,28 @@ impl TimerHeap {
             self.sift_down(0);
         }
         Some(top)
+    }
+}
+
+#[cfg(kani)]
+impl TimerHeap {
+    /// Heap order and position-index consistency.
+    pub fn kani_check(&self, n_series: usize) {
+        assert!(self.heap.len() <= n_series);
+        for (k, e) in self.heap.iter().enumerate() {
+            assert!((e.idx as usize) < n_series);
+            assert_eq!(self.pos[e.idx as usize] as usize, k);
+            if k > 0 {
+                assert!(!e.lt(&self.heap[(k - 1) / 2]));
+            }
+        }
+        for i in 0..n_series {
+            let p = self.pos[i];
+            if p != NO_POS {
+                assert!((p as usize) < self.heap.len());
+                assert_eq!(self.heap[p as usize].idx as usize, i);
+            }
+        }
     }
 }
 

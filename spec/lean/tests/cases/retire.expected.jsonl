@@ -1,0 +1,4 @@
+{"kind":"sample","series":"1","event_ns":0,"arrival_ns":0,"seq":"0","value":1.0,"verdict":{"confidence":255,"action":"pass","flags":0,"suppressed":0,"lag_ms":0,"format_version":1,"rung":"pass","threshold_version":1}}
+{"kind":"sample","series":"2","event_ns":100000000,"arrival_ns":100000000,"seq":"0","value":5.0,"verdict":{"confidence":255,"action":"pass","flags":0,"suppressed":0,"lag_ms":0,"format_version":1,"rung":"pass","threshold_version":1}}
+{"kind":"run","series":"2","value":5.0,"count":1,"first_ns":101000000,"last_ns":101000000,"verdict":{"confidence":239,"action":"dedup","flags":2080,"suppressed":0,"lag_ms":0,"format_version":1,"rung":"dedup","threshold_version":1}}
+{"kind":"sample","series":"1","event_ns":11000000000,"arrival_ns":11000000000,"seq":"0","value":1.0,"verdict":{"confidence":255,"action":"pass","flags":0,"suppressed":0,"lag_ms":0,"format_version":1,"rung":"pass","threshold_version":1}}

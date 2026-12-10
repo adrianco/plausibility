@@ -6,6 +6,7 @@ pub const MAX_BINS: usize = 64;
 /// Fixed-size histogram: up to 64 `(index, count)` bins sorted by index, plus
 /// counters for zero, negative and non-finite values.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 pub struct Sketch {
     pub zero: u32,
     pub negative: u32,
@@ -65,7 +66,26 @@ impl Sketch {
         Some(s)
     }
 
+    /// Structural invariant: at most 64 bins, indices strictly increasing.
+    pub fn is_valid(&self) -> bool {
+        let n = self.len();
+        if n > MAX_BINS {
+            return false;
+        }
+        let mut i = 1;
+        while i < n {
+            if self.index[i - 1] >= self.index[i] {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
     /// Insert one value.
+    #[cfg_attr(kani, kani::requires(self.is_valid()))]
+    #[cfg_attr(kani, kani::ensures(|_| self.is_valid()))]
+    #[cfg_attr(kani, kani::modifies(self))]
     pub fn insert(&mut self, v: f64) {
         if !v.is_finite() {
             self.nonfinite = self.nonfinite.saturating_add(1);

@@ -20,7 +20,7 @@ theorem length_pos_of_ne_nil {α : Type} {l : List α} (h : l ≠ []) : 1 ≤ l.
 
 theorem runRecord_ok {k : UInt64} (cfg : Config V) (now : Int64) (x : Run V)
     (h : RunOK k x) : OutOK k [runRecord cfg now x] ∧ acct k [runRecord cfg now x] = x.count := by
-  obtain ⟨hs, hc, hne, hsum, hsub⟩ := h
+  obtain ⟨hs, hc, hne, hb, hsum, hsub⟩ := h
   have hpos := length_pos_of_ne_nil hne
   refine ⟨?_, ?_⟩
   · intro r hr
@@ -29,13 +29,13 @@ theorem runRecord_ok {k : UInt64} (cfg : Config V) (now : Int64) (x : Run V)
     refine ⟨hs, ?_, ?_, ?_⟩
     · simp only [Record.weight, Record.members, runRecord, mkVerdict]; omega
     · exact fun m hm => subset_or_of_subset _ (hsub m hm)
-    · exact hasFlag_or_of_left _ _ hsum
+    · exact ⟨hasFlag_or_of_left _ _ hsum, hb⟩
   · simp [acct, Record.series, runRecord, Record.weight, mkVerdict, hs]; omega
 
 theorem summaryRecord_ok {k : UInt64} (cfg : Config V) (now : Int64) (x : Summary V)
     (h : SumOK k x) : OutOK k [summaryRecord cfg now x] ∧
       acct k [summaryRecord cfg now x] = x.count := by
-  obtain ⟨hs, hc, hne, hsum, hsub, hfold⟩ := h
+  obtain ⟨hs, hc, hne, hb, hsum, hsub, hfold⟩ := h
   have hpos := length_pos_of_ne_nil hne
   refine ⟨?_, ?_⟩
   · intro r hr
@@ -44,7 +44,7 @@ theorem summaryRecord_ok {k : UInt64} (cfg : Config V) (now : Int64) (x : Summar
     refine ⟨hs, ?_, ?_, ?_⟩
     · simp only [Record.weight, Record.members, summaryRecord, mkVerdict]; omega
     · exact fun m hm => subset_or_of_subset _ (hsub m hm)
-    · exact ⟨hasFlag_or_of_left _ _ hsum, hc, hfold⟩
+    · exact ⟨hasFlag_or_of_left _ _ hsum, hc, hfold, hb⟩
   · simp [acct, Record.series, summaryRecord, Record.weight, mkVerdict, hs]; omega
 
 /-! ## Stages and their composition -/
@@ -112,8 +112,8 @@ theorem flushPending_stage {k : UInt64} (cfg : Config V) (now : Int64) (ss : Ser
 
 theorem heldRun_ok {k : UInt64} (ss : SeriesState V) (h : SeriesOK k ss)
     (hpos : ss.heldSuppressed > 0) : RunOK k (heldRun k ss) := by
-  obtain ⟨_, hl, hsub, _⟩ := h
-  refine ⟨rfl, hl.symm, ?_, hasFlag_or_self_right _ _ summarised_self, ?_⟩
+  obtain ⟨_, hl, hsub, hb⟩ := h
+  refine ⟨rfl, hl.symm, ?_, hb, hasFlag_or_self_right _ _ summarised_self, ?_⟩
   · intro hn; simp only [heldRun] at hn; rw [hn] at hl; simp at hl; omega
   · intro m hm; exact subset_or_of_subset _ (hsub m hm)
 
@@ -196,14 +196,15 @@ theorem memberValues_cons (m : Member V) (ms : List (Member V)) :
 
 theorem Run.start_ok (smp : Sample V) (arr : Int64) (flags : Flags) (lag : Nat) (rung : Rung) :
     RunOK smp.series (Run.start smp arr flags lag rung) := by
-  refine ⟨rfl, rfl, by simp [Run.start], ?_, ?_⟩
+  refine ⟨rfl, rfl, by simp [Run.start], by simp [Run.start, U32_MAX], ?_, ?_⟩
   · simp only [Run.start]; exact hasFlag_or_self_right flags _ summarised_self
   · intro m hm; simp [Run.start] at hm; subst hm; exact subset_or_left _ _
 
 theorem Run.extend_ok {k : UInt64} (r : Run V) (smp : Sample V) (arr : Int64) (flags : Flags)
-    (lag : Nat) (h : RunOK k r) : RunOK k (r.extend smp arr flags lag) := by
-  obtain ⟨hs, hc, _, hsum, hsub⟩ := h
-  refine ⟨hs, by simp [Run.extend, hc], by simp [Run.extend], ?_, ?_⟩
+    (lag : Nat) (h : RunOK k r) (hlt : r.count < U32_MAX) :
+    RunOK k (r.extend smp arr flags lag) := by
+  obtain ⟨hs, hc, _, _, hsum, hsub⟩ := h
+  refine ⟨hs, by simp [Run.extend, hc], by simp [Run.extend], by simp [Run.extend]; omega, ?_, ?_⟩
   · exact hasFlag_or_of_left _ _ hsum
   · intro m hm
     simp only [Run.extend, List.mem_cons] at hm
@@ -213,11 +214,12 @@ theorem Run.extend_ok {k : UInt64} (r : Run V) (smp : Sample V) (arr : Int64) (f
 
 theorem Summary.add_ok {k : UInt64} (x : Summary V) (smp : Sample V) (arr : Int64)
     (flags : Flags) (lag : Nat) (hs : x.series = k) (hc : x.count = x.members.length)
-    (hsum : hasFlag x.flags Flag.SUMMARISED)
+    (hlt : x.count < U32_MAX) (hsum : hasFlag x.flags Flag.SUMMARISED)
     (hsub : ∀ m ∈ x.members, Flags.subset m.flags x.flags)
     (hfold : x.sum = foldSum (memberValues x.members)) :
     SumOK k (x.add smp arr flags lag) := by
-  refine ⟨hs, by simp [Summary.add, hc], by simp [Summary.add], ?_, ?_, ?_⟩
+  refine ⟨hs, by simp [Summary.add, hc], by simp [Summary.add], by simp [Summary.add]; omega,
+    ?_, ?_, ?_⟩
   · exact hasFlag_or_of_left _ _ hsum
   · intro m hm
     simp only [Summary.add, List.mem_cons] at hm
@@ -229,7 +231,8 @@ theorem Summary.add_ok {k : UInt64} (x : Summary V) (smp : Sample V) (arr : Int6
 theorem Summary.empty_add_ok (smp : Sample V) (arr : Int64) (flags : Flags) (lag : Nat)
     (rung : Rung) :
     SumOK smp.series ((Summary.empty smp.series arr rung).add smp arr flags lag) :=
-  Summary.add_ok _ _ _ _ _ rfl rfl (by simp only [Summary.empty]; decide)
+  Summary.add_ok _ _ _ _ _ rfl rfl (by simp [Summary.empty, U32_MAX])
+    (by simp only [Summary.empty]; decide)
     (by simp [Summary.empty]) (by simp [Summary.empty, memberValues, foldSum])
 
 theorem emitSample_stage (cfg : Config V) (sc : SeriesConfig V) (now : Int64) (smp : Sample V)
@@ -315,22 +318,30 @@ theorem ladder_stage (cfg : Config V) (sc : SeriesConfig V) (now arr : Int64) (s
   · split
     · rename_i r hp
       split
-      · obtain ⟨hp0, hl, hsub⟩ := h
+      · rename_i hb
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hb
+        obtain ⟨hp0, hl, hsub⟩ := h
         rw [hp] at hp0
-        refine ⟨OutOK.nil _, ?_, Run.extend_ok r smp arr flags lag hp0, hl, hsub⟩
+        refine ⟨OutOK.nil _, ?_, Run.extend_ok r smp arr flags lag hp0 hb.2, hl, hsub⟩
         simp [SeriesState.pend, Pending.count, hp, Run.extend]; omega
       · exact startRun_stage cfg now arr smp flags lag ss h
     · exact startRun_stage cfg now arr smp flags lag ss h
   · split
     · rename_i x hp
-      obtain ⟨hp0, hl, hsub⟩ := h
-      rw [hp] at hp0
-      obtain ⟨hs, hc, _, hsum, hsub', hfold⟩ := hp0
-      refine ⟨OutOK.nil _, ?_, Summary.add_ok x smp arr flags lag hs hc hsum hsub' hfold, hl, hsub⟩
-      simp [SeriesState.pend, Pending.count, hp, Summary.add]; omega
+      split
+      · rename_i hlt
+        simp only [decide_eq_true_eq] at hlt
+        obtain ⟨hp0, hl, hsub⟩ := h
+        rw [hp] at hp0
+        obtain ⟨hs, hc, _, _, hsum, hsub', hfold⟩ := hp0
+        refine ⟨OutOK.nil _, ?_,
+          Summary.add_ok x smp arr flags lag hs hc hlt hsum hsub' hfold, hl, hsub⟩
+        simp [SeriesState.pend, Pending.count, hp, Summary.add]; omega
+      · exact startSummary_stage cfg now arr smp flags lag ss h
     · exact startSummary_stage cfg now arr smp flags lag ss h
   · dsimp only
-    have h' : SeriesOK smp.series { ss with sampleCounter := satU32 (ss.sampleCounter + 1) } :=
+    have h' : SeriesOK smp.series
+        { ss with sampleCounter := (ss.sampleCounter + 1) % 4294967296 } :=
       h
     split
     · exact (emitSample_stage cfg sc now smp flags true lag _ h').of_pend rfl

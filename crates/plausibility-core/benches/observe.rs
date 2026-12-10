@@ -79,7 +79,7 @@ fn workload() -> (Arc<ThresholdTable>, Vec<Sample>, i64) {
                     }
                     _ => {}
                 }
-                samples.push(Sample { series: id, event_ns: event, arrival_ns: arrival, seq: s, value });
+                samples.push(Sample::new(id, event, arrival, s, value));
             }
         }
     }
@@ -128,7 +128,7 @@ fn manual_tail<const BATCH: usize>() {
     let (mut f, mut r) = setup();
     let batches = 12_800_000 / BATCH;
     let mut sink = CountingSink::default();
-    let mut buf = [Sample { series: 0, event_ns: 0, arrival_ns: 0, seq: 0, value: 0.0 }; BATCH];
+    let mut buf = [Sample::new(0, 0, 0, 0, 0.0); BATCH];
     let mut ns: Vec<f64> = Vec::with_capacity(batches);
     for _ in 0..batches {
         for b in buf.iter_mut() {

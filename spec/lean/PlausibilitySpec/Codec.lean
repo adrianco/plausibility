@@ -129,7 +129,15 @@ def decodeConfig (o : JVal) : D (Config FVal) := do
       overrides := overrides.insert s (← applySeriesConfig dflt v)
   | some _ => throw "series: expected object"
   | none => pure ()
-  return { version, maxSeries, globalBudget, coldEnabled, default := dflt, overrides }
+  let mut classes : Std.HashMap Nat (SeriesConfig FVal) := {}
+  match o.get? "classes" with
+  | some (.obj kvs) =>
+    for (k, v) in kvs do
+      let c ← toNatBounded "class key" U32_MAX (.num k)
+      classes := classes.insert c (← applySeriesConfig dflt v)
+  | some _ => throw "classes: expected object"
+  | none => pure ()
+  return { version, maxSeries, globalBudget, coldEnabled, default := dflt, overrides, classes }
 
 def decodeEvent (o : JVal) : D (Event FVal) := do
   match o.get? "kind" with
@@ -140,9 +148,13 @@ def decodeEvent (o : JVal) : D (Event FVal) := do
       eventNs := ← toI64 "event_ns" (← field o "event_ns")
       arrivalNs := ← toI64 "arrival_ns" (← field o "arrival_ns")
       seq := ← match o.get? "seq" with | some v => toU64 "seq" v | none => pure 0
-      value := ← toF64 "value" (← field o "value") }
+      value := ← toF64 "value" (← field o "value")
+      startNs := ← match o.get? "start_ns" with | some v => toI64 "start_ns" v | none => pure 0
+      cls := ← match o.get? "class" with
+        | some v => toNatBounded "class" U32_MAX v | none => pure 0 }
   | some (.str "tick") => return .tick (← toI64 "now_ns" (← field o "now_ns"))
   | some (.str "flush") => return .flush
+  | some (.str "retire") => return .retire (← toU64 "series" (← field o "series"))
   | _ => throw "unknown event kind"
 
 /-! Fast path for sample lines written with the keys in the order of formats.md; any other

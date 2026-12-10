@@ -1,6 +1,6 @@
 # PlausibilitySpec: Lean 4 model of the hot path
 
-This is the executable specification of `docs/spec/hot-path.md` (revision 4) with proofs of its
+This is the executable specification of `docs/spec/hot-path.md` (revision 6) with proofs of its
 section 10 properties. Following ADR 9 and the AWS Cedar approach, the model is the tie-breaker
 between the prose and the Rust and Go implementations. It compiles to a native binary,
 `plausibility-lean`, which produces `expected.jsonl` for the golden corpus and is the reference in
@@ -61,16 +61,17 @@ All theorems are generic over `ValueOps`, with no IEEE assumptions. `#print axio
 
 | # | Property | Status | Theorem (file) |
 | --- | --- | --- | --- |
-| 1 | Accounting: per series, the sum over Sample/Run/Summary records (held runs included) of `1 + suppressed`, plus what is still pending (run/summary count and `held_suppressed`), equals the samples received, over any stream including table replacements and rejections | **Proved** | `accounting` (Accounting.lean) |
+| 1 | Accounting: per series, the sum over Sample/Run/Summary records (held runs included) of `1 + suppressed`, plus what is still pending (run/summary count and `held_suppressed`), equals the samples received. This holds over any stream, including table replacements and rejections and `retire`. | **Proved** | `accounting` (Accounting.lean) |
 | 1 | After `flush()`, emitted alone equals received | **Proved** | `accounting_after_flush` |
-| 2 | Fail-open: every `observe` adds exactly one to its series' accounting and none to others. This holds on every path: cap/`UNCHECKED`, staleness (pending and held runs), roll and escalation flushes, leaving the sample rung, and every rung. `tick` and `flush` conserve it. | **Proved** | `fail_open`, `observe_ok`, `tick_ok`, `flush_ok` |
+| 2 | Fail-open: every `observe` adds exactly one to its series' accounting and none to others. This holds on every path: cap/`UNCHECKED`, staleness (pending and held runs), roll and escalation flushes, leaving the sample rung, and every rung. `tick`, `flush` and `retire` conserve it. Retire flushes the pending record and held run, then deletes the series, leaving nothing pending. | **Proved** | `fail_open`, `observe_ok`, `tick_ok`, `flush_ok`, `retire_ok` |
 | 3 | Determinism | **Proved** (trivial for a pure total function) | `determinism`, `runEvents_cons` |
-| 4 | Flag soundness and completeness: flag ∈ `hotFlags` ↔ its section 6 condition, transcribed independently as a `Prop`. Covers MISSING, OVERFLOW (counter rule only when not out of order), CORRUPT (−inf excluded from the `min` rule), OUT_OF_ORDER (duplicate rule guarded by `has_value`), TOO_RAPID, INFREQUENT and DELAYED | **Proved** | `missing_iff` … `delayed_iff` (FlagSoundness.lean) |
+| 4 | Flag soundness and completeness: flag ∈ `hotFlags` ↔ its section 6 condition, transcribed independently as a `Prop`. Covers MISSING, OVERFLOW (counter rule only when not out of order and not a counter-epoch change), CORRUPT (−inf excluded from the `min` rule), OUT_OF_ORDER (seq rule suppressed by an epoch change, old epochs out of order, duplicate rule guarded by `has_value`), TOO_RAPID, INFREQUENT and DELAYED | **Proved** | `missing_iff` … `delayed_iff` (FlagSoundness.lean) |
 | 4 | …and the checks see the pre-sample state; the window count is the post-roll, post-increment count; `observe` attaches exactly `hotFlags` | **Proved** | `checkFields_pre`, `windowCount_pre`, `processSeries_flags`, `mkFlags_only_hot` |
 | 5 | No hidden hazards, **including the sample rung**. Every emitted record accounts for exactly its members (`1 + suppressed` = their number), and every flag on any member is in its verdict. Members are: a Sample record, itself plus the dropped samples it reports; a Run or Summary, its folded samples; a held run, the dropped samples. Every Run and Summary is `SUMMARISED`. | **Proved** | `no_hidden_hazards` (Hazards.lean) |
 | 5 | Each observed sample, with its computed flags, becomes a member of an emitted record, the pending run/summary, or the held samples | **Proved** | `ladder_accounts` |
 | 6 | Summary exactness: `count` = samples added; `sum` = left fold of `+` from `+0.0` over non-NaN values in arrival order | **Proved** | `summary_exact` |
 | – | Native `Int64` saturating add and subtract equal clamp(exact result) | **Proved** | `satAdd_toInt`, `satSub_toInt` (Proofs/Arith.lean) |
+| – | Every emitted and pending Run/Summary `count` is at most `u32::MAX` (revision 5 size limit: a full run or summary is flushed before the next sample), so `suppressed` is exact | **Proved** | `no_hidden_hazards`, `RunOK`/`SumOK` in the invariant |
 | – | `held_suppressed` never exceeds `u32::MAX` in any reachable state (revision 4: the held run is emitted before a drop would saturate it), so the accounting above holds with the spec's `u32` | **Proved** | `held_bounded`, `drop_stage` |
 
 ### Open properties
@@ -94,6 +95,7 @@ These are not proved. They are recorded here and never removed (ADR 9).
   - Ladder: `ladder` (pass → dedup → summarise → sample, then de-escalation, with records carrying the rung they were built at), `sample_counter_reset`.
   - Held runs: `held_flush`, `held_leave` (held run on leaving the sample rung), `held_stale` (held run before `Missing`), `hidden_hazard_sample_rung` (a dropped CORRUPT sample's flag carried by the next kept sample).
   - Tables and cap: `global`, `tables` (rejected tables), `unchecked`, `cold`.
+  - Revision 6: `epochs` (restart without OVERFLOW/OUT_OF_ORDER, old epoch out of order, `last_seq` reset), `retire` (pending run emitted, no Missing, a fresh series afterwards), `classes` (series entry over class entry over default, per sample).
   - Input formats: `numbers` (JSON number forms).
 - **Batch mode** over all the cases in one process.
 - **Rejection of invalid initial tables** (`tests/invalid_initial.jsonl`, and `tests/invalid_nan.jsonl` for a NaN bound). The `tables` case also rejects a later table with a NaN `max_step`.
@@ -103,4 +105,32 @@ These are not proved. They are recorded here and never removed (ADR 9).
 
 ## Specification issues
 
-Revision 3 resolved A1–A17 and revision 4 resolved B1–B5; the model follows both. B1 (the held run's action is `sample`, chosen from the rung it was built at), B4 (Missing carries the current rung) and B5 (a window-length change applies from the next sample) were confirmed as modelled. B2 (NaN bounds are invalid) and B3 (emit the held run before `held_suppressed` would saturate) are implemented. The `u32::MAX` drop path is proved rather than tested, since reaching it needs about 4×10^9 samples. No open specification issues remain.
+Revisions 3 to 5 resolved every issue raised by this model and by the Rust implementation. The model follows revision 5:
+
+- `sample_counter` resets on any entry to the sample rung, whether by escalation or by de-escalation onto it after a table swap (`setRung`), and wraps modulo 2^32.
+- Runs and summaries are flushed before a sample is added once their `count` has reached `u32::MAX`.
+- The duplicate rule is independent of `seq`.
+- Pass/annotate is decided on the final flags, including cold bits.
+- Cap-overflow samples carry no cold bits.
+- Effective arrival time is used everywhere except in the echoed sample.
+
+It also follows revision 6:
+
+- **Counter epochs.** Sample `start_ns` is compared with the state's `last_start_ns` (`epochChangeB`, `oldEpochB`).
+- **Retire.** `retire` flushes the series' pending record and held run, then deletes its state and staleness index entry, without a `Missing` record.
+- **Configuration classes.** `Config.resolve` takes the per-series entry, else the class entry, else the default, and is resolved for each sample. Class entries are validated like series entries.
+
+New questions from revision 6, each modelled as stated:
+
+- **C1 Cold flags.** Cold-path flags stay per series. They come from the per-series entry, else the default, never from a class entry, because Missing and flushed records have no sample class. *Proposed:* state that class entries carry no cold fields.
+- **C2 Output.** The output `Sample` record does not echo `start_ns` or `class`, because formats.md lists only the input fields. *Proposed:* confirm.
+- **C3 Retire timing.** `retire` does not fire staleness or advance `now` (it has no time). *Proposed:* confirm.
+
+## Differential testing (acceptance criterion 34)
+
+The Rust crate `plausibility-difftest` generates random edge-biased streams and runs this executable in batch mode. Its `campaign` subcommand runs parallel chunks, deletes its temporary files, and delta-minimises the first divergences:
+
+```sh
+cargo build --release -p plausibility-difftest
+target/release/difftest campaign <streams> <chunk> <odd seed> <jobs> <tmpdir>
+```

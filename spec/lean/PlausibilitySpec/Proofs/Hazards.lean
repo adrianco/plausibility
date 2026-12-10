@@ -13,21 +13,22 @@ open ValueOps
 accounts for exactly its members (`1 + suppressed` is their number): for a `Sample`, the sample
 and the samples dropped at the sample rung since the last kept one; for a `Run` or `Summary`,
 the samples folded into it; for a held run, the dropped samples. Every flag set on any of
-those samples is set in the record's verdict, and every `Run` and `Summary` is `SUMMARISED`. -/
+those samples is set in the record's verdict, and every `Run` and `Summary` is `SUMMARISED`
+with a `count` of at most `u32::MAX` (revision 5 size limit), so `suppressed` is exact. -/
 theorem no_hidden_hazards (b : Bool) (cfg : Config V) (evs : List (Event V))
     (r : Record V) (hr : r ∈ (runEvents (cfg, State.init b) evs).2) :
     r.weight = r.members.length ∧
     (∀ m ∈ r.members, ∀ f, hasFlag m.flags f = true → hasFlag r.verdict.flags f = true) ∧
     match r.body with
-    | .run _ => hasFlag r.verdict.flags Flag.SUMMARISED = true
-    | .summary _ => hasFlag r.verdict.flags Flag.SUMMARISED = true
+    | .run x => hasFlag r.verdict.flags Flag.SUMMARISED = true ∧ x.count ≤ U32_MAX
+    | .summary x => hasFlag r.verdict.flags Flag.SUMMARISED = true ∧ x.count ≤ U32_MAX
     | _ => True := by
   have h := (runEvents_ok evs (cfg, State.init b) (init_inv b)).2.1 r hr
   obtain ⟨h1, h2, h3⟩ := h
   refine ⟨h1, fun m hm f hf => subset_hasFlag f (h2 m hm) hf, ?_⟩
   split
   · rename_i x hx; rw [hx] at h3; exact h3
-  · rename_i x hx; rw [hx] at h3; exact h3.1
+  · rename_i x hx; rw [hx] at h3; exact ⟨h3.1, h3.2.2.2⟩
   · trivial
 
 /-- **Section 10 (6), summary exactness.** Every emitted summary's `count` is the number of
@@ -42,7 +43,7 @@ theorem summary_exact (b : Bool) (cfg : Config V) (evs : List (Event V))
   have h := (runEvents_ok evs (cfg, State.init b) (init_inv b)).2.1 r hr
   obtain ⟨_, _, h3⟩ := h
   rw [hx] at h3
-  exact ⟨h3.2.1, h3.2.2⟩
+  exact ⟨h3.2.1, h3.2.2.1⟩
 
 /-- Where each sample goes: the ladder puts the observed sample, with the flags computed for
 it, among the members of a record it emits (pass rung, or kept at the sample rung), of the
@@ -64,14 +65,19 @@ theorem ladder_accounts (cfg : Config V) (sc : SeriesConfig V) (now arr : Int64)
   · right; left
     cases hp : ss.pending with
     | run r =>
-      by_cases hb : bitsEq r.value smp.value = true
-      · simp [hb, Run.extend]
-      · simp [hb, startRun, flushPending_fst, Run.start]
+      by_cases hb : bitsEq r.value smp.value = true ∧ r.count < U32_MAX
+      · simp [hb.1, hb.2, Run.extend]
+      · have : (bitsEq r.value smp.value && decide (r.count < U32_MAX)) = false := by
+          simpa using hb
+        simp [this, startRun, flushPending_fst, Run.start]
     | none => simp [startRun, flushPending_fst, Run.start]
     | summary _ => simp [startRun, flushPending_fst, Run.start]
   · right; left
     cases hp : ss.pending with
-    | summary x => simp [Summary.add]
+    | summary x =>
+      by_cases hc : x.count < U32_MAX
+      · simp [hc, Summary.add]
+      · simp [hc, startSummary, flushPending_fst, Summary.add]
     | none => simp [startSummary, flushPending_fst, Summary.add]
     | run _ => simp [startSummary, flushPending_fst, Summary.add]
   · dsimp only

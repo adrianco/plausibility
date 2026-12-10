@@ -11,7 +11,7 @@ fn table(c: SeriesConfig) -> Arc<ThresholdTable> {
 }
 
 fn smp(series: u64, event_ns: i64, arrival_ns: i64, seq: u64, value: f64) -> Sample {
-    Sample { series, event_ns, arrival_ns, seq, value }
+    Sample::new(series, event_ns, arrival_ns, seq, value)
 }
 
 /// Observe one sample and return the records it produced.
@@ -737,4 +737,108 @@ fn rev4_window_length_change_keeps_window_start() {
     f.flush(&mut out);
     assert_eq!(out.len(), 1);
     assert_ne!(out[0].verdict().flags & TOO_RAPID, 0);
+}
+
+fn ep(series: u64, t: i64, seq: u64, value: f64, start_ns: i64) -> Sample {
+    Sample { start_ns, ..smp(series, t, t, seq, value) }
+}
+
+#[test]
+fn rev6_epoch_change_resets_counter_and_seq() {
+    let mut f = Filter::new(table(SeriesConfig { kind: Kind::Counter, ..quiet() }));
+    assert_eq!(flags_of(&mut f, ep(1, S, 10, 100.0, 5)), 0);
+    assert_eq!(flags_of(&mut f, ep(1, 2 * S, 11, 110.0, 5)), 0);
+    // Restart: newer epoch, counter and seq start again: neither OVERFLOW nor OUT_OF_ORDER.
+    assert_eq!(flags_of(&mut f, ep(1, 3 * S, 1, 3.0, 7)), 0);
+    assert_eq!(flags_of(&mut f, ep(1, 4 * S, 2, 4.0, 7)), 0);
+    // A late sample from the old epoch is out of order.
+    assert_eq!(flags_of(&mut f, ep(1, 5 * S, 12, 120.0, 5)) & OUT_OF_ORDER, OUT_OF_ORDER);
+    // Without a declared epoch a decrease is still OVERFLOW.
+    assert_ne!(flags_of(&mut f, ep(1, 6 * S, 3, 1.0, 0)) & OVERFLOW, 0);
+    // Epoch change with seq 0 resets last_seq to 0.
+    assert_eq!(flags_of(&mut f, ep(1, 7 * S, 0, 0.5, 9)), 0);
+    assert_eq!(flags_of(&mut f, ep(1, 8 * S, 1, 1.5, 9)), 0);
+}
+
+#[test]
+fn rev6_retire_flushes_frees_and_emits_no_missing() {
+    let c = SeriesConfig { budget: 1, window_ns: 100 * S, expected_interval_ns: S, ..SeriesConfig::default() };
+    let t = Arc::new(ThresholdTable::builder(1).default_config(c).max_series(2).build().unwrap());
+    let mut f = Filter::new(t);
+    let mut out = Vec::new();
+    f.observe(&smp(1, 0, 0, 0, 1.0), &mut out);
+    f.observe(&smp(1, 1, 1, 0, 1.0), &mut out); // pending run
+    f.observe(&smp(2, 2, 2, 0, 1.0), &mut out);
+    out.clear();
+    f.retire(1, &mut out);
+    assert_eq!(out.len(), 1);
+    assert!(matches!(out[0], Record::Run(RunRecord { series: 1, count: 1, .. })));
+    assert_eq!(f.stats().series_count, 1);
+    f.retire(1, &mut out); // unknown: nothing
+    f.retire(99, &mut out);
+    assert_eq!(out.len(), 1);
+    // No Missing for the retired series; series 2 still fires.
+    out.clear();
+    f.tick(100 * S, &mut out);
+    let ser: Vec<u64> = out.iter().map(|r| r.series()).collect();
+    assert_eq!(ser, vec![2]);
+    // The slot is reused: a third series fits under max_series 2, and 1 comes back as new.
+    out.clear();
+    assert_eq!(flags_of(&mut f, smp(3, 101 * S, 101 * S, 0, 1.0)), 0);
+    let fl = flags_of(&mut f, smp(1, 101 * S, 101 * S, 0, 1.0));
+    assert_eq!(fl, UNCHECKED, "cap: 2 and 3 live");
+    f.retire(3, &mut out);
+    assert_eq!(flags_of(&mut f, smp(1, 102 * S, 102 * S, 0, 1.0)), 0, "new series, no MISSING");
+}
+
+#[test]
+fn rev6_retire_churn_keeps_index_consistent() {
+    // Many creates and retires through a small table exercise backward-shift deletion.
+    let t = Arc::new(ThresholdTable::builder(1).default_config(quiet()).max_series(16).build().unwrap());
+    let mut f = Filter::new(t);
+    let mut live: std::collections::BTreeSet<u64> = Default::default();
+    let mut x = 0x2545_f491_4f6c_dd1du64;
+    let mut out = Vec::new();
+    for step in 0..20_000i64 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        let id = x % 40;
+        if x & 0x100 == 0 && live.contains(&id) {
+            f.retire(id, &mut out);
+            live.remove(&id);
+        } else {
+            out.clear();
+            f.observe(&smp(id, step, step, 0, 1.0), &mut out);
+            let s = out.iter().find(|r| matches!(r, Record::Sample { .. })).unwrap();
+            if live.contains(&id) {
+                assert_ne!(s.verdict().flags, UNCHECKED, "existing series must be found");
+            } else if live.len() < 16 {
+                assert_ne!(s.verdict().flags, UNCHECKED);
+                live.insert(id);
+            } else {
+                assert_eq!(s.verdict().flags, UNCHECKED);
+            }
+        }
+        assert_eq!(f.stats().series_count, live.len());
+    }
+}
+
+#[test]
+fn rev6_class_configuration() {
+    let t = Arc::new(
+        ThresholdTable::builder(1)
+            .default_config(quiet())
+            .class(3, SeriesConfig { max: 10.0, ..quiet() })
+            .series(7, SeriesConfig { max: 1000.0, ..quiet() })
+            .build()
+            .unwrap(),
+    );
+    let mut f = Filter::new(t);
+    let s = |id, class| Sample { class, ..smp(id, S, S, 0, 50.0) };
+    assert_eq!(flags_of(&mut f, s(1, 3)), OVERFLOW, "class entry");
+    assert_eq!(flags_of(&mut f, s(2, 4)), 0, "class without entry: default");
+    assert_eq!(flags_of(&mut f, s(7, 3)), 0, "per-series entry wins over class");
+    let bad = SeriesConfig { window_ns: 0, ..quiet() };
+    assert_eq!(ThresholdTable::builder(1).class(5, bad).build().unwrap_err(), ConfigError::Class(5));
 }

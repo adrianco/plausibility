@@ -63,23 +63,25 @@ def Record.members : Record V → List (Member V)
 
 /-- Properties of an emitted record (section 10 (5), (6)): it stands for exactly its members
 (`1 + suppressed` is their number), every flag of every member is in its verdict, every run
-and summary is `SUMMARISED`, and a summary's `count` and `sum` are exact. -/
+and summary is `SUMMARISED` with a `count` that fits a `u32` (so `suppressed` never saturates),
+and a summary's `count` and `sum` are exact. -/
 def RecOK (r : Record V) : Prop :=
   r.weight = r.members.length ∧
   (∀ m ∈ r.members, Flags.subset m.flags r.verdict.flags) ∧
   match r.body with
-  | .run _ => hasFlag r.verdict.flags Flag.SUMMARISED
+  | .run x => hasFlag r.verdict.flags Flag.SUMMARISED ∧ x.count ≤ U32_MAX
   | .summary x =>
     hasFlag r.verdict.flags Flag.SUMMARISED ∧
-    x.count = x.members.length ∧ x.sum = foldSum (memberValues x.members)
+    x.count = x.members.length ∧ x.sum = foldSum (memberValues x.members) ∧
+    x.count ≤ U32_MAX
   | _ => True
 
 def RunOK (k : UInt64) (x : Run V) : Prop :=
-  x.series = k ∧ x.count = x.members.length ∧ x.members ≠ [] ∧
+  x.series = k ∧ x.count = x.members.length ∧ x.members ≠ [] ∧ x.count ≤ U32_MAX ∧
   hasFlag x.flags Flag.SUMMARISED ∧ ∀ m ∈ x.members, Flags.subset m.flags x.flags
 
 def SumOK (k : UInt64) (x : Summary V) : Prop :=
-  x.series = k ∧ x.count = x.members.length ∧ x.members ≠ [] ∧
+  x.series = k ∧ x.count = x.members.length ∧ x.members ≠ [] ∧ x.count ≤ U32_MAX ∧
   hasFlag x.flags Flag.SUMMARISED ∧ (∀ m ∈ x.members, Flags.subset m.flags x.flags) ∧
   x.sum = foldSum (memberValues x.members)
 

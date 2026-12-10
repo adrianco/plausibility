@@ -99,10 +99,10 @@ fn filter_sync_across_threads() {
         let mut f = Filter::new(t1);
         let mut out = Vec::new();
         f.sync(&shared);
-        f.observe(&Sample { series: 1, event_ns: 0, arrival_ns: 0, seq: 0, value: 1.0 }, &mut out);
+        f.observe(&Sample::new(1, 0, 0, 0, 1.0), &mut out);
         w.join().unwrap();
         f.sync(&shared);
-        f.observe(&Sample { series: 1, event_ns: 1, arrival_ns: 1, seq: 0, value: 1.0 }, &mut out);
+        f.observe(&Sample::new(1, 1, 1, 0, 1.0), &mut out);
         let v0 = out[0].verdict().threshold_version;
         assert!(v0 == 1 || v0 == 2);
         assert_eq!(out[1].verdict().threshold_version, 2);

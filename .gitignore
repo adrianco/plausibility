@@ -6,3 +6,7 @@ node_modules/
 /out/
 .swarm/
 .claude-flow/
+go/bin/
+go/core.test
+go/**/*.test
+go/collector/_build/

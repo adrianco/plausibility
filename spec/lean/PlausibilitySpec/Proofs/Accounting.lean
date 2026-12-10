@@ -114,7 +114,7 @@ theorem observeSeries_ok (cfg : Config V) (st : State V) (smp : Sample V) (ss : 
     OpOK st (observeSeries cfg st smp ss) (fun s => if smp.series = s then 1 else 0) := by
   unfold observeSeries
   dsimp only
-  obtain ⟨p1, p2, p3⟩ := processSeries_stage cfg (cfg.lookup smp.series) (rollGlobal cfg st).now
+  obtain ⟨p1, p2, p3⟩ := processSeries_stage cfg (cfg.resolve smp.series smp.cls) (rollGlobal cfg st).now
     (rollGlobal cfg st).globalWindowCount smp ss hp
   have h' : TInv (rollGlobal cfg st).table := by rw [rollGlobal_table]; exact h
   have hold' : tpend (rollGlobal cfg st).table smp.series = ss.pend := by
@@ -151,7 +151,7 @@ theorem observe_ok (cfg : Config V) (st : State V) (smp : Sample V) (h : Inv st)
       by_cases hs : smp.series = s
       · subst hs; simp [uncheckedRecord, Record.series, Record.weight, mkVerdict]; omega
       · simp [uncheckedRecord, Record.series, hs]; omega
-    · have hold : tpend r.1.table smp.series = (initSeries (cfg.lookup smp.series) r.1.now).pend := by
+    · have hold : tpend r.1.table smp.series = (initSeries (cfg.resolve smp.series smp.cls) r.1.now).pend := by
         simp [tpend, hnone, initSeries, SeriesState.pend, Pending.count]
       obtain ⟨o1, o2, o3⟩ := observeSeries_ok cfg r.1 smp _ f1 hold
         ⟨trivial, rfl, fun m hm => (by simp [initSeries] at hm), Nat.zero_le _⟩
@@ -230,6 +230,43 @@ theorem pend_of_not_mem_keys (st : State V) (s : UInt64) (h : s ∉ st.table.key
 
 /-- `flush()` empties every series' pending state, and its records account for exactly what
 was pending. -/
+theorem getElem?_erase_eq (t : Std.HashMap UInt64 (SeriesState V)) (k s : UInt64) :
+    (t.erase k)[s]? = if k = s then none else t[s]? := by
+  rw [Std.HashMap.getElem?_erase]; simp [beq_iff_eq]
+
+/-- Revision 6 `retire`: the series' pending record and held run are emitted and its state is
+deleted; accounting is conserved for every series (the retired one's pending count moves into
+the emitted records) and the invariant is kept. -/
+theorem retire_ok (cfg : Config V) (st : State V) (k : UInt64) (h : Inv st) :
+    OpOK st (retire cfg st k) (fun _ => 0) ∧ (retire cfg st k).1.pend k = 0 := by
+  unfold retire
+  split
+  · rename_i hnone
+    exact ⟨⟨h, allOK_nil, fun s => by simp⟩, by simp [State.pend, tpend, hnone]⟩
+  · rename_i ss hss
+    dsimp only
+    have hp := h k ss hss
+    have s1 := (flushPending_stage cfg st.now ss hp).comp
+      (emitHeld_stage cfg st.now (flushPending cfg st.now ss).1
+        (flushPending_stage cfg st.now ss hp).2.2)
+    obtain ⟨z1, z2⟩ := emitHeld_zero cfg st.now k (flushPending cfg st.now ss).1
+    rw [flushPending_fst] at z1 z2
+    have hz : (emitHeld cfg st.now k (flushPending cfg st.now ss).1).1.pend = 0 := by
+      rw [flushPending_fst]; simp [SeriesState.pend, z1, z2, Pending.count]
+    obtain ⟨o1, o2, _⟩ := s1
+    simp only [hz, Nat.add_zero] at o2
+    refine ⟨⟨?_, o1.allOK, fun s => ?_⟩, ?_⟩
+    · intro s x hx
+      simp only [getElem?_erase_eq] at hx
+      split at hx
+      · cases hx
+      · exact h s x hx
+    · simp only [State.pend, tpend, getElem?_erase_eq]
+      by_cases hk : k = s
+      · subst hk; simp [hss]; simpa [tpend, hss] using o2
+      · simp [hk, acct_of_series_ne (fun r hr => (o1 r hr).1) hk]
+    · simp [State.pend, tpend]
+
 theorem flush_ok (cfg : Config V) (st : State V) (h : Inv st) :
     OpOK st (flush cfg st) (fun _ => 0) ∧ ∀ s, (flush cfg st).1.pend s = 0 := by
   refine ⟨forEachSeries_ok _ (fun st s h => flushSeries_ok cfg st s h) _ _ h, fun s => ?_⟩
@@ -257,6 +294,9 @@ theorem step_ok (cs : Config V × State V) (e : Event V) (h : Inv cs.2) :
     exact ⟨a, b, fun s => by simpa [step, received] using c s⟩
   | flush =>
     obtain ⟨⟨a, b, c⟩, _⟩ := flush_ok cs.1 cs.2 h
+    exact ⟨a, b, fun s => by simpa [step, received] using c s⟩
+  | retire x =>
+    obtain ⟨⟨a, b, c⟩, _⟩ := retire_ok cs.1 cs.2 x h
     exact ⟨a, b, fun s => by simpa [step, received] using c s⟩
 
 theorem received_cons (s : UInt64) (e : Event V) (rest : List (Event V)) :

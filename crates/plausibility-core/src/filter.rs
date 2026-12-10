@@ -64,6 +64,7 @@ fn abs(v: f64) -> f64 {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 enum Pending {
     None,
     Run,
@@ -71,6 +72,7 @@ enum Pending {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 struct RunAcc {
     value: f64,
     count: u64,
@@ -99,12 +101,15 @@ struct SummaryAcc {
 
 /// Per-series state (section 3) plus pending-record bookkeeping.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 struct Series {
     id: u64,
     count: u64,
     last_event_ns: i64,
     last_arrival_ns: i64,
     last_seq: u64,
+    /// Last counter epoch (revision 6, 6.1a).
+    last_start_ns: i64,
     last_value: f64,
     interval_ewma_ns: i64,
     lag_ewma_ns: i64,
@@ -126,6 +131,8 @@ struct Series {
     held_first_ns: i64,
     held_last_ns: i64,
     held_lag_ms: u32,
+    /// False once retired; the slot is on the free list.
+    live: bool,
 }
 
 /// Filter counters.
@@ -168,6 +175,10 @@ struct Core {
     index: Vec<[u64; 2]>,
     mask: usize,
     series: Vec<Series>,
+    /// Retired state slots available for reuse.
+    free_slots: Vec<u32>,
+    /// Live series (`series_count`).
+    live: usize,
     summaries: Vec<SummaryAcc>,
     free_summaries: Vec<u32>,
     timers: TimerHeap,
@@ -202,6 +213,8 @@ impl Filter {
                 index: vec![[0u64; 2]; slots],
                 mask: slots - 1,
                 series: Vec::with_capacity(capacity),
+                free_slots: Vec::with_capacity(capacity),
+                live: 0,
                 summaries: Vec::with_capacity(capacity),
                 free_summaries: Vec::with_capacity(capacity),
                 timers: TimerHeap::with_capacity(capacity),
@@ -248,7 +261,7 @@ impl Filter {
     pub fn stats(&self) -> Stats {
         Stats {
             now_ns: self.core.now,
-            series_count: self.core.series.len(),
+            series_count: self.core.live,
             overflow_series: self.core.overflow_series,
             global_window_start_ns: self.core.gw_start,
             global_window_count: self.core.gw_count,
@@ -273,6 +286,13 @@ impl Filter {
         let c = &mut self.core;
         c.now = c.now.max(now_ns);
         c.fire_stale(&self.table, out);
+    }
+
+    /// Retire a series (section 2.2a): emit its pending record and held run,
+    /// then free its state, index slot and staleness entry. Emits no
+    /// `Missing`; unknown ids are ignored. Allocation-free.
+    pub fn retire<S: Sink + ?Sized>(&mut self, series: u64, out: &mut S) {
+        self.core.retire(&self.table, series, out)
     }
 
     /// Flush all pending runs and summaries and held runs, in ascending
@@ -324,16 +344,16 @@ impl Core {
         if self.index[h][1] != 0 {
             return None; // unreachable: the index is never more than half full
         }
-        let n = self.series.len();
-        if n >= self.capacity.min(max_series) {
+        if self.live >= self.capacity.min(max_series) {
             return None;
         }
-        self.series.push(Series {
+        let st = Series {
             id,
             count: 0,
             last_event_ns: i64::MIN,
             last_arrival_ns: arrival,
             last_seq: 0,
+            last_start_ns: 0,
             last_value: f64::NAN,
             interval_ewma_ns: cfg.expected_interval_ns,
             lag_ewma_ns: 0,
@@ -354,9 +374,61 @@ impl Core {
             held_first_ns: 0,
             held_last_ns: 0,
             held_lag_ms: 0,
-        });
+            live: true,
+        };
+        let n = match self.free_slots.pop() {
+            Some(k) => {
+                self.series[k as usize] = st;
+                k as usize
+            }
+            None => {
+                // live < capacity and no free slot, so len < capacity: no reallocation.
+                self.series.push(st);
+                self.series.len() - 1
+            }
+        };
+        self.live += 1;
         self.index[h] = [id, n as u64 + 1];
         Some(n)
+    }
+
+    /// Remove `id` from the index by backward-shift deletion (linear probing),
+    /// so probe chains stay intact without tombstones.
+    fn index_remove(&mut self, id: u64) -> Option<usize> {
+        let mask = self.mask;
+        let mut h = mix(id) as usize & mask;
+        let mut found = None;
+        for _ in 0..self.index.len() {
+            let [k, v] = self.index[h];
+            if v == 0 {
+                break;
+            }
+            if k == id {
+                found = Some((v - 1) as usize);
+                break;
+            }
+            h = (h + 1) & mask;
+        }
+        let idx = found?;
+        let mut i = h;
+        self.index[i] = [0, 0];
+        let mut j = i;
+        for _ in 0..self.index.len() {
+            j = (j + 1) & mask;
+            let [k, v] = self.index[j];
+            if v == 0 {
+                break;
+            }
+            let ideal = mix(k) as usize & mask;
+            // The entry at j may stay iff its ideal slot lies cyclically in (i, j].
+            let stays = if i <= j { i < ideal && ideal <= j } else { i < ideal || ideal <= j };
+            if !stays {
+                self.index[i] = [k, v];
+                self.index[j] = [0, 0];
+                i = j;
+            }
+        }
+        Some(idx)
     }
 
     /// Set the rung; entering the sample rung resets `sample_counter` (7.2).
@@ -379,8 +451,9 @@ impl Core {
         let lag = arrival.saturating_sub(s.event_ns);
 
         // Step 2: look up or create.
+        // Cold-path flags are per series; configuration resolves series > class > default.
         let entry = t.lookup(s.series);
-        let cfg = &entry.config;
+        let cfg = t.resolve(s.series, s.class);
         let i = match self.find_or_create(s.series, arrival, cfg, t.max_series()) {
             Some(i) => i,
             None => {
@@ -455,7 +528,11 @@ impl Core {
             f |= flags::MISSING;
         }
         // 6.4 out of order (first: 6.2 depends on it)
-        let ooo = (s.seq != 0 && sr.last_seq != 0 && s.seq <= sr.last_seq)
+        // 6.1a counter epochs
+        let epoch_change = s.start_ns != 0 && sr.last_start_ns != 0 && s.start_ns > sr.last_start_ns;
+        let old_epoch = s.start_ns != 0 && sr.last_start_ns != 0 && s.start_ns < sr.last_start_ns;
+        let ooo = (s.seq != 0 && sr.last_seq != 0 && s.seq <= sr.last_seq && !epoch_change)
+            || old_epoch
             || s.event_ns < sr.last_event_ns
             || (s.event_ns == sr.last_event_ns && sr.has_value && v.to_bits() == sr.last_value.to_bits());
         if ooo {
@@ -465,7 +542,7 @@ impl Core {
         if v > cfg.max
             || (v == f64::INFINITY && cfg.max.is_finite())
             || (v == f64::NEG_INFINITY && cfg.min.is_finite())
-            || (cfg.kind == Kind::Counter && ((sr.has_value && v < sr.last_value && !ooo) || v < 0.0))
+            || (cfg.kind == Kind::Counter && ((sr.has_value && v < sr.last_value && !ooo && !epoch_change) || v < 0.0))
         {
             f |= flags::OVERFLOW;
         }
@@ -502,8 +579,11 @@ impl Core {
             if !future {
                 sr.last_event_ns = s.event_ns;
             }
-            if s.seq != 0 {
+            if s.seq != 0 || epoch_change {
                 sr.last_seq = s.seq;
+            }
+            if s.start_ns != 0 {
+                sr.last_start_ns = s.start_ns;
             }
             if !v.is_nan() {
                 sr.last_value = v;
@@ -546,7 +626,8 @@ impl Core {
             }
             Rung::Dedup => {
                 let sr = &mut self.series[i];
-                if sr.pending == Pending::Run && sr.run.value.to_bits() == v.to_bits() {
+                // Size limit (7.3): a run at u32::MAX samples is flushed before this one.
+                if sr.pending == Pending::Run && sr.run.value.to_bits() == v.to_bits() && sr.run.count < u32::MAX as u64 {
                     out.trace(&Trace { series: id, value: v, flags: f, disposition: Disposition::Pending });
                     sr.run.count = sr.run.count.saturating_add(1);
                     sr.run.last_ns = arrival;
@@ -561,7 +642,10 @@ impl Core {
                 }
             }
             Rung::Summarise => {
-                if self.series[i].pending == Pending::Run {
+                let full = self.series[i].pending == Pending::Summary
+                    && self.summaries[self.series[i].summary as usize].count >= u32::MAX as u64;
+                if self.series[i].pending == Pending::Run || full {
+                    // A run (rung change) or a summary at the size limit (7.3) is flushed first.
                     self.flush_pending(i, t, entry, out);
                 }
                 out.trace(&Trace { series: id, value: v, flags: f, disposition: Disposition::Pending });
@@ -614,7 +698,7 @@ impl Core {
             }
             Rung::Sample => {
                 let sr = &mut self.series[i];
-                sr.sample_counter = sr.sample_counter.saturating_add(1);
+                sr.sample_counter = sr.sample_counter.wrapping_add(1); // wraps modulo 2^32 (7.3)
                 let keep = cfg.sample_keep;
                 if keep == 1 || sr.sample_counter % keep == 1 {
                     let held = sr.held_suppressed;
@@ -735,11 +819,24 @@ impl Core {
         }
     }
 
+    /// Section 2.2a: flush pending and held run, then delete the series'
+    /// state, index entry and staleness entry. No `Missing`.
+    fn retire<S: Sink + ?Sized>(&mut self, t: &ThresholdTable, id: u64, out: &mut S) {
+        let Some(i) = self.index_remove(id) else { return };
+        let e = t.lookup(id);
+        self.flush_pending(i, t, e, out);
+        self.flush_held(i, t, e, out);
+        self.timers.remove(i as u32);
+        self.series[i].live = false;
+        self.free_slots.push(i as u32);
+        self.live -= 1;
+    }
+
     fn flush<S: Sink + ?Sized>(&mut self, t: &ThresholdTable, out: &mut S) {
         let mut scratch = core::mem::take(&mut self.scratch);
         scratch.clear();
         for (i, sr) in self.series.iter().enumerate() {
-            if sr.pending != Pending::None || sr.held_suppressed > 0 {
+            if sr.live && (sr.pending != Pending::None || sr.held_suppressed > 0) {
                 scratch.push(i as u32);
             }
         }
@@ -752,5 +849,174 @@ impl Core {
             self.flush_held(i, t, e, out);
         }
         self.scratch = scratch;
+    }
+}
+
+#[cfg(kani)]
+impl Filter {
+    /// A filter in an arbitrary state that satisfies the structural invariant
+    /// ([`Filter::kani_check_invariant`]), with up to `capacity` series whose
+    /// per-series fields are all symbolic. `rung`, if given, pins every series'
+    /// rung. Pending summaries get an empty sketch: the sketch only flows into
+    /// `Sketch::insert` (verified by contract for every valid sketch) and into
+    /// emitted records.
+    pub(crate) fn kani_any(table: Arc<ThresholdTable>, capacity: usize, rung: Option<Rung>) -> Filter {
+        let mut f = Filter::with_capacity(table, capacity);
+        let c = &mut f.core;
+        c.now = kani::any();
+        c.overflow_series = kani::any();
+        c.gw_started = kani::any();
+        c.gw_start = kani::any();
+        c.gw_count = kani::any();
+        let n: usize = kani::any();
+        kani::assume(n <= capacity);
+        let cfg = SeriesConfig::default();
+        for k in 0..capacity {
+            if k < n {
+                let id: u64 = kani::any();
+                let got = c.find_or_create(id, 0, &cfg, usize::MAX);
+                kani::assume(got == Some(k)); // distinct ids
+                let mut sr: Series = kani::any();
+                sr.id = id;
+                sr.live = true;
+                if let Some(r) = rung {
+                    sr.rung = r;
+                }
+                if sr.pending == Pending::Summary {
+                    sr.summary = c.summaries.len() as u32;
+                    c.summaries.push(SummaryAcc {
+                        count: kani::any(),
+                        sum: kani::any(),
+                        min: kani::any(),
+                        max: kani::any(),
+                        last: kani::any(),
+                        first_ns: kani::any(),
+                        last_ns: kani::any(),
+                        flags: kani::any(),
+                        lag_ms: kani::any(),
+                        rung: kani::any(),
+                        sketch: Sketch::new(),
+                    });
+                }
+                let armed: bool = kani::any();
+                if armed {
+                    kani::assume(!sr.missing_reported);
+                    let sched: i64 = kani::any();
+                    kani::assume(sched <= sr.deadline_ns);
+                    c.timers.push(k as u32, id, sched);
+                }
+                c.series[k] = sr;
+            }
+        }
+        // Optionally one retired slot (the last series), to cover slot reuse.
+        let dead: bool = kani::any();
+        if dead && n > 0 {
+            let k = n - 1;
+            let id = c.series[k].id;
+            c.index_remove(id);
+            c.timers.remove(k as u32);
+            let sr = &mut c.series[k];
+            sr.live = false;
+            sr.pending = Pending::None;
+            sr.held_suppressed = 0;
+            c.free_slots.push(k as u32);
+            c.live -= 1;
+        }
+        f
+    }
+
+    pub(crate) fn kani_series_id(&self, k: usize) -> Option<u64> {
+        self.core.series.get(k).map(|s| s.id)
+    }
+
+    /// Structural invariant preserved by every operation: bounded series
+    /// count, valid summary slots, and a consistent timer heap whose keys
+    /// never exceed the series' true deadlines.
+    pub(crate) fn kani_check_invariant(&self) {
+        let c = &self.core;
+        assert!(c.series.len() <= c.capacity);
+        assert_eq!(c.live + c.free_slots.len(), c.series.len());
+        for &k in c.free_slots.iter() {
+            let sr = &c.series[k as usize];
+            assert!(!sr.live);
+            assert!(c.timers.scheduled(k).is_none());
+            assert!(sr.pending == Pending::None && sr.held_suppressed == 0);
+        }
+        for (i, sr) in c.series.iter().enumerate() {
+            if sr.pending == Pending::Summary {
+                assert!((sr.summary as usize) < c.summaries.len());
+            }
+            if let Some(d) = c.timers.scheduled(i as u32) {
+                assert!(d <= sr.deadline_ns);
+                assert!(!sr.missing_reported);
+            }
+        }
+        c.timers.kani_check(c.series.len());
+        for &k in c.free_summaries.iter() {
+            assert!((k as usize) < c.summaries.len());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::record::CountingSink;
+    use alloc::vec::Vec;
+
+    fn filter(budget: u32) -> Filter {
+        let c = SeriesConfig { budget, window_ns: 1_000_000_000_000, expected_interval_ns: 1_000_000_000_000, ..SeriesConfig::default() };
+        Filter::new(Arc::new(ThresholdTable::builder(1).default_config(c).build().unwrap()))
+    }
+
+    #[test]
+    fn run_at_size_limit_is_flushed_before_next_sample() {
+        let mut f = filter(1);
+        let mut out: Vec<Record> = Vec::new();
+        f.observe(&Sample::new(1, 0, 0, 0, 1.0), &mut out);
+        f.observe(&Sample::new(1, 1, 1, 0, 1.0), &mut out); // dedup run, count 1
+        f.core.series[0].run.count = u32::MAX as u64;
+        out.clear();
+        f.observe(&Sample::new(1, 2, 2, 0, 1.0), &mut out);
+        assert_eq!(out.len(), 1);
+        let Record::Run(r) = out[0] else { panic!() };
+        assert_eq!((r.count, r.verdict.suppressed), (u32::MAX as u64, u32::MAX - 1));
+        f.flush(&mut out);
+        assert!(matches!(out[1], Record::Run(RunRecord { count: 1, .. })));
+    }
+
+    #[test]
+    fn summary_at_size_limit_is_flushed_before_next_sample() {
+        let mut f = filter(1);
+        let mut out: Vec<Record> = Vec::new();
+        for k in 0..5 {
+            f.observe(&Sample::new(1, k, k, 0, k as f64), &mut out); // 5th: summarise
+        }
+        let slot = f.core.series[0].summary as usize;
+        f.core.summaries[slot].count = u32::MAX as u64;
+        out.clear();
+        f.observe(&Sample::new(1, 5, 5, 0, 9.0), &mut out);
+        assert_eq!(out.len(), 1);
+        assert!(matches!(out[0], Record::Summary(SummaryRecord { count, .. }) if count == u32::MAX as u64));
+    }
+
+    #[test]
+    fn held_at_u32_max_emits_held_run_early_and_counter_wraps() {
+        let mut f = filter(1);
+        let mut sink = CountingSink::default();
+        for k in 0..17 {
+            f.observe(&Sample::new(1, k, k, 0, 1.0), &mut sink); // 17th enters the sample rung
+        }
+        let sr = &mut f.core.series[0];
+        assert_eq!(sr.rung, Rung::Sample);
+        sr.held_suppressed = u32::MAX;
+        sr.sample_counter = u32::MAX; // next increment wraps to 0: dropped (keep 16)
+        let mut out: Vec<Record> = Vec::new();
+        f.observe(&Sample::new(1, 20, 20, 0, 1.0), &mut out);
+        assert_eq!(out.len(), 1, "held run emitted before the drop");
+        let Record::Run(r) = out[0] else { panic!() };
+        assert_eq!((r.count, r.verdict.action), (u32::MAX as u64, Action::Sample));
+        assert_eq!(f.core.series[0].held_suppressed, 1);
+        assert_eq!(f.core.series[0].sample_counter, 0);
     }
 }
