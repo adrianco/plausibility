@@ -4,3 +4,5 @@ target/
 node_modules/
 *.prof
 /out/
+.swarm/
+.claude-flow/
