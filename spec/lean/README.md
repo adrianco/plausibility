@@ -45,7 +45,7 @@ Times are native `Int64` with saturating operations. Sample lines in the formats
 | `PlausibilitySpec/Model.lean` | `observe`, `tick`, `flush`, `step` and `runEvents` as pure functions `Config → State → input → State × List Record`. Each section of the spec maps to a named function, among them `Config.valid`, `fireStaleness`, `rollWindow`, `leaveSample`, `escalate`, `setRung`, `hotFlags`, `updateState`, `ladder`, `emitSample`, `holdSample`, `emitHeld` and `processSeries`. |
 | `PlausibilitySpec/Decimal.lean` | Correctly rounded decimal-to-binary64 conversion and round-tripping output. |
 | `PlausibilitySpec/Json.lean`, `Codec.lean`, `Main.lean` | The JSON Lines reader and writer for formats.md, and the CLI. |
-| `PlausibilitySpec/Proofs/*.lean` | The proofs (see below). |
+| `PlausibilitySpec/Proofs/*.lean` | The proofs (see below). `Revision6.lean` holds the statements specific to revision 6 (epochs, retire, classes). |
 
 Notes on the model:
 
@@ -57,34 +57,54 @@ Notes on the model:
 
 ## Proof status (hot-path.md section 10)
 
-All theorems are generic over `ValueOps`, with no IEEE assumptions. `#print axioms` (in `Proofs/Axioms.lean`, printed by every build) shows that each one depends only on `propext`, `Classical.choice` and `Quot.sound`. None uses `sorryAx`, `bv_decide` or `native_decide` (`Lean.ofReduceBool`). The source contains no `sorry`.
+**Revision audited: 6.** Every theorem below was checked against revision 6, not only rebuilt. The main theorems quantify over every revision-6 input:
 
-| # | Property | Status | Theorem (file) |
-| --- | --- | --- | --- |
-| 1 | Accounting: per series, the sum over Sample/Run/Summary records (held runs included) of `1 + suppressed`, plus what is still pending (run/summary count and `held_suppressed`), equals the samples received. This holds over any stream, including table replacements and rejections and `retire`. | **Proved** | `accounting` (Accounting.lean) |
-| 1 | After `flush()`, emitted alone equals received | **Proved** | `accounting_after_flush` |
-| 2 | Fail-open: every `observe` adds exactly one to its series' accounting and none to others. This holds on every path: cap/`UNCHECKED`, staleness (pending and held runs), roll and escalation flushes, leaving the sample rung, and every rung. `tick`, `flush` and `retire` conserve it. Retire flushes the pending record and held run, then deletes the series, leaving nothing pending. | **Proved** | `fail_open`, `observe_ok`, `tick_ok`, `flush_ok`, `retire_ok` |
-| 3 | Determinism | **Proved** (trivial for a pure total function) | `determinism`, `runEvents_cons` |
-| 4 | Flag soundness and completeness: flag ∈ `hotFlags` ↔ its section 6 condition, transcribed independently as a `Prop`. Covers MISSING, OVERFLOW (counter rule only when not out of order and not a counter-epoch change), CORRUPT (−inf excluded from the `min` rule), OUT_OF_ORDER (seq rule suppressed by an epoch change, old epochs out of order, duplicate rule guarded by `has_value`), TOO_RAPID, INFREQUENT and DELAYED | **Proved** | `missing_iff` … `delayed_iff` (FlagSoundness.lean) |
-| 4 | …and the checks see the pre-sample state; the window count is the post-roll, post-increment count; `observe` attaches exactly `hotFlags` | **Proved** | `checkFields_pre`, `windowCount_pre`, `processSeries_flags`, `mkFlags_only_hot` |
-| 5 | No hidden hazards, **including the sample rung**. Every emitted record accounts for exactly its members (`1 + suppressed` = their number), and every flag on any member is in its verdict. Members are: a Sample record, itself plus the dropped samples it reports; a Run or Summary, its folded samples; a held run, the dropped samples. Every Run and Summary is `SUMMARISED`. | **Proved** | `no_hidden_hazards` (Hazards.lean) |
-| 5 | Each observed sample, with its computed flags, becomes a member of an emitted record, the pending run/summary, or the held samples | **Proved** | `ladder_accounts` |
-| 6 | Summary exactness: `count` = samples added; `sum` = left fold of `+` from `+0.0` over non-NaN values in arrival order | **Proved** | `summary_exact` |
-| – | Native `Int64` saturating add and subtract equal clamp(exact result) | **Proved** | `satAdd_toInt`, `satSub_toInt` (Proofs/Arith.lean) |
-| – | Every emitted and pending Run/Summary `count` is at most `u32::MAX` (revision 5 size limit: a full run or summary is flushed before the next sample), so `suppressed` is exact | **Proved** | `no_hidden_hazards`, `RunOK`/`SumOK` in the invariant |
-| – | `held_suppressed` never exceeds `u32::MAX` in any reachable state (revision 4: the held run is emitted before a drop would saturate it), so the accounting above holds with the spec's `u32` | **Proved** | `held_bounded`, `drop_stage` |
+- **Event streams.** `accounting`, `accounting_after_flush`, `no_hidden_hazards`, `summary_exact` and `held_bounded` hold for any `List (Event V)` from the initial state, so they cover `retire` events and table replacements and rejections.
+- **Samples.** `fail_open` and `observe_ok` take any `Sample`, including any `startNs` and `cls`, and any state satisfying the invariant.
+- **Configurations.** The flag theorems take an arbitrary `SeriesConfig`, so they cover whichever entry `Config.resolve` picks for the sample (series, class or default). `accounting` and `fail_open` take an arbitrary `Config` that need not be valid.
+
+None of them assumes a hypothesis that excludes revision-6 behaviour. The flag conditions in `Spec` (FlagSoundness.lean) were re-read against hot-path.md 6.1a, 6.2 and 6.4 at revision 6.
+
+All theorems are generic over `ValueOps`, with no IEEE assumptions. `#print axioms` (in `Proofs/Axioms.lean`, printed by every build) shows that each one depends only on `propext`, `Classical.choice` and `Quot.sound` (`mkFlags_only_hot` uses only `propext` and `Quot.sound`). None uses `sorryAx`, `bv_decide` or `native_decide` (`Lean.ofReduceBool`). The source contains no `sorry`, `admit` or `axiom` declaration.
+
+In the Revision column, "≤ 4" means the theorem was first proved at revision 4 or earlier and was re-checked at revision 6.
+
+| # | Property | Status | Revision | Theorem (file) |
+| --- | --- | --- | --- | --- |
+| 1 | Accounting: per series, the sum over Sample/Run/Summary records (held runs included) of `1 + suppressed`, plus what is still pending (run/summary count and `held_suppressed`), equals the samples received. This holds over any event stream: samples with any epoch and class, ticks, flushes, table replacements and rejections, and `retire`. | **Proved** | ≤ 4; covers `retire` since 6 | `accounting` (Accounting.lean) |
+| 1 | After `flush()`, emitted alone equals received | **Proved** | ≤ 4, 6 | `accounting_after_flush` |
+| 2 | Fail-open: every `observe` adds exactly one to its series' accounting and none to others. This holds on every path: cap/`UNCHECKED`, staleness (pending and held runs), roll and escalation flushes, leaving the sample rung, every rung, and a new series created with the class-resolved config. `tick`, `flush` and `retire` conserve accounting. `retire` moves the retired series' pending count into emitted records, leaving 0 pending. | **Proved** | ≤ 4; `retire_ok` 6 | `fail_open`, `observe_ok`, `tick_ok`, `flush_ok`, `retire_ok` (Accounting.lean) |
+| 2a | Retire (2.2a): retiring an unknown series does nothing. Retire deletes the series' state and leaves every other series' state unchanged. It emits only that series' pending run or summary and held run, never a `Missing`. After `retire k` in any stream, `k` has no state and nothing pending. A later sample for `k` is either passed `UNCHECKED` at the cap or starts a fresh series: its state is `processSeries` over `initSeries` for the newly resolved config, so nothing of the retired state survives. | **Proved** (new) | 6 | `retire_unknown`, `retire_table`, `retire_out`, `retire_frees`, `observe_fresh`, `retire_then_fresh` (Revision6.lean) |
+| 3 | Determinism | **Proved** (trivial for a pure total function) | 6 | `determinism`, `runEvents_cons` |
+| 4 | Flag soundness and completeness: flag ∈ `hotFlags` ↔ its section 6 condition, transcribed independently as a `Prop`, for any config, pre-state and sample (`startNs` included). Covers MISSING, OVERFLOW (counter rule only when not out of order and not a counter-epoch change), CORRUPT (−inf excluded from the `min` rule), OUT_OF_ORDER (seq rule suppressed by an epoch change, old epochs out of order, duplicate rule guarded by `has_value`), TOO_RAPID, INFREQUENT and DELAYED | **Proved** | 6 (epoch terms added at 6) | `missing_iff` … `delayed_iff` (FlagSoundness.lean) |
+| 4 | …and the checks see the pre-sample state (including `last_start_ns`). The window count is the post-roll, post-increment count. `observe` attaches exactly `hotFlags`, with no other bits. | **Proved** | 6 | `checkFields_pre`, `windowCount_pre`, `processSeries_flags`, `mkFlags_only_hot` |
+| 4a | Counter epochs (6.1a, 6.2, 6.4), stated directly, which is where the Go port diverged. (1) A counter that decreases across `epoch_change` is not OVERFLOW when its value is in range. (2) Without `epoch_change`, a counter decrease that is not out of order is OVERFLOW. (3) Across `epoch_change`, a lower or zero `seq` is not OUT_OF_ORDER unless the event time goes back or the sample is a duplicate. (4) `old_epoch` is OUT_OF_ORDER, and its in-range counter decrease is not OVERFLOW. | **Proved** (new) | 6 | `epoch_change_no_overflow`, `counter_decrease_overflow`, `epoch_change_seq_not_ooo`, `old_epoch_ooo`, `old_epoch_no_overflow` (Revision6.lean) |
+| 4a | 6.8 step 3: after a sample with `epoch_change` that is not OUT_OF_ORDER, `last_seq = seq` and `last_start_ns = start_ns` | **Proved** (new) | 6 | `epoch_change_resets` |
+| 4b | Configuration classes (2.3): `resolve` gives the series entry, else the class entry, else the default. `observe` checks each sample against the config resolved for its own id and class. | **Proved** (new) | 6 | `resolve_series`, `resolve_class`, `resolve_default`, `observeSeries_resolved` |
+| 5 | No hidden hazards, **including the sample rung**, over any stream (including `retire`). Every emitted record accounts for exactly its members (`1 + suppressed` = their number), and every flag on any member is in its verdict. Members are: a Sample record, itself plus the dropped samples it reports; a Run or Summary, its folded samples; a held run, the dropped samples. Every Run and Summary is `SUMMARISED`. | **Proved** | ≤ 4, 6 | `no_hidden_hazards` (Hazards.lean) |
+| 5 | Each observed sample, with its computed flags, becomes a member of an emitted record, the pending run/summary, or the held samples | **Proved** | ≤ 4, 6 | `ladder_accounts` |
+| 6 | Summary exactness: `count` = samples added; `sum` = left fold of `+` from `+0.0` over non-NaN values in arrival order | **Proved** | ≤ 4, 6 | `summary_exact` |
+| – | Native `Int64` saturating add and subtract equal clamp(exact result) | **Proved** | ≤ 4 | `satAdd_toInt`, `satSub_toInt` (Proofs/Arith.lean) |
+| – | Every emitted and pending Run/Summary `count` is at most `u32::MAX` (revision 5 size limit: a full run or summary is flushed before the next sample), so `suppressed` is exact | **Proved** | 5, 6 | `no_hidden_hazards`, `RunOK`/`SumOK` in the invariant |
+| – | `held_suppressed` never exceeds `u32::MAX` in any reachable state, including after `retire` (revision 4: the held run is emitted before a drop would saturate it), so the accounting above holds with the spec's `u32` | **Proved** | 4, 6 | `held_bounded`, `drop_stage` |
 
 ### Open properties
 
 These are not proved. They are recorded here and never removed (ADR 9).
 
-1. **Staleness index = reference.** The model does not prove that the `TreeSet` index yields exactly the due series in ascending `(deadline_ns, series)` order. All accounting and hazard proofs hold for any firing order, and the order is checked differentially (`--reference-staleness`) by `tests/run.sh`.
+1. **Staleness index = reference (6.1 firing order).** It is not proved that the `TreeSet` index yields exactly the due series in ascending `(deadline_ns, series)` order, so the claim that the staleness index fires in exactly the reference order is **tested, not proved**. All accounting, fail-open and hazard proofs hold for any firing order. `tests/run.sh` checks the order differentially (`--reference-staleness`) on random streams that include `retire`, `start_ns` and classes. A proof needs three parts:
+   - an index invariant: entries are exactly `(deadline_ns, s)` for live, not-yet-missing series, preserved by `observe`, `fireOne`, `retire` and `flush`;
+   - `collectDue` returns the index's entries `<= now` in order (Std `TreeSet.min?`/`erase` lemmas, and a `TransCmp` instance for `cmpDeadline`);
+   - `refDue`'s `HashMap.fold` plus `mergeSort` gives the same strictly sorted list.
+
+   It also needs a simulation showing that runs with `referenceStaleness` true and false emit identical records. Related and also unproved: after `retire` no stale index entry for the series remains, because `retire` erases only `(deadline_ns, s)` of the current state. A stale entry could only change firing order, never accounting.
 2. **Member conservation.** The model does not prove that members, once pending or held, reach an emitted record unchanged. It is true by construction (records copy the pending/held lists), and its counting form follows from properties 1 and 5 together. The multiset statement is not proved.
 3. **`satMul`, `floorTo`, `ewma3` and `lagMs`** are checked against their `Int` references by `--selftest-arith` on about 1.5 M operand pairs, edge values included. They are not proved.
-4. **Decimal conversion and the JSON codec**, including the fast sample-line decoder, are tested, not proved.
+4. **Decimal conversion and the JSON codec**, including the fast sample-line decoder, are tested, not proved. That includes the merging of partial series and class entries over the default (2.3 "overrides only the fields it names"), which the codec performs before the model sees a resolved `SeriesConfig`.
 5. ~~Unbounded `held_suppressed`~~ **Closed in revision 4.** The model emits the held run before a drop would take `held_suppressed` past `u32::MAX`, and `held_bounded` proves the bound. The `Nat` field is therefore exactly the spec's `u32`.
 6. **Held state is zero outside the sample rung.** The model does not prove that `held_suppressed = 0` whenever the rung is not `sample`. Outputs are identical either way (see the notes above).
-7. **Bounded state** (`series_count <= max_series`) is not proved.
+7. **Bounded state** (`series_count <= max_series`) is not proved, nor that `retire` decreases the series count by one. `retire_table` proves the entry is gone, but there is no statement about the table's `size`.
+8. **Table validity.** That `step` only installs valid tables (`Config.valid`) is true by the definition of `step`, but no theorem states it, and no proof depends on validity.
 
 ## Tests
 

@@ -3,6 +3,7 @@ import PlausibilitySpec.Proofs.Hazards
 import PlausibilitySpec.Proofs.FlagSoundness
 import PlausibilitySpec.Proofs.Determinism
 import PlausibilitySpec.Proofs.Arith
+import PlausibilitySpec.Proofs.Revision6
 /-! Axiom audit: none of the main theorems depends on `sorryAx`. -/
 open Plausibility
 #print axioms accounting
@@ -26,3 +27,25 @@ open Plausibility
 #print axioms no_hidden_hazards
 #print axioms summary_exact
 #print axioms ladder_accounts
+#print axioms flush_ok
+#print axioms tick_ok
+#print axioms runEvents_cons
+#print axioms processSeries_flags
+#print axioms mkFlags_only_hot
+-- revision 6 (Proofs/Revision6.lean)
+#print axioms resolve_series
+#print axioms resolve_class
+#print axioms resolve_default
+#print axioms observeSeries_resolved
+#print axioms epoch_change_no_overflow
+#print axioms counter_decrease_overflow
+#print axioms epoch_change_seq_not_ooo
+#print axioms old_epoch_ooo
+#print axioms old_epoch_no_overflow
+#print axioms epoch_change_resets
+#print axioms retire_unknown
+#print axioms retire_table
+#print axioms retire_out
+#print axioms observe_fresh
+#print axioms retire_then_fresh
+#print axioms retire_frees
