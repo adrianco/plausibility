@@ -4,7 +4,7 @@
 //! `c:<instance>` (label `Component`). Edges: `measures` from a series to
 //! its instance, and the declared relations between instances.
 
-use crate::traits::{Sid, SeriesInfo, Topology};
+use crate::traits::{SeriesInfo, Sid, Topology};
 use ruvector_graph::{EdgeBuilder, GraphDB, NodeBuilder, PropertyValue};
 
 pub struct GraphTopology {
@@ -39,10 +39,11 @@ impl GraphTopology {
     }
 
     fn instance_of(&self, id: Sid) -> Option<String> {
-        self.db.with_node(&format!("s:{id}"), |n| match n.get_property("instance") {
-            Some(PropertyValue::String(s)) => Some(s.clone()),
-            _ => None,
-        })?
+        self.db
+            .with_node(&format!("s:{id}"), |n| match n.get_property("instance") {
+                Some(PropertyValue::String(s)) => Some(s.clone()),
+                _ => None,
+            })?
     }
 
     fn measured_by(&self, instance: &str) -> Vec<Sid> {
@@ -122,7 +123,10 @@ impl Topology for GraphTopology {
         let Some(inst) = self.instance_of(id) else {
             return Vec::new();
         };
-        self.measured_by(&inst).into_iter().filter(|&s| s != id).collect()
+        self.measured_by(&inst)
+            .into_iter()
+            .filter(|&s| s != id)
+            .collect()
     }
 
     fn adjacent(&self, id: Sid) -> Vec<Sid> {
@@ -141,7 +145,9 @@ impl Topology for GraphTopology {
     }
 
     fn peers(&self, id: Sid) -> Vec<Sid> {
-        let Some(name) = self.db.with_node(&format!("s:{id}"), |n| n.get_property("name").cloned())
+        let Some(name) = self
+            .db
+            .with_node(&format!("s:{id}"), |n| n.get_property("name").cloned())
         else {
             return Vec::new();
         };

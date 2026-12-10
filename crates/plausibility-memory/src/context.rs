@@ -88,7 +88,11 @@ impl Context {
                         relation: relation.clone(),
                     },
                 ),
-                TruthRecord::Attrs { series, at_ns, attrs } => push(
+                TruthRecord::Attrs {
+                    series,
+                    at_ns,
+                    attrs,
+                } => push(
                     *at_ns,
                     Ctx::Attrs {
                         series: series.iter().map(|s| s.0).collect(),
@@ -119,7 +123,10 @@ impl Context {
                     )
                 }
                 TruthRecord::Log {
-                    at_ns, series, body, ..
+                    at_ns,
+                    series,
+                    body,
+                    ..
                 } => {
                     // A template is novel once per series.
                     if logs_seen.insert((series.0, body.clone())) {
@@ -148,6 +155,9 @@ impl Context {
         while self.pos < self.items.len() && self.items[self.pos].0 <= now {
             self.pos += 1;
         }
-        self.items[start..self.pos].iter().map(|(_, _, c)| c.clone()).collect()
+        self.items[start..self.pos]
+            .iter()
+            .map(|(_, _, c)| c.clone())
+            .collect()
     }
 }

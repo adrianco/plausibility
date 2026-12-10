@@ -30,9 +30,11 @@ fn t(ns: i64) -> u64 {
 
 impl RestartAbsence {
     fn covering(&mut self, series: Sid, at: i64) -> Option<&mut Expectation> {
-        self.by_series.get_mut(&series)?.iter_mut().rev().find(|e| {
-            at >= e.stop && (e.gaps.contains(&at) || at <= e.stop + 2 * e.deadline)
-        })
+        self.by_series
+            .get_mut(&series)?
+            .iter_mut()
+            .rev()
+            .find(|e| at >= e.stop && (e.gaps.contains(&at) || at <= e.stop + 2 * e.deadline))
     }
 }
 
@@ -107,13 +109,22 @@ mod tests {
         a.gap(7, 103 * S);
         assert_eq!(a.judge(7, 103 * S, 104 * S), GapVerdict::Pending);
         a.observed(7, 108 * S);
-        assert_eq!(a.judge(7, 103 * S, 109 * S), GapVerdict::Explained { cause: 1 });
+        assert_eq!(
+            a.judge(7, 103 * S, 109 * S),
+            GapVerdict::Explained { cause: 1 }
+        );
 
         a.expect(8, 100 * S, 15 * S, 2);
         a.gap(8, 103 * S);
-        assert_eq!(a.judge(8, 103 * S, 130 * S), GapVerdict::Overdue { cause: 2 });
+        assert_eq!(
+            a.judge(8, 103 * S, 130 * S),
+            GapVerdict::Overdue { cause: 2 }
+        );
         a.observed(8, 131 * S);
-        assert_eq!(a.judge(8, 103 * S, 131 * S), GapVerdict::Overdue { cause: 2 });
+        assert_eq!(
+            a.judge(8, 103 * S, 131 * S),
+            GapVerdict::Overdue { cause: 2 }
+        );
 
         assert_eq!(a.judge(9, 103 * S, 131 * S), GapVerdict::Unexpected);
         a.gap(8, 500 * S);

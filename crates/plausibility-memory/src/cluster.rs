@@ -8,8 +8,8 @@
 //! share most features. Each new template is embedded once.
 
 use crate::traits::Clusterer;
-use ruvector_core::types::{DbOptions, DistanceMetric, SearchQuery, VectorEntry};
 use ruvector_core::VectorDB;
+use ruvector_core::types::{DbOptions, DistanceMetric, SearchQuery, VectorEntry};
 use std::collections::HashMap;
 
 pub const DIM: usize = 256;

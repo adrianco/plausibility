@@ -354,9 +354,7 @@ impl ColdPath {
                 s.hist.clear();
             }
             s.hist.push_back((t, v));
-            while s.hist.len() > 2
-                && t - s.hist[1].0 >= self.cfg.rate_window_ns
-            {
+            while s.hist.len() > 2 && t - s.hist[1].0 >= self.cfg.rate_window_ns {
                 s.hist.pop_front();
             }
         }
@@ -384,8 +382,12 @@ impl ColdPath {
             } => {
                 if verdict.flags & flags::MISSING != 0 {
                     let gap = self.series.get(&series.0).and_then(|s| s.last_gap);
-                    self.pending_gaps
-                        .push((series.0, "sample", *arrival_ns, gap.unwrap_or(*arrival_ns)));
+                    self.pending_gaps.push((
+                        series.0,
+                        "sample",
+                        *arrival_ns,
+                        gap.unwrap_or(*arrival_ns),
+                    ));
                 }
                 self.observe(series.0, *arrival_ns, *value);
             }
@@ -513,7 +515,9 @@ impl ColdPath {
         for id in candidates {
             let (mut sum, mut k, mut flowing) = (0.0f32, 0u32, false);
             for &n in &self.zero_nbrs[&id] {
-                let Some(ns) = self.series.get(&n) else { continue };
+                let Some(ns) = self.series.get(&n) else {
+                    continue;
+                };
                 if !eligible(ns) || ns.last_v / ns.zb.v < 0.5 {
                     continue;
                 }
@@ -591,12 +595,24 @@ impl ColdPath {
             });
             // A unit or scale error moves one series alone; a real change
             // (an outage) moves its component's other signals too.
+            // At least one colocated gauge must be judged, and every judged
+            // one must sit near its own baseline (a gauge that fell to zero
+            // is not quiet).
             let local_quiet = || {
-                self.topo.colocated(id).iter().all(|n| {
-                    self.series.get(n).is_none_or(|s| {
-                        !ok(s) || (s.last_v.log10() - s.lb.v).abs() < 0.3
-                    })
-                })
+                let mut judged = 0;
+                for n in self.topo.colocated(id) {
+                    let Some(s) = self.series.get(&n) else {
+                        continue;
+                    };
+                    if !(s.active(now) && s.info.is_gauge() && s.lb.n >= min) {
+                        continue;
+                    }
+                    if s.last_v <= 0.0 || (s.last_v.log10() - s.lb.v).abs() >= 0.3 {
+                        return false;
+                    }
+                    judged += 1;
+                }
+                judged > 0
             };
             if all_far && peers_agree && local_quiet() {
                 *out.entry(id).or_default() |= flags::COORDINATION;
@@ -622,7 +638,9 @@ impl ColdPath {
                         *count.entry(v.as_str()).or_default() += 1;
                     }
                 }
-                let Some((&maj, &n)) = count.iter().max_by_key(|(v, n)| (**n, std::cmp::Reverse(**v)))
+                let Some((&maj, &n)) = count
+                    .iter()
+                    .max_by_key(|(v, n)| (**n, std::cmp::Reverse(**v)))
                 else {
                     continue;
                 };
@@ -630,7 +648,12 @@ impl ColdPath {
                     continue;
                 }
                 for id in ids {
-                    if self.series[id].info.attrs.get(key).is_some_and(|v| v != maj) {
+                    if self.series[id]
+                        .info
+                        .attrs
+                        .get(key)
+                        .is_some_and(|v| v != maj)
+                    {
                         *out.entry(*id).or_default() |= flags::COORDINATION;
                     }
                 }
@@ -653,8 +676,12 @@ impl ColdPath {
         instances.dedup();
         let mut v = Vec::new();
         for (inst, comp) in instances {
-            let req = self.topo.series_of(&inst, &format!("{comp}.requests_total"));
-            let thr = self.topo.series_of(&inst, &format!("{comp}.throughput_rps"));
+            let req = self
+                .topo
+                .series_of(&inst, &format!("{comp}.requests_total"));
+            let thr = self
+                .topo
+                .series_of(&inst, &format!("{comp}.throughput_rps"));
             let (Some(&r), Some(&t)) = (req.first(), thr.first()) else {
                 continue;
             };
@@ -664,7 +691,12 @@ impl ColdPath {
                     .series_of(&c, &format!("{cc}.throughput_rps"))
                     .first()
                     .copied()
-                    .or_else(|| self.topo.series_of(&c, &format!("{cc}.load_rps")).first().copied())
+                    .or_else(|| {
+                        self.topo
+                            .series_of(&c, &format!("{cc}.load_rps"))
+                            .first()
+                            .copied()
+                    })
             });
             if let Some(u) = up {
                 v.push((r, t, u));
@@ -687,11 +719,17 @@ impl ColdPath {
                 if flow.contains_key(&id) {
                     continue;
                 }
-                let Some(s) = self.series.get(&id) else { continue };
+                let Some(s) = self.series.get(&id) else {
+                    continue;
+                };
                 if !s.active(now) {
                     continue;
                 }
-                let x = if s.info.is_counter() { s.rate(window) } else { Some(s.last_v) };
+                let x = if s.info.is_counter() {
+                    s.rate(window)
+                } else {
+                    Some(s.last_v)
+                };
                 if let Some(x) = x.filter(|x| *x > 0.0 && x.is_finite()) {
                     flow.insert(id, x.log10());
                 }

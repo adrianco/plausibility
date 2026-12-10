@@ -10,7 +10,8 @@ use std::path::PathBuf;
 const SEC: i64 = 1_000_000_000;
 
 fn simulate(name: &str, seed: u64) -> (Vec<InputRecord>, Vec<TruthRecord>) {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../scenarios/{name}.toml"));
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../scenarios/{name}.toml"));
     let sc = Scenario::load(path).unwrap();
     let (mut i, mut t) = (Vec::new(), Vec::new());
     plausibility_sim::run(&sc, seed, &mut i, &mut t).unwrap();
@@ -56,7 +57,10 @@ fn accounted(out: &[OutputRecord]) -> u64 {
 #[test]
 fn cold_path_down_fails_open() {
     let (input, truth) = simulate("single-missing", 1);
-    let samples = input.iter().filter(|r| matches!(r, InputRecord::Sample(_))).count() as u64;
+    let samples = input
+        .iter()
+        .filter(|r| matches!(r, InputRecord::Sample(_)))
+        .count() as u64;
     let down = 700 * SEC;
     let opts = LoopOptions {
         cold_down_at_ns: Some(down),
@@ -77,21 +81,33 @@ fn cold_path_down_fails_open() {
         .count();
     assert_eq!(last_table as u64, lp.stats.tables_published + 1);
 
-    let up: Vec<&OutputRecord> = out.iter().filter(|r| (60 * SEC..down).contains(&time(r))).collect();
+    let up: Vec<&OutputRecord> = out
+        .iter()
+        .filter(|r| (60 * SEC..down).contains(&time(r)))
+        .collect();
     let after: Vec<&OutputRecord> = out
         .iter()
         .filter(|r| time(r) >= down + validity + SEC)
         .collect();
     assert!(!up.is_empty() && !after.is_empty());
     // Up: every series is judged (no UNCHECKED once warmed up).
-    let unchecked_up = up.iter().filter(|r| flags_of(r) & flags::UNCHECKED != 0).count();
+    let unchecked_up = up
+        .iter()
+        .filter(|r| flags_of(r) & flags::UNCHECKED != 0)
+        .count();
     assert_eq!(unchecked_up, 0, "UNCHECKED while the cold path is up");
     // Down: every record says the cold checks were not done.
     assert!(after.iter().all(|r| flags_of(r) & flags::UNCHECKED != 0));
     // And the hot path still detects its own hazards after the outage.
     let rep = score::score(&truth, &out);
-    assert_eq!(rep.hazards["missing"].detected, rep.hazards["missing"].injections);
-    let late_missing = after.iter().filter(|r| flags_of(r) & flags::MISSING != 0).count();
+    assert_eq!(
+        rep.hazards["missing"].detected,
+        rep.hazards["missing"].injections
+    );
+    let late_missing = after
+        .iter()
+        .filter(|r| flags_of(r) & flags::MISSING != 0)
+        .count();
     assert!(late_missing > 0);
 }
 
@@ -109,8 +125,16 @@ fn cold_hazards_detected() {
         assert_eq!(hot.hazards[hazard].detected, 0, "{name}: hot path alone");
         let (out, _, _) = closed_loop::run(&input, &truth, LoopOptions::default()).unwrap();
         let rep = score::score(&truth, &out);
-        assert!(rep.hazards[hazard].detected >= min, "{name}: {:?}", rep.hazards[hazard]);
-        assert!(rep.false_positive.rate < 1e-3, "{name}: {:?}", rep.false_positive);
+        assert!(
+            rep.hazards[hazard].detected >= min,
+            "{name}: {:?}",
+            rep.hazards[hazard]
+        );
+        assert!(
+            rep.false_positive.rate < 1e-3,
+            "{name}: {:?}",
+            rep.false_positive
+        );
     }
 }
 
@@ -123,6 +147,12 @@ fn restart_gaps_explained() {
     let (out, _, lp) = closed_loop::run(&input, &truth, LoopOptions::default()).unwrap();
     let rep = score::score(&truth, &out);
     assert!(rep.false_positive.flagged_samples * 2 < hot.false_positive.flagged_samples);
-    assert_eq!(lp.cold.stats.gaps_overdue + lp.cold.stats.gaps_unexpected, 0);
-    assert_eq!(lp.cold.stats.gaps_explained, rep.false_positive.flagged_samples);
+    assert_eq!(
+        lp.cold.stats.gaps_overdue + lp.cold.stats.gaps_unexpected,
+        0
+    );
+    assert_eq!(
+        lp.cold.stats.gaps_explained,
+        rep.false_positive.flagged_samples
+    );
 }

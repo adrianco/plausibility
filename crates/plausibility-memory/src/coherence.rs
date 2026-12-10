@@ -60,7 +60,9 @@ impl Coherence for SheafCoherence {
                 let _ = self.engine.add_node(node.to_string(), vec![x]);
                 for &n in self.adj.get(&node).map(Vec::as_slice).unwrap_or(&[]) {
                     let k = key(node, n);
-                    let _ = self.engine.add_edge(k.0.to_string(), k.1.to_string(), 1.0, None);
+                    let _ = self
+                        .engine
+                        .add_edge(k.0.to_string(), k.1.to_string(), 1.0, None);
                 }
             }
             None => {

@@ -65,3 +65,20 @@ Nothing new is needed in the hot path: when a table declares `cold_enabled`, a s
 
 - Threshold table: optional `clusters` (`{"<series id>": <cluster id>}`), omitted when empty.
 - Truth: `{"kind":"attrs","series":["…"],"at_ns":…,"attrs":{"agent_version":"1.9.0",…}}`, written by the simulator when an injection changes a series' agent, schema or unit attributes, and again when it ends.
+
+## Results (5 seeds each, `plausibility-cold assess --seeds 1-5`)
+
+| Scenario | Hazard | Hot path alone | With cold path |
+| --- | --- | --- | --- |
+| single-zeroed | zeroed (2) | 0/25 | 20/25 (all 20 detectable; see below) |
+| single-coordination | coordination (9) | 0/20 | 20/20 (15/20 without metadata) |
+| canary-version-mismatch | coordination (9) | 0/15 | 15/15 (10/15 without metadata) |
+| single-corrupt-redundant | corrupt (4, cold part) | 0/25 | 25/25 |
+| single-corrupt | corrupt (4, hot part) | 25/25 | 25/25 |
+| zone-failure-retry-storm | zeroed (derived) | 0/5 | 5/5 |
+
+The five zeroed misses are the same injection in each seed: `payment.queue_depth` in zone c reads 0 throughout the model, so zeroing it changes no value. Without metadata the `canary.value` injections (scale 1.0, version change only) cannot be seen in values.
+
+False-positive samples (hot path alone, then with cold path): clean-run 0 and 0 of 708 k; messy-clean 226 (2.35e-4) and 61 (6.3e-5); single-corrupt-redundant 0 and 36 (1.0e-4); zone-failure-retry-storm 0 and 304 (8.6e-4: coordination on zone-a latency and CPU in the first seconds of the outage, and a flow disagreement after traffic is restored until the 180 s relearn); the single-hazard scenarios 0.
+
+Restart gaps in messy-clean: without the deploy policy all 226 `MISSING` flags remain and all 226 are explained by their `process_restart` events (none overdue, none unexpected). With it, 60 remain (the first zone of each rollout, where the announcement and the stop coincide), all explained; one `INFREQUENT` flag in seed 2 is new. The cold path's cost: about 3.5 s of CPU per simulated hour of messy-clean (338 series), single-threaded.

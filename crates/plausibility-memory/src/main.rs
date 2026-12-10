@@ -1,8 +1,10 @@
 //! `plausibility-cold`: the Rust hot path with the cold path in the loop.
 
-use plausibility_corpus::{InputRecord, JsonlWriter, OutputRecord, ScoreReport, TruthRecord, read_file, read_records};
-use plausibility_memory::closed_loop::{self, LoopOptions};
+use plausibility_corpus::{
+    InputRecord, JsonlWriter, OutputRecord, ScoreReport, TruthRecord, read_file, read_records,
+};
 use plausibility_memory::ColdConfig;
+use plausibility_memory::closed_loop::{self, LoopOptions};
 use plausibility_sim::{Scenario, score};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -50,7 +52,9 @@ fn options(args: &[String]) -> Result<LoopOptions, String> {
     }
     let cold_down_at_ns = match arg(args, "--cold-down-at") {
         Some(s) => Some(
-            (s.parse::<f64>().map_err(|_| format!("bad --cold-down-at {s}"))? * 1e9) as i64,
+            (s.parse::<f64>()
+                .map_err(|_| format!("bad --cold-down-at {s}"))?
+                * 1e9) as i64,
         ),
         None => None,
     };
@@ -78,8 +82,10 @@ fn hazard_rates(r: &ScoreReport) -> String {
 }
 
 fn cmd_run(args: &[String]) -> Result<(), String> {
-    let input: Vec<InputRecord> = read_file(need(args, "--input")?).map_err(|e| format!("input: {e}"))?;
-    let truth: Vec<TruthRecord> = read_file(need(args, "--truth")?).map_err(|e| format!("truth: {e}"))?;
+    let input: Vec<InputRecord> =
+        read_file(need(args, "--input")?).map_err(|e| format!("input: {e}"))?;
+    let truth: Vec<TruthRecord> =
+        read_file(need(args, "--truth")?).map_err(|e| format!("truth: {e}"))?;
     let out = PathBuf::from(need(args, "--out")?);
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let (output, replay, lp) = closed_loop::run(&input, &truth, options(args)?)?;
@@ -87,11 +93,17 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     write_jsonl(&out.join("input-cold.jsonl"), &replay)?;
     write_jsonl(&out.join("explanations.jsonl"), &lp.cold.gaps)?;
     let stats = serde_json::json!({"loop": lp.stats, "cold": lp.cold.stats});
-    std::fs::write(out.join("cold-stats.json"), serde_json::to_string_pretty(&stats).unwrap() + "\n")
-        .map_err(|e| e.to_string())?;
+    std::fs::write(
+        out.join("cold-stats.json"),
+        serde_json::to_string_pretty(&stats).unwrap() + "\n",
+    )
+    .map_err(|e| e.to_string())?;
     let rep = score::score(&truth, &output);
-    std::fs::write(out.join("score.json"), serde_json::to_string_pretty(&rep).unwrap() + "\n")
-        .map_err(|e| e.to_string())?;
+    std::fs::write(
+        out.join("score.json"),
+        serde_json::to_string_pretty(&rep).unwrap() + "\n",
+    )
+    .map_err(|e| e.to_string())?;
     eprintln!(
         "plausibility-cold: {} records, {} tables; {}; fp {}/{}; gaps explained {} overdue {} unexpected {}",
         output.len(),
@@ -130,16 +142,21 @@ fn cmd_assess(args: &[String]) -> Result<(), String> {
         for &seed in &seeds {
             let (mut ib, mut tb) = (Vec::new(), Vec::new());
             plausibility_sim::run(&sc, seed, &mut ib, &mut tb).map_err(|e| e.to_string())?;
-            let input: Vec<InputRecord> =
-                read_records(&ib[..]).collect::<Result<_, _>>().map_err(|e| e.to_string())?;
-            let truth: Vec<TruthRecord> =
-                read_records(&tb[..]).collect::<Result<_, _>>().map_err(|e| e.to_string())?;
+            let input: Vec<InputRecord> = read_records(&ib[..])
+                .collect::<Result<_, _>>()
+                .map_err(|e| e.to_string())?;
+            let truth: Vec<TruthRecord> = read_records(&tb[..])
+                .collect::<Result<_, _>>()
+                .map_err(|e| e.to_string())?;
             let hot: Vec<OutputRecord> = plausibility_difftest::run(&input);
             let hot_rep = score::score(&truth, &hot);
             let (output, _, lp) = closed_loop::run(&input, &truth, opts.clone())?;
             let rep = score::score(&truth, &output);
             for (h, v) in &rep.hazards {
-                let hv = hot_rep.hazards.get(h).map_or((0, 0), |x| (x.detected, x.injections));
+                let hv = hot_rep
+                    .hazards
+                    .get(h)
+                    .map_or((0, 0), |x| (x.detected, x.injections));
                 let e = summary.entry((name.to_string(), h.clone())).or_default();
                 e[0] += hv.0;
                 e[1] += hv.1;
@@ -173,7 +190,10 @@ fn cmd_assess(args: &[String]) -> Result<(), String> {
             );
         }
     }
-    println!("\n{:<28} {:<14} {:>12} {:>12}", "scenario", "hazard", "hot only", "with cold");
+    println!(
+        "\n{:<28} {:<14} {:>12} {:>12}",
+        "scenario", "hazard", "hot only", "with cold"
+    );
     for ((sc, h), v) in &summary {
         println!(
             "{:<28} {:<14} {:>12} {:>12}",
@@ -183,7 +203,10 @@ fn cmd_assess(args: &[String]) -> Result<(), String> {
             format!("{}/{}", v[2], v[3])
         );
     }
-    println!("\n{:<28} {:>22} {:>22}", "scenario", "fp hot only", "fp with cold");
+    println!(
+        "\n{:<28} {:>22} {:>22}",
+        "scenario", "fp hot only", "fp with cold"
+    );
     for (sc, v) in &fp {
         let r = |a: u64, b: u64| if b == 0 { 0.0 } else { a as f64 / b as f64 };
         println!(
