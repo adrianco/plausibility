@@ -261,7 +261,17 @@ fn write_streams(path: &std::path::Path, streams: &[Vec<InputRecord>]) {
 
 /// Run the Lean binary in batch mode on `path`; one output vector per stream.
 fn run_lean(path: &std::path::Path, n: usize) -> Result<Vec<Vec<OutputRecord>>, String> {
-    let out = std::process::Command::new(lean_path())
+    run_batch(&lean_path(), path, n)
+}
+
+/// Run a batch-mode implementation (Lean model or `plausibility-run-go`) on a file of streams
+/// separated by `{"kind":"end"}` and split its output per stream.
+fn run_batch(
+    bin: &str,
+    path: &std::path::Path,
+    n: usize,
+) -> Result<Vec<Vec<OutputRecord>>, String> {
+    let out = std::process::Command::new(bin)
         .stdin(std::fs::File::open(path).unwrap())
         .output()
         .map_err(|e| e.to_string())?;
@@ -283,7 +293,7 @@ fn run_lean(path: &std::path::Path, n: usize) -> Result<Vec<Vec<OutputRecord>>, 
     chunks.truncate(n);
     if chunks.len() != n {
         return Err(format!(
-            "lean returned {} streams, expected {n}",
+            "{bin} returned {} streams, expected {n}",
             chunks.len()
         ));
     }
@@ -356,7 +366,9 @@ fn campaign(args: &[String]) {
         0usize,
         0usize,
         Vec::<String>::new(),
-    ))); // ok, bad, records, chunks done, examples
+        0usize,
+        0usize,
+    ))); // ok, bad, records, chunks done, examples, go diverge, go streams
     let t0 = std::time::Instant::now();
     let mut hs = Vec::new();
     for _ in 0..jobs {
@@ -371,8 +383,24 @@ fn campaign(args: &[String]) {
             let path = dir.join(format!("chunk-{c}.jsonl"));
             write_streams(&path, &streams);
             let lean = run_lean(&path, n);
+            // Optional third implementation: the Go port, compared against Lean stream by stream.
+            let go = std::env::var("PLAUSIBILITY_GO").ok().map(|b| run_batch(&b, &path, n));
             let _ = std::fs::remove_file(&path);
             let (mut ok, mut bad, mut recs, mut ex) = (0, 0, 0, Vec::new());
+            let mut go_bad = 0usize;
+            if let (Some(go), Ok(lean)) = (&go, &lean) {
+                match go {
+                    Err(e) => { go_bad += n; ex.push(format!("chunk {c} (seed {cseed}): go error: {e}")); }
+                    Ok(go) => for (i, (g, l)) in go.iter().zip(lean.iter()).enumerate() {
+                        if let Some(d) = cp::compare::compare_outputs(g, l) {
+                            go_bad += 1;
+                            if ex.len() < 2 {
+                                ex.push(format!("chunk {c} (seed {cseed}) stream {i}: go diverges from lean at record {} field {}\n  go: {:?}\n  lean: {:?}", d.index, d.field, d.left, d.right));
+                            }
+                        }
+                    },
+                }
+            }
             match lean {
                 Err(e) => { bad += n; ex.push(format!("chunk {c} (seed {cseed}): lean error: {e}")); }
                 Ok(lean) => for (i, s) in streams.iter().enumerate() {
@@ -398,8 +426,9 @@ fn campaign(args: &[String]) {
             }
             let mut st = stats.lock().unwrap();
             st.0 += ok; st.1 += bad; st.2 += recs; st.3 += 1; st.4.extend(ex);
+            st.5 += go_bad; st.6 += if go.is_some() { n } else { 0 };
             if st.3 % 100 == 0 || st.3 == nchunks {
-                eprintln!("[{:>7.1}s] {}/{} chunks, {} streams, {} diverge, {} records", t0.elapsed().as_secs_f64(), st.3, nchunks, st.0 + st.1, st.1, st.2);
+                eprintln!("[{:>7.1}s] {}/{} chunks, {} streams, {} diverge, {} records, go: {} streams, {} diverge", t0.elapsed().as_secs_f64(), st.3, nchunks, st.0 + st.1, st.1, st.2, st.6, st.5);
             }
         }));
     }
@@ -420,7 +449,10 @@ fn campaign(args: &[String]) {
         jobs,
         seed
     );
-    if st.1 > 0 {
+    if st.6 > 0 {
+        println!("campaign go vs lean: {} streams, {} diverge", st.6, st.5);
+    }
+    if st.1 > 0 || st.5 > 0 {
         std::process::exit(1);
     }
 }

@@ -10,3 +10,4 @@ go/bin/
 go/core.test
 go/**/*.test
 go/collector/_build/
+.claude/memory.db
