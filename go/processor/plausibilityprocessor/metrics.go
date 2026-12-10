@@ -71,7 +71,7 @@ func newMetricsProcessor(cfg *Config, logger *zap.Logger, clock Clock, tel *tele
 	p := &metricsProcessor{
 		va:     verdictAttrs(va),
 		cfg:    cfg,
-		eng:    newEngine("metrics", t, cfg.MaxSeries, cfg.RetentionFactor, logger, clock, tel),
+		eng:    newEngine("metrics", t, cfg.MaxSeries, cfg.RetentionFactor, cfg.UseArrivalAttribute, logger, clock, tel),
 		next:   next,
 		logger: logger,
 		meta:   map[uint64]*metricMeta{},
@@ -170,15 +170,6 @@ func (p *metricsProcessor) newMeta(id uint64, m pmetric.Metric, dp pmetric.Numbe
 	return mm
 }
 
-func (p *metricsProcessor) arrival(dp pmetric.NumberDataPoint, now int64) int64 {
-	if p.cfg.UseArrivalAttribute {
-		if a, ok := u64Attr(dp.Attributes(), attrArrival); ok && a <= math.MaxInt64 {
-			return int64(a)
-		}
-	}
-	return now
-}
-
 func numberValue(dp pmetric.NumberDataPoint) float64 {
 	if dp.ValueType() == pmetric.NumberDataPointValueTypeInt {
 		return float64(dp.IntValue())
@@ -214,7 +205,7 @@ func (p *metricsProcessor) processMetrics(ctx context.Context, md pmetric.Metric
 				}
 				for d := 0; d < dps.Len(); d++ {
 					dp := dps.At(d)
-					pts = append(pts, pointRef{m: m, dp: dp, res: res, resKey: resKey, scope: sm.Scope(), arrival: p.arrival(dp, now)})
+					pts = append(pts, pointRef{m: m, dp: dp, res: res, resKey: resKey, scope: sm.Scope(), arrival: e.arrival(dp.Attributes(), now)})
 				}
 			}
 		}
@@ -250,7 +241,7 @@ func (p *metricsProcessor) processMetrics(ctx context.Context, md pmetric.Metric
 	}
 	clear(pts) // drop references to pdata
 	p.pts, p.order = pts[:0], order[:0]
-	p.sweep(now)
+	p.sweep(e.now())
 	p.out.moveTo(md)
 	p.out = nil
 	e.flushTelemetry(ctx)
@@ -306,7 +297,7 @@ func (p *metricsProcessor) processPoint(m pmetric.Metric, dp pmetric.NumberDataP
 		Value: numberValue(dp), Class: mm.class}
 	if mm.typ == pmetric.MetricTypeSum && mm.temporality == pmetric.AggregationTemporalityCumulative {
 		s.StartNs = int64(dp.StartTimestamp())
-		mm.lastStart = s.StartNs
+		mm.lastStart = max(mm.lastStart, s.StartNs) // start of the current epoch, for runs and summaries
 	}
 	overflowBefore := p.eng.f.Stats().OverflowSeries
 	p.cur, p.curID, p.matched, p.inObs = dp, id, false, true
@@ -350,9 +341,11 @@ func (p *metricsProcessor) sweep(now int64) {
 func (p *metricsProcessor) tick(ctx context.Context) {
 	e := p.eng
 	e.mu.Lock()
-	now := e.clock.Now().UnixNano()
+	now := e.now()
 	p.out = newOutMetrics(p.va)
-	e.guarded(func() { e.f.Tick(now, p) })
+	if now != 0 {
+		e.guarded(func() { e.f.Tick(now, p) })
+	}
 	p.sweep(now)
 	md := pmetric.NewMetrics()
 	p.out.moveTo(md)

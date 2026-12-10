@@ -190,21 +190,55 @@ type engine struct {
 	panics    int64
 	retired   int64
 	lastSweep int64
-	lastNow   int64
+
+	// replay is set with use_arrival_attribute: time is then driven only by
+	// the arrival attributes in the data (dataNow, the latest seen), never by
+	// the wall clock, so that a replay of recorded traffic is deterministic
+	// and a tick cannot jump the filter to wall time (which would report
+	// every replayed series missing and every later sample delayed).
+	replay  bool
+	dataNow int64
 
 	tel *telemetry
 }
 
-func newEngine(signal string, t *core.Table, capacity uint64, retainF uint32, logger *zap.Logger, clock Clock, tel *telemetry) *engine {
+func newEngine(signal string, t *core.Table, capacity uint64, retainF uint32, replay bool, logger *zap.Logger, clock Clock, tel *telemetry) *engine {
 	if clock == nil {
 		clock = wallClock{}
 	}
-	e := &engine{signal: signal, logger: logger, clock: clock, table: t, retainF: retainF, tel: tel}
+	e := &engine{signal: signal, logger: logger, clock: clock, table: t, retainF: retainF, replay: replay, tel: tel}
 	e.f = core.NewFilterWithCapacity(t, int(min(capacity, 1<<26)))
 	if tel != nil {
 		tel.register(e)
 	}
 	return e
+}
+
+// now is the processor's current time: the wall clock, or in replay mode
+// the latest arrival attribute seen (0 before any). Called with e.mu held.
+func (e *engine) now() int64 {
+	if e.replay {
+		return e.dataNow
+	}
+	return e.clock.Now().UnixNano()
+}
+
+// arrival is the arrival time of a point or record with attributes m: in
+// replay mode its arrival attribute (or, without one, the latest seen, or
+// the wall clock before any), otherwise the wall clock time now.
+func (e *engine) arrival(m pcommon.Map, now int64) int64 {
+	if !e.replay {
+		return now
+	}
+	a, ok := u64Attr(m, attrArrival)
+	switch {
+	case ok && a <= math.MaxInt64:
+		e.dataNow = max(e.dataNow, int64(a))
+		return int64(a)
+	case e.dataNow != 0:
+		return e.dataNow
+	}
+	return e.clock.Now().UnixNano()
 }
 
 // retention for a series' configuration: retainF x stale deadline.
