@@ -1,0 +1,56 @@
+# Sample configuration for otelcol-plausibility (go/collector/builder-config.yaml).
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 127.0.0.1:4317
+      http:
+        endpoint: 127.0.0.1:4318
+
+processors:
+  plausibility:
+    max_series: 100000          # cardinality cap and table capacity (ADR 7)
+    tick_interval: 1s           # staleness checks without traffic
+    retention_factor: 10        # retire series unseen for 10 x stale deadline
+    use_arrival_attribute: false  # true to replay simulator output exactly
+    # Every attribute becomes a Prometheus label: leave out per-point values
+    # (lag_ms, suppressed) when exporting to Prometheus. Default: all seven.
+    verdict_attributes: [confidence, flags, action, rung, threshold_version]
+    default:                    # hot-path.md section 2.3 overrides
+      expected_interval: 10s
+      budget: 100
+      window: 1s
+    metrics:                    # per-metric rules -> configuration classes
+      - name_regex: ".*cpu_pct"
+        config: { min: 0, max: 100, max_step: 60 }
+      - name_regex: ".*_total"
+        config: { kind: counter, min: 0, expected_interval: 1s }
+    logs:
+      emit_missing: false
+  batch: {}
+
+exporters:
+  debug:
+    verbosity: basic
+  prometheus:
+    endpoint: 127.0.0.1:8889
+
+service:
+  telemetry:
+    metrics:
+      level: detailed
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 127.0.0.1
+                port: 8888
+  pipelines:
+    metrics:
+      receivers: [otlp]
+      processors: [plausibility, batch]
+      exporters: [prometheus, debug]
+    logs:
+      receivers: [otlp]
+      processors: [plausibility, batch]
+      exporters: [debug]
