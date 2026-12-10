@@ -1,0 +1,153 @@
+//! Declared topology and context from the simulator's truth file (ADR 12),
+//! released to the cold path in stream-time order.
+//!
+//! Only what a real system would know at the moment is released:
+//! `injection` records are never read; events are limited to the deploy
+//! system's own (`rolling_deploy` with its planned window, and the start of
+//! `process_restart` and `pod_replace`); a restart's recorded end (when the
+//! process actually came back) is dropped.
+
+use crate::traits::{SeriesInfo, Sid};
+use plausibility_corpus::TruthRecord;
+use std::collections::BTreeMap;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ctx {
+    Series(SeriesInfo),
+    Edge {
+        from: String,
+        to: String,
+        relation: String,
+    },
+    Attrs {
+        series: Vec<Sid>,
+        attrs: BTreeMap<String, String>,
+    },
+    /// A deploy-system event, at its start.
+    Deploy {
+        id: u64,
+        event: String,
+        series: Vec<Sid>,
+        start_ns: i64,
+        /// The planned end, for announced rollouts only.
+        planned_end_ns: Option<i64>,
+    },
+    Log {
+        series: Sid,
+        body: String,
+    },
+    SeriesEnd {
+        series: Sid,
+    },
+}
+
+#[derive(Default)]
+pub struct Context {
+    items: Vec<(i64, u64, Ctx)>,
+    pos: usize,
+}
+
+impl Context {
+    pub fn from_truth(truth: &[TruthRecord]) -> Self {
+        let mut items = Vec::new();
+        let mut seq = 0u64;
+        let mut push = |t: i64, c: Ctx| {
+            items.push((t, seq, c));
+            seq += 1;
+        };
+        let mut logs_seen = std::collections::HashSet::new();
+        for r in truth {
+            match r {
+                TruthRecord::Series {
+                    series,
+                    name,
+                    zone,
+                    component,
+                    signal,
+                    metric_kind,
+                    expected_interval_ns,
+                    attrs,
+                } => push(
+                    i64::MIN,
+                    Ctx::Series(SeriesInfo {
+                        id: series.0,
+                        name: name.clone(),
+                        component: component.clone(),
+                        zone: zone.clone(),
+                        kind: metric_kind.clone(),
+                        signal: signal.clone(),
+                        interval_ns: *expected_interval_ns,
+                        attrs: attrs.clone(),
+                    }),
+                ),
+                TruthRecord::Edge { from, to, relation } => push(
+                    i64::MIN,
+                    Ctx::Edge {
+                        from: from.clone(),
+                        to: to.clone(),
+                        relation: relation.clone(),
+                    },
+                ),
+                TruthRecord::Attrs { series, at_ns, attrs } => push(
+                    *at_ns,
+                    Ctx::Attrs {
+                        series: series.iter().map(|s| s.0).collect(),
+                        attrs: attrs.clone(),
+                    },
+                ),
+                TruthRecord::Event {
+                    id,
+                    event,
+                    series,
+                    start_ns,
+                    end_ns,
+                    ..
+                } if matches!(
+                    event.as_str(),
+                    "rolling_deploy" | "process_restart" | "pod_replace"
+                ) =>
+                {
+                    push(
+                        *start_ns,
+                        Ctx::Deploy {
+                            id: *id,
+                            event: event.clone(),
+                            series: series.iter().map(|s| s.0).collect(),
+                            start_ns: *start_ns,
+                            planned_end_ns: (event == "rolling_deploy").then_some(*end_ns),
+                        },
+                    )
+                }
+                TruthRecord::Log {
+                    at_ns, series, body, ..
+                } => {
+                    // A template is novel once per series.
+                    if logs_seen.insert((series.0, body.clone())) {
+                        push(
+                            *at_ns,
+                            Ctx::Log {
+                                series: series.0,
+                                body: body.clone(),
+                            },
+                        )
+                    }
+                }
+                TruthRecord::SeriesEnd { series, at_ns, .. } => {
+                    push(*at_ns, Ctx::SeriesEnd { series: series.0 })
+                }
+                _ => {}
+            }
+        }
+        items.sort_by_key(|(t, s, _)| (*t, *s));
+        Context { items, pos: 0 }
+    }
+
+    /// Context items with time `<= now` not yet released.
+    pub fn release(&mut self, now: i64) -> Vec<Ctx> {
+        let start = self.pos;
+        while self.pos < self.items.len() && self.items[self.pos].0 <= now {
+            self.pos += 1;
+        }
+        self.items[start..self.pos].iter().map(|(_, _, c)| c.clone()).collect()
+    }
+}

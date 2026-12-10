@@ -1426,6 +1426,7 @@ dependencies = [
  "plausibility-core",
  "plausibility-corpus",
  "plausibility-difftest",
+ "plausibility-sim",
  "prime-radiant",
  "ruvector-core",
  "ruvector-graph",

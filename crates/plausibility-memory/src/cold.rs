@@ -1,0 +1,811 @@
+//! The cold path: micro-batches of hot-path output in, threshold tables out
+//! (docs/spec/cold-path.md).
+
+use crate::absence::RestartAbsence;
+use crate::cluster::VectorClusterer;
+use crate::coherence::SheafCoherence;
+use crate::context::{Context, Ctx};
+use crate::topology::GraphTopology;
+use crate::traits::{Absence, Clusterer, Coherence, GapVerdict, SeriesInfo, Sid, Topology};
+use plausibility_corpus::output::flags;
+use plausibility_corpus::{OutputRecord, SeriesId, SeriesOverride, ThresholdTable, TruthRecord};
+use serde::Serialize;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+
+const SEC: i64 = 1_000_000_000;
+
+/// Tunables. Defaults are the values in docs/spec/cold-path.md.
+#[derive(Clone, Debug)]
+pub struct ColdConfig {
+    /// Micro-batch length in stream time.
+    pub batch_ns: i64,
+    /// `cold_valid_until_ns = now + validity_ns` at publication.
+    pub validity_ns: i64,
+    /// Republish at least this often while up.
+    pub republish_ns: i64,
+    /// Extra staleness tolerance around a deploy restart.
+    pub deploy_grace_ns: i64,
+    /// Baseline samples before a series is judged.
+    pub min_samples: u32,
+    /// Consecutive zero readings before hazard 2.
+    pub zero_run: u32,
+    /// Mean edge energy to non-zero neighbours for hazard 2.
+    pub zero_energy: f32,
+    /// Peer disagreement (decades) for hazard 9.
+    pub coord_decades: f32,
+    /// Redundant-measure disagreement (decades) for hazard 4.
+    pub redundant_decades: f32,
+    /// Window for counter rates.
+    pub rate_window_ns: i64,
+    /// Cosine distance for template clusters.
+    pub cluster_threshold: f32,
+    pub check_zeroed: bool,
+    pub check_coordination: bool,
+    pub check_metadata: bool,
+    pub check_redundant: bool,
+    /// Raise staleness tolerance for announced deploys.
+    pub deploy_policy: bool,
+}
+
+impl Default for ColdConfig {
+    fn default() -> Self {
+        ColdConfig {
+            batch_ns: SEC,
+            validity_ns: 10 * SEC,
+            republish_ns: 5 * SEC,
+            deploy_grace_ns: 15 * SEC,
+            min_samples: 8,
+            zero_run: 2,
+            zero_energy: 0.5,
+            coord_decades: 1.0,
+            redundant_decades: 0.1,
+            rate_window_ns: 10 * SEC,
+            cluster_threshold: 0.25,
+            check_zeroed: true,
+            check_coordination: true,
+            check_metadata: true,
+            check_redundant: true,
+            deploy_policy: true,
+        }
+    }
+}
+
+/// A rolling EWMA baseline that learns only when told to.
+#[derive(Clone, Copy, Debug, Default)]
+struct Baseline {
+    v: f64,
+    n: u32,
+}
+
+impl Baseline {
+    fn learn(&mut self, x: f64, shift: f64) {
+        if !x.is_finite() {
+            return;
+        }
+        if self.n == 0 {
+            self.v = x;
+        } else {
+            self.v += (x - self.v) / shift;
+        }
+        self.n = self.n.saturating_add(1);
+    }
+}
+
+struct St {
+    info: SeriesInfo,
+    class: Option<u32>,
+    last_v: f64,
+    last_t: i64,
+    has: bool,
+    /// Consecutive zero readings.
+    zero_run: u32,
+    samples: u32,
+    zeros: u32,
+    /// Mean of non-zero readings (hazard 2).
+    zb: Baseline,
+    /// Mean of log10 of positive readings (hazard 9).
+    lb: Baseline,
+    /// Mean of log10 of the flow measure (hazard 4).
+    rb: Baseline,
+    /// Counter history for rates.
+    hist: VecDeque<(i64, f64)>,
+    flags: u16,
+    deploy_until: i64,
+    ended: bool,
+    last_gap: Option<i64>,
+}
+
+impl St {
+    fn new(info: SeriesInfo) -> Self {
+        St {
+            info,
+            class: None,
+            last_v: f64::NAN,
+            last_t: i64::MIN,
+            has: false,
+            zero_run: 0,
+            samples: 0,
+            zeros: 0,
+            zb: Baseline::default(),
+            lb: Baseline::default(),
+            rb: Baseline::default(),
+            hist: VecDeque::new(),
+            flags: 0,
+            deploy_until: i64::MIN,
+            ended: false,
+            last_gap: None,
+        }
+    }
+    fn active(&self, now: i64) -> bool {
+        self.has && !self.ended && now - self.last_t <= 3 * self.info.interval_ns + 2 * SEC
+    }
+    fn rate(&self, window: i64) -> Option<f64> {
+        let &(t1, v1) = self.hist.back()?;
+        let &(t0, v0) = self.hist.iter().find(|(t, _)| t1 - t <= window)?;
+        if t1 - t0 < window * 8 / 10 || v1 < v0 {
+            return None;
+        }
+        Some((v1 - v0) / ((t1 - t0) as f64 / SEC as f64))
+    }
+}
+
+/// One reported gap (a `missing` record, or the flagged sample after it).
+#[derive(Clone, Debug, Serialize)]
+pub struct GapRecord {
+    pub series: SeriesId,
+    pub name: String,
+    pub record: &'static str,
+    pub at_ns: i64,
+    pub gap_ns: i64,
+    pub verdict: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_event: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct ColdStats {
+    pub batches: u64,
+    pub records: u64,
+    pub tables: u64,
+    pub series_flagged: BTreeMap<String, u64>,
+    pub gaps_explained: u64,
+    pub gaps_overdue: u64,
+    pub gaps_unexpected: u64,
+    pub template_clusters: u64,
+    pub templates: u64,
+    pub topology_nodes: u64,
+    pub topology_edges: u64,
+}
+
+pub struct ColdPath {
+    pub cfg: ColdConfig,
+    ctx: Context,
+    topo: GraphTopology,
+    zero_eng: SheafCoherence,
+    coord_eng: SheafCoherence,
+    flow_eng: SheafCoherence,
+    absence: RestartAbsence,
+    clusterer: VectorClusterer,
+    series: HashMap<Sid, St>,
+    /// Cached neighbour lists, cleared when the topology changes.
+    zero_nbrs: HashMap<Sid, Vec<Sid>>,
+    peers: HashMap<Sid, Vec<Sid>>,
+    triads: Option<Vec<(Sid, Sid, Sid)>>,
+    clusters: BTreeMap<SeriesId, u32>,
+    base: Option<ThresholdTable>,
+    base_changed: bool,
+    version: u16,
+    last_pub_ns: i64,
+    published: HashMap<Sid, (u16, Option<u32>)>,
+    pending_gaps: Vec<(Sid, &'static str, i64, i64)>,
+    pub gaps: Vec<GapRecord>,
+    pub stats: ColdStats,
+}
+
+impl ColdPath {
+    pub fn new(cfg: ColdConfig, truth: &[TruthRecord]) -> Self {
+        let threshold = cfg.cluster_threshold;
+        ColdPath {
+            cfg,
+            ctx: Context::from_truth(truth),
+            topo: GraphTopology::default(),
+            zero_eng: SheafCoherence::default(),
+            coord_eng: SheafCoherence::default(),
+            flow_eng: SheafCoherence::default(),
+            absence: RestartAbsence::default(),
+            clusterer: VectorClusterer::new(threshold),
+            series: HashMap::new(),
+            zero_nbrs: HashMap::new(),
+            peers: HashMap::new(),
+            triads: None,
+            clusters: BTreeMap::new(),
+            base: None,
+            base_changed: false,
+            version: 0,
+            last_pub_ns: i64::MIN,
+            published: HashMap::new(),
+            pending_gaps: Vec::new(),
+            gaps: Vec::new(),
+            stats: ColdStats::default(),
+        }
+    }
+
+    /// A threshold table from the host (the input stream's `config` line).
+    /// Returns the table to start the hot path with (cold path enabled).
+    pub fn set_base(&mut self, t: &ThresholdTable) -> ThresholdTable {
+        self.version = self.version.max(t.threshold_version);
+        let mut b = t.clone();
+        b.cold_enabled = true;
+        b.threshold_version = self.version;
+        self.base = Some(b.clone());
+        self.base_changed = true;
+        b
+    }
+
+    /// The host's configuration class for a series (from its samples).
+    pub fn note_class(&mut self, series: Sid, class: u32) {
+        if let Some(s) = self.series.get_mut(&series)
+            && s.class.is_none()
+        {
+            s.class = Some(class);
+        }
+    }
+
+    /// The host retired a series.
+    pub fn retire(&mut self, series: Sid) {
+        self.end_series(series);
+    }
+
+    fn end_series(&mut self, id: Sid) {
+        if let Some(s) = self.series.get_mut(&id) {
+            s.ended = true;
+        }
+        self.zero_eng.remove(id);
+        self.coord_eng.remove(id);
+        self.flow_eng.remove(id);
+    }
+
+    fn topology_changed(&mut self) {
+        self.zero_nbrs.clear();
+        self.peers.clear();
+        self.triads = None;
+    }
+
+    fn apply_ctx(&mut self, c: Ctx) {
+        match c {
+            Ctx::Series(info) => {
+                self.topo.add_series(&info);
+                self.series.entry(info.id).or_insert_with(|| St::new(info));
+                self.topology_changed();
+            }
+            Ctx::Edge { from, to, relation } => {
+                self.topo.add_relation(&from, &to, &relation);
+                self.topology_changed();
+            }
+            Ctx::Attrs { series, attrs } => {
+                for id in series {
+                    if let Some(s) = self.series.get_mut(&id) {
+                        s.info.attrs.extend(attrs.clone());
+                    }
+                }
+            }
+            Ctx::Deploy {
+                id,
+                event,
+                series,
+                start_ns,
+                planned_end_ns,
+            } => {
+                let g = self.cfg.deploy_grace_ns;
+                for sid in series {
+                    let Some(s) = self.series.get_mut(&sid) else {
+                        continue;
+                    };
+                    let e = s.info.interval_ns;
+                    let until = match planned_end_ns {
+                        Some(end) => end + g,
+                        None => start_ns + g + 2 * e,
+                    };
+                    if event != "pod_replace" {
+                        s.deploy_until = s.deploy_until.max(until);
+                    }
+                    if event == "process_restart" {
+                        self.absence.expect(sid, start_ns, g + 2 * e, id);
+                    }
+                }
+            }
+            Ctx::Log { series, body } => {
+                let c = self.clusterer.assign(&body);
+                self.stats.templates += 1;
+                self.clusters.insert(SeriesId(series), c);
+            }
+            Ctx::SeriesEnd { series } => self.end_series(series),
+        }
+    }
+
+    fn observe(&mut self, id: Sid, t: i64, v: f64) {
+        self.absence.observed(id, t);
+        let Some(s) = self.series.get_mut(&id) else {
+            return;
+        };
+        if !v.is_finite() {
+            return;
+        }
+        s.samples = s.samples.saturating_add(1);
+        if v == 0.0 {
+            s.zeros = s.zeros.saturating_add(1);
+            s.zero_run = s.zero_run.saturating_add(1);
+        } else {
+            s.zero_run = 0;
+        }
+        if s.info.is_counter() {
+            if s.has && v < s.last_v {
+                s.hist.clear();
+            }
+            s.hist.push_back((t, v));
+            while s.hist.len() > 2
+                && t - s.hist[1].0 >= self.cfg.rate_window_ns
+            {
+                s.hist.pop_front();
+            }
+        }
+        // Baselines learn only while the series is coherent.
+        if v != 0.0 && s.flags & flags::ZEROED == 0 {
+            s.zb.learn(v, 32.0);
+        }
+        if v > 0.0 && s.flags & flags::COORDINATION == 0 {
+            s.lb.learn(v.log10(), 32.0);
+        }
+        s.last_v = v;
+        s.last_t = t;
+        s.has = true;
+    }
+
+    fn ingest(&mut self, r: &OutputRecord) {
+        self.stats.records += 1;
+        match r {
+            OutputRecord::Sample {
+                series,
+                arrival_ns,
+                value,
+                verdict,
+                ..
+            } => {
+                if verdict.flags & flags::MISSING != 0 {
+                    let gap = self.series.get(&series.0).and_then(|s| s.last_gap);
+                    self.pending_gaps
+                        .push((series.0, "sample", *arrival_ns, gap.unwrap_or(*arrival_ns)));
+                }
+                self.observe(series.0, *arrival_ns, *value);
+            }
+            OutputRecord::Run {
+                series,
+                value,
+                last_ns,
+                ..
+            } => self.observe(series.0, *last_ns, *value),
+            OutputRecord::Summary {
+                series,
+                last,
+                last_ns,
+                ..
+            } => self.observe(series.0, *last_ns, *last),
+            OutputRecord::Missing {
+                series,
+                deadline_ns,
+                ..
+            } => {
+                self.absence.gap(series.0, *deadline_ns);
+                if let Some(s) = self.series.get_mut(&series.0) {
+                    s.last_gap = Some(*deadline_ns);
+                }
+                self.pending_gaps
+                    .push((series.0, "missing", *deadline_ns, *deadline_ns));
+            }
+        }
+    }
+
+    /// Process one micro-batch ending at `now`. Returns a table to publish,
+    /// if any.
+    pub fn batch(&mut self, records: &[OutputRecord], now: i64) -> Option<ThresholdTable> {
+        self.stats.batches += 1;
+        for c in self.ctx.release(now) {
+            self.apply_ctx(c);
+        }
+        for r in records {
+            self.ingest(r);
+        }
+        let mut new_flags: HashMap<Sid, u16> = HashMap::new();
+        if self.cfg.check_zeroed {
+            self.check_zeroed(now, &mut new_flags);
+        }
+        if self.cfg.check_coordination {
+            self.check_coordination(now, &mut new_flags);
+        }
+        if self.cfg.check_metadata {
+            self.check_metadata(now, &mut new_flags);
+        }
+        if self.cfg.check_redundant {
+            self.check_redundant(now, &mut new_flags);
+        }
+        for (id, s) in self.series.iter_mut() {
+            let f = new_flags.get(id).copied().unwrap_or(0);
+            if f & !s.flags != 0 {
+                for (bit, name) in [
+                    (flags::ZEROED, "zeroed"),
+                    (flags::CORRUPT, "corrupt"),
+                    (flags::COORDINATION, "coordination"),
+                ] {
+                    if f & bit != 0 && s.flags & bit == 0 {
+                        *self.stats.series_flagged.entry(name.into()).or_default() += 1;
+                    }
+                }
+            }
+            s.flags = f;
+        }
+        self.judge_gaps(now, false);
+        self.publish(now)
+    }
+
+    fn check_zeroed(&mut self, now: i64, out: &mut HashMap<Sid, u16>) {
+        let min = self.cfg.min_samples;
+        let eligible = |s: &St| s.info.is_gauge() && s.active(now) && s.zb.n >= min && s.zb.v > 0.0;
+        let ids: Vec<Sid> = self
+            .series
+            .iter()
+            .filter(|(_, s)| eligible(s))
+            .map(|(&id, _)| id)
+            .collect();
+        for &id in &ids {
+            let s = &self.series[&id];
+            self.zero_eng.set_state(id, (s.last_v / s.zb.v) as f32);
+        }
+        for &id in &ids {
+            if !self.zero_nbrs.contains_key(&id) {
+                let mut n = self.topo.colocated(id);
+                n.extend(self.topo.adjacent(id));
+                n.extend(self.topo.peers(id));
+                n.retain(|x| self.series.get(x).is_some_and(|s| s.info.is_gauge()));
+                n.sort_unstable();
+                n.dedup();
+                self.zero_nbrs.insert(id, n);
+            }
+            for &n in &self.zero_nbrs[&id] {
+                self.zero_eng.relate(id, n);
+            }
+        }
+        let candidates: Vec<Sid> = ids
+            .iter()
+            .copied()
+            .filter(|id| {
+                let s = &self.series[id];
+                s.last_v == 0.0
+                    && s.zero_run >= self.cfg.zero_run
+                    && (s.zeros - s.zero_run.min(s.zeros)) * 20 < s.samples
+            })
+            .collect();
+        if candidates.is_empty() {
+            return;
+        }
+        let e = self.zero_eng.energies();
+        let key = |a: Sid, b: Sid| if a <= b { (a, b) } else { (b, a) };
+        for id in candidates {
+            let (mut sum, mut k) = (0.0f32, 0u32);
+            for &n in &self.zero_nbrs[&id] {
+                let Some(ns) = self.series.get(&n) else { continue };
+                if !eligible(ns) || ns.last_v / ns.zb.v < 0.5 {
+                    continue;
+                }
+                if let Some(en) = e.get(&key(id, n)) {
+                    sum += en;
+                    k += 1;
+                }
+            }
+            if k >= 2 && sum / k as f32 >= self.cfg.zero_energy {
+                *out.entry(id).or_default() |= flags::ZEROED;
+            }
+        }
+    }
+
+    fn peer_list(&mut self, id: Sid) -> Vec<Sid> {
+        if let Some(p) = self.peers.get(&id) {
+            return p.clone();
+        }
+        let p = self.topo.peers(id);
+        self.peers.insert(id, p.clone());
+        p
+    }
+
+    fn check_coordination(&mut self, now: i64, out: &mut HashMap<Sid, u16>) {
+        let min = self.cfg.min_samples;
+        let ok = |s: &St| {
+            s.active(now) && s.info.kind != "delta" && s.lb.n >= min && s.last_v > 0.0
+        };
+        let ids: Vec<Sid> = self
+            .series
+            .iter()
+            .filter(|(_, s)| ok(s))
+            .map(|(&id, _)| id)
+            .collect();
+        for &id in &ids {
+            let s = &self.series[&id];
+            self.coord_eng
+                .set_state(id, (s.last_v.log10() - s.lb.v) as f32);
+        }
+        let mut groups: Vec<(Sid, Vec<Sid>)> = Vec::new();
+        for &id in &ids {
+            let p: Vec<Sid> = self
+                .peer_list(id)
+                .into_iter()
+                .filter(|p| self.series.get(p).is_some_and(ok))
+                .collect();
+            for &q in &p {
+                self.coord_eng.relate(id, q);
+            }
+            if p.len() >= 2 {
+                groups.push((id, p));
+            }
+        }
+        if groups.is_empty() {
+            return;
+        }
+        let e = self.coord_eng.energies();
+        let key = |a: Sid, b: Sid| if a <= b { (a, b) } else { (b, a) };
+        let far = self.cfg.coord_decades * self.cfg.coord_decades;
+        let near = far / 4.0;
+        for (id, p) in groups {
+            let all_far = p
+                .iter()
+                .all(|&q| e.get(&key(id, q)).is_some_and(|&x| x >= far));
+            let peers_agree = p.iter().enumerate().any(|(i, &a)| {
+                p[i + 1..]
+                    .iter()
+                    .any(|&b| e.get(&key(a, b)).is_some_and(|&x| x < near))
+            });
+            if all_far && peers_agree {
+                *out.entry(id).or_default() |= flags::COORDINATION;
+            }
+        }
+    }
+
+    fn check_metadata(&mut self, now: i64, out: &mut HashMap<Sid, u16>) {
+        let mut by_name: HashMap<&str, Vec<Sid>> = HashMap::new();
+        for (&id, s) in &self.series {
+            if s.active(now) {
+                by_name.entry(s.info.name.as_str()).or_default().push(id);
+            }
+        }
+        for ids in by_name.values() {
+            if ids.len() < 3 {
+                continue;
+            }
+            for key in ["agent_version", "schema_version", "unit"] {
+                let mut count: HashMap<&str, usize> = HashMap::new();
+                for id in ids {
+                    if let Some(v) = self.series[id].info.attrs.get(key) {
+                        *count.entry(v.as_str()).or_default() += 1;
+                    }
+                }
+                let Some((&maj, &n)) = count.iter().max_by_key(|(v, n)| (**n, std::cmp::Reverse(**v)))
+                else {
+                    continue;
+                };
+                if n < 2 || n * 2 <= ids.len() {
+                    continue;
+                }
+                for id in ids {
+                    if self.series[id].info.attrs.get(key).is_some_and(|v| v != maj) {
+                        *out.entry(*id).or_default() |= flags::COORDINATION;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Flow triads (requests counter, own throughput, upstream throughput).
+    fn flow_triads(&mut self) -> Vec<(Sid, Sid, Sid)> {
+        if let Some(t) = &self.triads {
+            return t.clone();
+        }
+        let mut instances: Vec<(String, String)> = self
+            .series
+            .values()
+            .filter(|s| !s.ended)
+            .map(|s| (s.info.instance(), s.info.component.clone()))
+            .collect();
+        instances.sort();
+        instances.dedup();
+        let mut v = Vec::new();
+        for (inst, comp) in instances {
+            let req = self.topo.series_of(&inst, &format!("{comp}.requests_total"));
+            let thr = self.topo.series_of(&inst, &format!("{comp}.throughput_rps"));
+            let (Some(&r), Some(&t)) = (req.first(), thr.first()) else {
+                continue;
+            };
+            let up = self.topo.callers(&inst).into_iter().find_map(|c| {
+                let cc = c.split('.').next().unwrap_or_default().to_string();
+                self.topo
+                    .series_of(&c, &format!("{cc}.throughput_rps"))
+                    .first()
+                    .copied()
+                    .or_else(|| self.topo.series_of(&c, &format!("{cc}.load_rps")).first().copied())
+            });
+            if let Some(u) = up {
+                v.push((r, t, u));
+            }
+        }
+        self.triads = Some(v.clone());
+        v
+    }
+
+    fn check_redundant(&mut self, now: i64, out: &mut HashMap<Sid, u16>) {
+        let triads = self.flow_triads();
+        if triads.is_empty() {
+            return;
+        }
+        let window = self.cfg.rate_window_ns;
+        // Current flow measure per node: a counter's rate, a gauge's value.
+        let mut flow: HashMap<Sid, f64> = HashMap::new();
+        for &(r, t, u) in &triads {
+            for id in [r, t, u] {
+                if flow.contains_key(&id) {
+                    continue;
+                }
+                let Some(s) = self.series.get(&id) else { continue };
+                if !s.active(now) {
+                    continue;
+                }
+                let x = if s.info.is_counter() { s.rate(window) } else { Some(s.last_v) };
+                if let Some(x) = x.filter(|x| *x > 0.0 && x.is_finite()) {
+                    flow.insert(id, x.log10());
+                }
+            }
+        }
+        let min = self.cfg.min_samples;
+        let ready = |id: &Sid, series: &HashMap<Sid, St>, flow: &HashMap<Sid, f64>| {
+            flow.contains_key(id) && series.get(id).is_some_and(|s| s.rb.n >= min)
+        };
+        for (&id, &x) in &flow {
+            let s = &self.series[&id];
+            if s.rb.n >= min {
+                self.flow_eng.set_state(id, (x - s.rb.v) as f32);
+            }
+        }
+        let mut judged = Vec::new();
+        for &(r, t, u) in &triads {
+            if [r, t, u].iter().all(|id| ready(id, &self.series, &flow)) {
+                self.flow_eng.relate(r, t);
+                self.flow_eng.relate(r, u);
+                self.flow_eng.relate(t, u);
+                judged.push((r, t, u));
+            }
+        }
+        let mut flagged = HashSet::new();
+        if !judged.is_empty() {
+            let e = self.flow_eng.energies();
+            let key = |a: Sid, b: Sid| if a <= b { (a, b) } else { (b, a) };
+            let far = self.cfg.redundant_decades * self.cfg.redundant_decades;
+            let near = far / 4.0;
+            let en = |a, b| e.get(&key(a, b)).copied().unwrap_or(0.0);
+            for (r, t, u) in judged {
+                let (rt, ru, tu) = (en(r, t), en(r, u), en(t, u));
+                if rt >= far && ru >= far && tu < near {
+                    flagged.insert(r);
+                } else if rt >= far && tu >= far && ru < near {
+                    flagged.insert(t);
+                }
+            }
+        }
+        for id in &flagged {
+            *out.entry(*id).or_default() |= flags::CORRUPT;
+        }
+        // Learn flow baselines while coherent (once per batch).
+        for (id, x) in flow {
+            if !flagged.contains(&id)
+                && let Some(s) = self.series.get_mut(&id)
+            {
+                s.rb.learn(x, 16.0);
+            }
+        }
+    }
+
+    fn judge_gaps(&mut self, now: i64, last: bool) {
+        let pending = std::mem::take(&mut self.pending_gaps);
+        for (id, record, at, gap) in pending {
+            let v = self.absence.judge(id, gap, now);
+            let (verdict, cause) = match v {
+                GapVerdict::Pending if !last => {
+                    self.pending_gaps.push((id, record, at, gap));
+                    continue;
+                }
+                GapVerdict::Pending => ("pending", None),
+                GapVerdict::Explained { cause } => ("explained", Some(cause)),
+                GapVerdict::Overdue { cause } => ("overdue", Some(cause)),
+                GapVerdict::Unexpected => ("unexpected", None),
+            };
+            match verdict {
+                "explained" => self.stats.gaps_explained += 1,
+                "overdue" => self.stats.gaps_overdue += 1,
+                _ => self.stats.gaps_unexpected += 1,
+            }
+            self.gaps.push(GapRecord {
+                series: SeriesId(id),
+                name: self
+                    .series
+                    .get(&id)
+                    .map(|s| format!("{}{{zone={}}}", s.info.name, s.info.zone))
+                    .unwrap_or_default(),
+                record,
+                at_ns: at,
+                gap_ns: gap,
+                verdict: verdict.into(),
+                cause_event: cause,
+            });
+        }
+    }
+
+    /// Close out: judge remaining gaps and fill in statistics.
+    pub fn finish(&mut self, now: i64) {
+        self.judge_gaps(now, true);
+        self.stats.template_clusters = self.clusterer.cluster_count() as u64;
+        self.stats.topology_nodes = self.topo.node_count() as u64;
+        self.stats.topology_edges = self.topo.edge_count() as u64;
+    }
+
+    fn stale_override(&self, s: &St, now: i64) -> Option<u32> {
+        if !self.cfg.deploy_policy || now >= s.deploy_until {
+            return None;
+        }
+        let e = s.info.interval_ns.max(1);
+        let need = (self.cfg.deploy_grace_ns + 2 * e + e - 1) / e;
+        Some(need.clamp(1, u32::MAX as i64) as u32)
+    }
+
+    fn publish(&mut self, now: i64) -> Option<ThresholdTable> {
+        let base = self.base.as_ref()?;
+        let mut desired: HashMap<Sid, (u16, Option<u32>)> = HashMap::new();
+        for (&id, s) in &self.series {
+            if s.ended || s.class.is_none() {
+                continue;
+            }
+            desired.insert(id, (s.flags, self.stale_override(s, now)));
+        }
+        let due = self.last_pub_ns == i64::MIN || now - self.last_pub_ns >= self.cfg.republish_ns;
+        if !due && !self.base_changed && desired == self.published {
+            return None;
+        }
+        if self.version == u16::MAX {
+            // Out of versions: stop publishing; the hot path will report
+            // the cold checks as UNCHECKED once validity lapses (fail-open).
+            return None;
+        }
+        self.version += 1;
+        let mut t = base.clone();
+        t.threshold_version = self.version;
+        t.cold_enabled = true;
+        let until = now + self.cfg.validity_ns;
+        for (&id, &(f, sf)) in &desired {
+            let s = &self.series[&id];
+            let class = s.class.unwrap_or(0);
+            let mut o = base
+                .series
+                .get(&SeriesId(id))
+                .or_else(|| base.classes.get(&plausibility_corpus::ClassId(class)))
+                .cloned()
+                .unwrap_or_else(SeriesOverride::default);
+            if let Some(sf) = sf {
+                let cur = o.stale_factor.unwrap_or(base.default.stale_factor);
+                o.stale_factor = Some(cur.max(sf));
+            }
+            o.cold_flags = Some(f);
+            o.cold_valid_until_ns = Some(until);
+            t.series.insert(SeriesId(id), o);
+        }
+        t.clusters = self.clusters.clone();
+        self.published = desired;
+        self.last_pub_ns = now;
+        self.base_changed = false;
+        self.stats.tables += 1;
+        Some(t)
+    }
+}
