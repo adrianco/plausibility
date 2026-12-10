@@ -2,11 +2,13 @@
 
 A plausibility filter for observability data: it attaches a confidence verdict to every telemetry sample so that controllers (automated, AI and human) can refuse to act on data that does not make sense. It automates STPA's ten sensor-metric hazards, starting with the OpenTelemetry Collector.
 
-Status: design. Implementation has not started.
+Status: in development. See [docs/STATUS.md](docs/STATUS.md) for progress and handoff notes.
 
 **[Live demo: zone-failure retry storm](https://adrianco.github.io/plausibility/zone-failure-demo.html)** (simulated data, runs in the browser)
 
 ## Documents
+
+- [Status and handoff](docs/STATUS.md)
 
 - [Design](docs/DESIGN.md): research, architecture and milestones
 - [PRFAQ](docs/PRFAQ.md): the product as released, and its scope
