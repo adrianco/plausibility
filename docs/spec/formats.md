@@ -1,0 +1,75 @@
+# Stream and corpus formats
+
+Version 1 · 10 December 2026
+
+All files are JSON Lines (one JSON object per line, UTF-8). They are shared by the simulator, the Lean model, the Rust and Go hot paths, the scorer and the visualiser.
+
+## Encoding rules
+
+- `series` and `seq` are u64 and are encoded as decimal **strings** (JSON numbers lose precision above 2^53).
+- Times (`*_ns`) are i64 JSON numbers. Simulated times stay below 2^53.
+- f64 values are JSON numbers in shortest round-trip form, or the strings `"NaN"`, `"+Inf"`, `"-Inf"`. Negative zero is `-0.0`.
+- Conformance compares **parsed** records field by field, with f64 compared by bit pattern (all NaNs equal to each other), not the bytes of the file. Writers SHOULD emit keys in the order shown.
+
+## Input stream (`input.jsonl`)
+
+The first line is the threshold table; then events in arrival order.
+
+```json
+{"kind":"config","threshold_version":1,"max_series":1048576,"global_budget":4294967295,"cold_enabled":false,
+ "default":{"kind":"gauge","min":"-Inf","max":"+Inf","max_step":"+Inf","expected_interval_ns":10000000000,
+            "stale_factor":3,"infrequent_factor":2,"lag_floor_ns":2000000000,"lag_factor":4,
+            "future_tolerance_ns":1000000000,"budget":100,"window_ns":1000000000,"sample_keep":16,"warmup":4},
+ "series":{"1234":{"kind":"counter","min":0}}}
+{"kind":"sample","series":"1234","event_ns":0,"arrival_ns":5000000,"seq":"1","value":42.0}
+{"kind":"tick","now_ns":20000000000}
+{"kind":"flush"}
+```
+
+Per-series entries override only the fields they name. `kind` is `gauge`, `counter` or `delta`. A `config` line later in the stream replaces the table from that point (cold-path publication; the version must increase). It may carry per-series `cold_flags` (int) and `cold_valid_until_ns`.
+
+## Output stream (`output.jsonl`)
+
+One line per emitted record, in emission order.
+
+```json
+{"kind":"sample","series":"1234","event_ns":0,"arrival_ns":5000000,"seq":"1","value":42.0,"verdict":V}
+{"kind":"run","series":"1234","value":42.0,"count":7,"first_ns":0,"last_ns":6000000,"verdict":V}
+{"kind":"summary","series":"1234","count":900,"sum":1.5e4,"min":1.0,"max":99.0,"last":12.0,"first_ns":0,"last_ns":999000000,
+ "sketch":{"zero":0,"negative":0,"nonfinite":0,"bins":[[33760,12],[33761,40]]},"verdict":V}
+{"kind":"missing","series":"1234","deadline_ns":30005000000,"verdict":V}
+```
+
+where `V` is
+
+```json
+{"confidence":255,"action":"pass","flags":0,"suppressed":0,"lag_ms":5,"format_version":1,"rung":"pass","threshold_version":1}
+```
+
+`action` is one of `pass`, `annotate`, `dedup`, `summarise`, `sample`, `missing`; `rung` one of `pass`, `dedup`, `summarise`, `sample`. `run` records use action `dedup` (or `sample` for the held-suppressed run emitted by `flush`); `summary` records use `summarise`.
+
+## Ground truth (`truth.jsonl`)
+
+Written by the simulator.
+
+```json
+{"kind":"series","series":"1234","name":"payment.requests","zone":"a","component":"payment","signal":"metric","metric_kind":"counter","expected_interval_ns":1000000000}
+{"kind":"edge","from":"api","to":"payment","relation":"calls"}
+{"kind":"injection","id":7,"hazard":"missing","series":["1234"],"start_ns":60000000000,"end_ns":90000000000,"params":{}}
+{"kind":"action","controller":"autoscaler","action":"scale_in","target":"payment.a","at_ns":120000000000}
+```
+
+Hazard names: `missing`, `zeroed`, `overflow`, `corrupt`, `out_of_order`, `too_rapid`, `infrequent`, `delayed`, `coordination`, `degradation`, plus control and model hazards named in ADR 13 and 15.
+
+## Score report (`score.json`)
+
+```json
+{"scenario":"single-missing","seed":1,
+ "hazards":{"missing":{"injections":4,"detected":4,"detection_rate":1.0,"ttd_ms_p50":3000,"ttd_ms_max":3100}},
+ "false_positive":{"flagged_samples":0,"clean_samples":120000,"rate":0.0},
+ "unchecked_samples":0}
+```
+
+## Corpus layout
+
+`corpus/<scenario>-<seed>/` holds `input.jsonl`, `truth.jsonl` and `expected.jsonl` (the Lean model's output for `input.jsonl`).
