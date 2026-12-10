@@ -1,0 +1,17 @@
+{
+  "name": "plausibility-viz-app",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "Development view for the plausibility filter (ADR 11): topology, signal timeline, spike ladder, scoreboard, filter health",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/",
+    "smoke": "node test/smoke.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.5",
+    "typescript": "5.8.3"
+  }
+}

@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>plausibility · development view</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header>
+  <h1>Plausibility filter <span class="muted">development view</span></h1>
+  <form class="controls" onsubmit="return false">
+    <label class="server-only">Mode <select id="mode"><option value="live">Live (simulate)</option><option value="replay">Replay run</option></select></label>
+    <label class="server-only live-only">Scenario <select id="scenario"></select></label>
+    <label class="server-only live-only">Seed <input id="seed" type="number" min="0" step="1" placeholder="default" size="6"></label>
+    <label class="server-only replay-only" hidden>Run <select id="run"></select></label>
+    <button id="load" class="server-only" type="button">Load</button>
+    <button id="play" type="button">▶ Play</button>
+    <label>Speed <select id="speed"></select></label>
+    <label class="seekwrap">Time <input id="seek" type="range" min="0" max="1" step="any" value="0" aria-label="Seek simulated time"></label>
+    <span id="time" class="time" aria-live="off">0:00 / 0:00</span>
+    <label><input id="truth" type="checkbox" checked> Ground truth</label>
+    <label>Theme <select id="theme"><option value="auto">Auto</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+    <a id="export" class="server-only" href="#" hidden download>Export HTML</a>
+  </form>
+  <p id="status" class="status" role="status">Connecting…</p>
+</header>
+<main>
+  <section class="panel wide">
+    <h2>Topology <span class="hint">path colour = lowest current confidence of the signals it carries; click a node to inspect its worst signal</span></h2>
+    <div id="topology"></div>
+    <div class="scale" aria-hidden="true"><span>confidence 0</span><span class="ramp"></span><span>255</span>
+      <span class="key unchecked-key">? UNCHECKED</span><span class="key suppressed-key">▅ suppressed (rung &gt; pass)</span><span class="key truth-only inj-key">◆ injected fault (truth)</span><span class="key offline-key">hatched: zone offline / failed</span></div>
+  </section>
+  <section class="panel wide">
+    <h2>Signal timeline
+      <select id="series" aria-label="Series"></select>
+      <button id="follow" type="button" aria-pressed="true">Following live</button>
+      <span class="hint">wheel zoom · drag pan · double-click to follow</span></h2>
+    <div id="timeline-canvas" class="tlwrap"></div>
+  </section>
+  <section class="panel"><h2>Spike ladder</h2><div id="ladder"></div></section>
+  <section class="panel"><h2 id="score-title">Scoreboard</h2><div id="scoreboard"></div></section>
+  <section class="panel"><h2>Filter health</h2><div id="health"></div></section>
+</main>
+<footer class="muted">plausibility · MIT licence · ADR 11. Flags are always shown as text; colours follow a red–grey–blue confidence scale.</footer>
+<script src="app.js"></script>
+</body>
+</html>
