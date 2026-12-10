@@ -191,7 +191,7 @@ pub struct Selector {
 #[serde(deny_unknown_fields)]
 pub struct Params {
     /// overflow: `counter_reset` | `exceed_max` | `infinity`;
-    /// corrupt: `nan` | `below_min` | `step` | `future_ts`;
+    /// corrupt: `nan` | `below_min` | `step` | `future_ts` | `bias` (within bounds, by `factor`);
     /// out_of_order: `hold` | `clock_skew`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
@@ -304,7 +304,7 @@ impl Scenario {
                 ),
                 "corrupt" => matches!(
                     mode,
-                    None | Some("nan" | "below_min" | "step" | "future_ts")
+                    None | Some("nan" | "below_min" | "step" | "future_ts" | "bias")
                 ),
                 "out_of_order" => matches!(mode, None | Some("hold" | "clock_skew")),
                 _ => mode.is_none(),
@@ -312,7 +312,13 @@ impl Scenario {
             if !ok {
                 return Err(format!("{ctx}: bad mode {mode:?}"));
             }
-            if let Some(f) = inj.params.factor
+            if mode == Some("bias") {
+                if let Some(f) = inj.params.factor
+                    && !(f.is_finite() && f > 0.0 && f != 1.0)
+                {
+                    return Err(format!("{ctx}: bias factor must be positive and not 1"));
+                }
+            } else if let Some(f) = inj.params.factor
                 && (f.is_nan() || f <= 1.0)
             {
                 return Err(format!("{ctx}: factor must exceed 1"));

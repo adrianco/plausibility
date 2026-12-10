@@ -143,6 +143,11 @@ pub struct ThresholdTable {
     /// sample's `class` when the series has no entry of its own.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub classes: BTreeMap<ClassId, SeriesOverride>,
+    /// Extension (docs/spec/cold-path.md): template cluster id per log
+    /// series, published by the cold path for the host's template stage.
+    /// The hot-path core ignores it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub clusters: BTreeMap<SeriesId, u32>,
 }
 
 /// A configuration class id: u32, written as a decimal string map key.
@@ -174,6 +179,7 @@ impl Default for ThresholdTable {
             default: SeriesConfig::default(),
             series: BTreeMap::new(),
             classes: BTreeMap::new(),
+            clusters: BTreeMap::new(),
         }
     }
 }

@@ -96,6 +96,14 @@ pub enum TruthRecord {
         #[serde(default = "empty_object")]
         params: serde_json::Value,
     },
+    /// Extension: from `at_ns` the series carry these attributes (agent,
+    /// schema and unit versions), as a collector sees them in resource and
+    /// metric metadata. Only the attributes named change.
+    Attrs {
+        series: Vec<SeriesId>,
+        at_ns: i64,
+        attrs: BTreeMap<String, String>,
+    },
     /// Extension: a series stops for good (pod removed). A filter reports it
     /// missing once; it must not keep doing so.
     SeriesEnd {

@@ -63,6 +63,12 @@ enum Kind {
     Coordination {
         scale: f64,
     },
+    /// Corrupt within bounds: a gauge is multiplied by `factor`; a counter's
+    /// increase since the injection started is (a rate bias). Only a
+    /// redundant measure can show it (cold part of hazard 4).
+    CorruptBias {
+        factor: f64,
+    },
     Degradation {
         lag_ns: f64,
         value_drift: f64,
@@ -410,6 +416,9 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
                     Some("infinity") => OvMode::Infinity,
                     _ => OvMode::CounterReset,
                 }),
+                "corrupt" if p.mode.as_deref() == Some("bias") => Kind::CorruptBias {
+                    factor: p.factor.unwrap_or(1.5),
+                },
                 "corrupt" => Kind::Corrupt(match p.mode.as_deref() {
                     Some("below_min") => CoMode::BelowMin,
                     Some("step") => CoMode::Step,
@@ -740,6 +749,34 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
                 end_ns: inj.truth_end,
                 params: inj.params.clone(),
             })?;
+        }
+        // Attribute changes a coordination injection makes (agent, schema
+        // and unit versions), visible to a collector as series metadata.
+        let mut attrs = Vec::new();
+        for inj in &self.injections {
+            if inj.hazard != "coordination" {
+                continue;
+            }
+            let keys: Vec<(&str, String)> = ["agent_version", "schema_version", "unit"]
+                .iter()
+                .filter_map(|k| inj.params.get(*k).and_then(|v| v.as_str()).map(|v| (*k, v.to_string())))
+                .collect();
+            if keys.is_empty() {
+                continue;
+            }
+            for &s in &inj.series {
+                let def = &self.series[s];
+                let new = keys.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+                let old = keys
+                    .iter()
+                    .map(|(k, _)| (k.to_string(), def.attrs.get(*k).cloned().unwrap_or_default()))
+                    .collect();
+                attrs.push(TruthRecord::Attrs { series: vec![def.id], at_ns: inj.start, attrs: new });
+                attrs.push(TruthRecord::Attrs { series: vec![def.id], at_ns: inj.end, attrs: old });
+            }
+        }
+        for a in &attrs {
+            self.truth.write(a)?;
         }
 
         self.setup_messy()?;
@@ -1116,6 +1153,14 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
                 }
                 Kind::Delayed { delay_ns } => extra_lag += delay_ns,
                 Kind::Coordination { scale } => v *= scale,
+                Kind::CorruptBias { factor } => {
+                    if kind == MetricKind::Counter {
+                        let off = *inj.offsets.entry(s).or_insert(v);
+                        v = (off + (v - off) * factor).round();
+                    } else {
+                        v = detmath::round_to(v * factor, 100.0);
+                    }
+                }
                 Kind::Degradation {
                     lag_ns,
                     value_drift,
