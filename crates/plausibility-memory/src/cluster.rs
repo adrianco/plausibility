@@ -90,7 +90,7 @@ impl VectorClusterer {
 
 impl Default for VectorClusterer {
     fn default() -> Self {
-        Self::new(0.25)
+        Self::new(0.5)
     }
 }
 

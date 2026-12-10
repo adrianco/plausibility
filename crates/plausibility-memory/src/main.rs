@@ -15,7 +15,7 @@ USAGE:
         Write DIR/output.jsonl (scored as DIR/score.json), DIR/input-cold.jsonl
         (the input with the published tables, replayable by any hot path),
         DIR/explanations.jsonl (restart gaps) and DIR/cold-stats.json.
-  plausibility-cold eval --scenarios DIR --names a,b,... [--seeds 1-5] [OPTIONS]
+  plausibility-cold assess --scenarios DIR --names a,b,... [--seeds 1-5] [OPTIONS]
         Simulate each scenario and seed in memory, run the hot path alone and
         with the cold path, and print detection and false positives (JSON
         lines, then a summary table).
@@ -117,7 +117,7 @@ fn seeds(s: &str) -> Result<Vec<u64>, String> {
     }
 }
 
-fn cmd_eval(args: &[String]) -> Result<(), String> {
+fn cmd_assess(args: &[String]) -> Result<(), String> {
     let dir = PathBuf::from(need(args, "--scenarios")?);
     let names = need(args, "--names")?;
     let seeds = seeds(&arg(args, "--seeds").unwrap_or_else(|| "1".into()))?;
@@ -200,7 +200,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let r = match args.first().map(String::as_str) {
         Some("run") => cmd_run(&args),
-        Some("eval") => cmd_eval(&args),
+        Some("assess") => cmd_assess(&args),
         _ => {
             print!("{USAGE}");
             Ok(())

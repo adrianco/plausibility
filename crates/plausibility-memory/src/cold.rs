@@ -37,6 +37,8 @@ pub struct ColdConfig {
     pub redundant_decades: f32,
     /// Window for counter rates.
     pub rate_window_ns: i64,
+    /// Relearn a flow baseline after this long flagged.
+    pub flow_relearn_ns: i64,
     /// Cosine distance for template clusters.
     pub cluster_threshold: f32,
     pub check_zeroed: bool,
@@ -60,7 +62,8 @@ impl Default for ColdConfig {
             coord_decades: 1.0,
             redundant_decades: 0.1,
             rate_window_ns: 10 * SEC,
-            cluster_threshold: 0.25,
+            flow_relearn_ns: 180 * SEC,
+            cluster_threshold: 0.5,
             check_zeroed: true,
             check_coordination: true,
             check_metadata: true,
@@ -68,6 +71,11 @@ impl Default for ColdConfig {
             deploy_policy: true,
         }
     }
+}
+
+/// A gauge measuring traffic through a component.
+fn is_flow(s: &SeriesInfo) -> bool {
+    s.is_gauge() && (s.name.ends_with(".throughput_rps") || s.name.ends_with(".load_rps"))
 }
 
 /// A rolling EWMA baseline that learns only when told to.
@@ -113,6 +121,8 @@ struct St {
     deploy_until: i64,
     ended: bool,
     last_gap: Option<i64>,
+    /// Since when the flow check has flagged this series.
+    flow_flag_since: Option<i64>,
 }
 
 impl St {
@@ -134,6 +144,7 @@ impl St {
             deploy_until: i64::MIN,
             ended: false,
             last_gap: None,
+            flow_flag_since: None,
         }
     }
     fn active(&self, now: i64) -> bool {
@@ -462,10 +473,20 @@ impl ColdPath {
         }
         for &id in &ids {
             if !self.zero_nbrs.contains_key(&id) {
-                let mut n = self.topo.colocated(id);
-                n.extend(self.topo.adjacent(id));
-                n.extend(self.topo.peers(id));
-                n.retain(|x| self.series.get(x).is_some_and(|s| s.info.is_gauge()));
+                // Upstream and downstream, not other zones: a zone whose
+                // traffic was shifted away reads zero everywhere, rightly.
+                let mut n: Vec<Sid> = self
+                    .topo
+                    .colocated(id)
+                    .into_iter()
+                    .filter(|x| self.series.get(x).is_some_and(|s| s.info.is_gauge()))
+                    .collect();
+                n.extend(
+                    self.topo
+                        .adjacent(id)
+                        .into_iter()
+                        .filter(|x| self.series.get(x).is_some_and(|s| is_flow(&s.info))),
+                );
                 n.sort_unstable();
                 n.dedup();
                 self.zero_nbrs.insert(id, n);
@@ -490,7 +511,7 @@ impl ColdPath {
         let e = self.zero_eng.energies();
         let key = |a: Sid, b: Sid| if a <= b { (a, b) } else { (b, a) };
         for id in candidates {
-            let (mut sum, mut k) = (0.0f32, 0u32);
+            let (mut sum, mut k, mut flowing) = (0.0f32, 0u32, false);
             for &n in &self.zero_nbrs[&id] {
                 let Some(ns) = self.series.get(&n) else { continue };
                 if !eligible(ns) || ns.last_v / ns.zb.v < 0.5 {
@@ -499,9 +520,12 @@ impl ColdPath {
                 if let Some(en) = e.get(&key(id, n)) {
                     sum += en;
                     k += 1;
+                    flowing |= is_flow(&ns.info);
                 }
             }
-            if k >= 2 && sum / k as f32 >= self.cfg.zero_energy {
+            // Traffic still flows through here (a non-zero flow neighbour)
+            // and the neighbours disagree with the zero.
+            if flowing && k >= 1 && sum / k as f32 >= self.cfg.zero_energy {
                 *out.entry(id).or_default() |= flags::ZEROED;
             }
         }
@@ -519,7 +543,10 @@ impl ColdPath {
     fn check_coordination(&mut self, now: i64, out: &mut HashMap<Sid, u16>) {
         let min = self.cfg.min_samples;
         let ok = |s: &St| {
-            s.active(now) && s.info.kind != "delta" && s.lb.n >= min && s.last_v > 0.0
+            // Gauges only: cumulative counters differ across zones by
+            // their start time and reset at restarts, so their absolute
+            // levels say nothing about units.
+            s.active(now) && s.info.is_gauge() && s.lb.n >= min && s.last_v > 0.0
         };
         let ids: Vec<Sid> = self
             .series
@@ -562,7 +589,16 @@ impl ColdPath {
                     .iter()
                     .any(|&b| e.get(&key(a, b)).is_some_and(|&x| x < near))
             });
-            if all_far && peers_agree {
+            // A unit or scale error moves one series alone; a real change
+            // (an outage) moves its component's other signals too.
+            let local_quiet = || {
+                self.topo.colocated(id).iter().all(|n| {
+                    self.series.get(n).is_none_or(|s| {
+                        !ok(s) || (s.last_v.log10() - s.lb.v).abs() < 0.3
+                    })
+                })
+            };
+            if all_far && peers_agree && local_quiet() {
                 *out.entry(id).or_default() |= flags::COORDINATION;
             }
         }
@@ -698,6 +734,20 @@ impl ColdPath {
         }
         for id in &flagged {
             *out.entry(*id).or_default() |= flags::CORRUPT;
+        }
+        // A disagreement that lasts longer than `flow_relearn_ns` is taken
+        // as a new normal: the baseline starts again (bounds the cost of a
+        // lasting change in how flows relate, e.g. after a traffic shift).
+        for (&id, s) in self.series.iter_mut() {
+            if flagged.contains(&id) {
+                let since = *s.flow_flag_since.get_or_insert(now);
+                if now - since >= self.cfg.flow_relearn_ns {
+                    s.rb = Baseline::default();
+                    s.flow_flag_since = None;
+                }
+            } else {
+                s.flow_flag_since = None;
+            }
         }
         // Learn flow baselines while coherent (once per batch).
         for (id, x) in flow {
