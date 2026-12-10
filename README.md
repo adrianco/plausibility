@@ -4,6 +4,8 @@ A plausibility filter for observability data: it attaches a confidence verdict t
 
 Status: design. Implementation has not started.
 
+**[Live demo: zone-failure retry storm](https://adrianco.github.io/plausibility/zone-failure-demo.html)** (simulated data, runs in the browser)
+
 ## Documents
 
 - [Design](docs/DESIGN.md): research, architecture and milestones

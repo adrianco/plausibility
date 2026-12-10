@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plausibility</title>
+<style>
+:root { color-scheme: light dark; --bg:#f6f5f2; --ink:#0b0b0b; --muted:#5f5e5a; --accent:#2a78d6; --border:#d6d4cc; }
+@media (prefers-color-scheme: dark) { :root { --bg:#141413; --ink:#ecebe6; --muted:#a3a19a; --accent:#6aa5ec; --border:#3a3936; } }
+body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width:44rem; margin:0 auto; padding:3rem 1.25rem; }
+h1 { font-size:2rem; margin:0 0 .25rem; }
+p.lede { color:var(--muted); margin:0 0 2rem; }
+a { color:var(--accent); }
+.demo { display:block; border:1px solid var(--border); border-radius:8px; padding:1rem 1.25rem; text-decoration:none; color:inherit; margin-bottom:2rem; }
+.demo strong { color:var(--accent); }
+ul { padding-left:1.2rem; }
+</style>
+</head>
+<body>
+<main>
+<h1>Plausibility</h1>
+<p class="lede">A plausibility filter for observability data: every telemetry sample gets a confidence verdict, so controllers (automated, AI and human) can refuse to act on data that does not make sense.</p>
+
+<a class="demo" href="zone-failure-demo.html">
+<strong>Zone-failure retry storm demo →</strong><br>
+A simulated three-zone payment system loses a zone and triggers a retry storm. Watch the filter flag zeroed and too-rapid signals, shed load down the spike ladder while reporting what it suppressed, and score itself against ground truth. Self-contained; runs offline in the browser.
+</a>
+
+<h2>Documents</h2>
+<ul>
+<li><a href="https://github.com/adrianco/plausibility/blob/main/docs/PRFAQ.md">PRFAQ</a>: the product as released</li>
+<li><a href="https://github.com/adrianco/plausibility/blob/main/docs/DESIGN.md">Design</a>: research, architecture and milestones</li>
+<li><a href="https://github.com/adrianco/plausibility/blob/main/docs/spec/hot-path.md">Hot-path specification</a></li>
+<li><a href="https://github.com/adrianco/plausibility/tree/main/docs/adr">Architecture decision records</a></li>
+<li><a href="https://github.com/adrianco/plausibility">Repository</a> (MIT)</li>
+</ul>
+<p class="lede">Status: in development. The demo uses simulated data.</p>
+</main>
+</body>
+</html>
