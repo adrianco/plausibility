@@ -1,0 +1,6 @@
+.DS_Store
+target/
+.lake/
+node_modules/
+*.prof
+/out/
