@@ -1,0 +1,299 @@
+//! Threshold table: per-series configuration (hot-path.md section 2.3) and
+//! cold-path flags (section 8). Immutable once built.
+
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::types::flags;
+
+/// Metric kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Hash)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
+pub enum Kind {
+    #[default]
+    Gauge,
+    /// Monotonic cumulative.
+    Counter,
+    Delta,
+}
+
+/// Per-series configuration with the defaults of section 2.3.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeriesConfig {
+    pub kind: Kind,
+    pub min: f64,
+    pub max: f64,
+    pub max_step: f64,
+    pub expected_interval_ns: i64,
+    pub stale_factor: u32,
+    pub infrequent_factor: u32,
+    pub lag_floor_ns: i64,
+    pub lag_factor: u32,
+    pub future_tolerance_ns: i64,
+    pub budget: u32,
+    /// Must be > 0.
+    pub window_ns: i64,
+    /// Must be > 0.
+    pub sample_keep: u32,
+    pub warmup: u32,
+}
+
+impl Default for SeriesConfig {
+    fn default() -> Self {
+        SeriesConfig {
+            kind: Kind::Gauge,
+            min: f64::NEG_INFINITY,
+            max: f64::INFINITY,
+            max_step: f64::INFINITY,
+            expected_interval_ns: 10_000_000_000,
+            stale_factor: 3,
+            infrequent_factor: 2,
+            lag_floor_ns: 2_000_000_000,
+            lag_factor: 4,
+            future_tolerance_ns: 1_000_000_000,
+            budget: 100,
+            window_ns: 1_000_000_000,
+            sample_keep: 16,
+            warmup: 4,
+        }
+    }
+}
+
+/// Configuration plus cold-path results for one series.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeriesEntry {
+    pub config: SeriesConfig,
+    /// Cold-path hazard bits; only bits in [`flags::COLD_MASK`] are kept.
+    pub cold_flags: u16,
+    /// Cold flags apply while `now < cold_valid_until_ns`.
+    pub cold_valid_until_ns: i64,
+}
+
+impl Default for SeriesEntry {
+    fn default() -> Self {
+        SeriesEntry { config: SeriesConfig::default(), cold_flags: 0, cold_valid_until_ns: i64::MIN }
+    }
+}
+
+/// Configuration errors rejected at table construction (section 2.3,
+/// Validation). The `Option<u64>` names the series (None = default).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigError {
+    /// `window_ns <= 0`.
+    WindowNs(Option<u64>),
+    /// `expected_interval_ns <= 0`.
+    ExpectedInterval(Option<u64>),
+    /// `sample_keep == 0`.
+    SampleKeep(Option<u64>),
+    /// `budget == 0`.
+    Budget(Option<u64>),
+    /// `min > max`.
+    MinMax(Option<u64>),
+    /// `min`, `max` or `max_step` is NaN.
+    NanBound(Option<u64>),
+    /// `max_series == 0`.
+    MaxSeries,
+}
+
+/// Default cardinality cap.
+pub const DEFAULT_MAX_SERIES: usize = 1_048_576;
+
+/// Immutable threshold table with a version (section 2.3).
+#[derive(Clone, Debug)]
+pub struct ThresholdTable {
+    version: u16,
+    max_series: usize,
+    global_budget: u32,
+    cold_enabled: bool,
+    default: SeriesEntry,
+    entries: Vec<(u64, SeriesEntry)>,
+    /// Open-addressing index into `entries` (0 = empty, else entry index + 1).
+    slots: Vec<u32>,
+    mask: usize,
+}
+
+/// Builder for [`ThresholdTable`].
+#[derive(Clone, Debug)]
+pub struct TableBuilder {
+    version: u16,
+    max_series: usize,
+    global_budget: u32,
+    cold_enabled: bool,
+    default: SeriesEntry,
+    entries: Vec<(u64, SeriesEntry)>,
+}
+
+#[inline]
+pub(crate) fn mix(x: u64) -> u64 {
+    // splitmix64 finaliser
+    let mut z = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+fn check(c: &SeriesConfig, id: Option<u64>) -> Result<(), ConfigError> {
+    if c.window_ns <= 0 {
+        return Err(ConfigError::WindowNs(id));
+    }
+    if c.expected_interval_ns <= 0 {
+        return Err(ConfigError::ExpectedInterval(id));
+    }
+    if c.sample_keep == 0 {
+        return Err(ConfigError::SampleKeep(id));
+    }
+    if c.budget == 0 {
+        return Err(ConfigError::Budget(id));
+    }
+    if c.min.is_nan() || c.max.is_nan() || c.max_step.is_nan() {
+        return Err(ConfigError::NanBound(id));
+    }
+    if c.min > c.max {
+        return Err(ConfigError::MinMax(id));
+    }
+    Ok(())
+}
+
+impl TableBuilder {
+    pub fn new(version: u16) -> Self {
+        TableBuilder {
+            version,
+            max_series: DEFAULT_MAX_SERIES,
+            global_budget: u32::MAX,
+            cold_enabled: false,
+            default: SeriesEntry::default(),
+            entries: Vec::new(),
+        }
+    }
+    pub fn max_series(mut self, n: usize) -> Self {
+        self.max_series = n;
+        self
+    }
+    pub fn global_budget(mut self, b: u32) -> Self {
+        self.global_budget = b;
+        self
+    }
+    pub fn cold_enabled(mut self, on: bool) -> Self {
+        self.cold_enabled = on;
+        self
+    }
+    pub fn default_config(mut self, c: SeriesConfig) -> Self {
+        self.default.config = c;
+        self
+    }
+    /// Cold flags applying to series without their own entry.
+    pub fn default_cold(mut self, cold_flags: u16, valid_until_ns: i64) -> Self {
+        self.default.cold_flags = cold_flags & flags::COLD_MASK;
+        self.default.cold_valid_until_ns = valid_until_ns;
+        self
+    }
+    /// Full (already merged) configuration for one series. A later call for the
+    /// same id replaces the earlier one.
+    pub fn series(mut self, id: u64, config: SeriesConfig) -> Self {
+        self.entries.push((id, SeriesEntry { config, cold_flags: 0, cold_valid_until_ns: i64::MIN }));
+        self
+    }
+    /// Full configuration and cold-path results for one series.
+    pub fn series_entry(mut self, id: u64, mut e: SeriesEntry) -> Self {
+        e.cold_flags &= flags::COLD_MASK;
+        self.entries.push((id, e));
+        self
+    }
+    pub fn build(mut self) -> Result<ThresholdTable, ConfigError> {
+        if self.max_series == 0 {
+            return Err(ConfigError::MaxSeries);
+        }
+        check(&self.default.config, None)?;
+        // Last entry per id wins: stable sort by id, keep the last of each run.
+        self.entries.reverse();
+        self.entries.sort_by_key(|e| e.0);
+        self.entries.dedup_by_key(|e| e.0);
+        for (id, e) in &self.entries {
+            check(&e.config, Some(*id))?;
+        }
+        let cap = (self.entries.len() * 2).next_power_of_two().max(2);
+        let mut slots = vec![0u32; cap];
+        let mask = cap - 1;
+        for (i, (id, _)) in self.entries.iter().enumerate() {
+            let mut h = mix(*id) as usize & mask;
+            while slots[h] != 0 {
+                h = (h + 1) & mask;
+            }
+            slots[h] = i as u32 + 1;
+        }
+        Ok(ThresholdTable {
+            version: self.version,
+            max_series: self.max_series,
+            global_budget: self.global_budget,
+            cold_enabled: self.cold_enabled,
+            default: self.default,
+            entries: self.entries,
+            slots,
+            mask,
+        })
+    }
+}
+
+impl Default for ThresholdTable {
+    fn default() -> Self {
+        TableBuilder::new(1).build().expect("default table is valid")
+    }
+}
+
+impl ThresholdTable {
+    pub fn builder(version: u16) -> TableBuilder {
+        TableBuilder::new(version)
+    }
+    #[inline]
+    pub fn version(&self) -> u16 {
+        self.version
+    }
+    #[inline]
+    pub fn max_series(&self) -> usize {
+        self.max_series
+    }
+    #[inline]
+    pub fn global_budget(&self) -> u32 {
+        self.global_budget
+    }
+    #[inline]
+    pub fn cold_enabled(&self) -> bool {
+        self.cold_enabled
+    }
+    #[inline]
+    pub fn default_entry(&self) -> &SeriesEntry {
+        &self.default
+    }
+    /// Entry for a series, falling back to the default.
+    #[inline]
+    pub fn lookup(&self, id: u64) -> &SeriesEntry {
+        if self.entries.is_empty() {
+            return &self.default;
+        }
+        let mut h = mix(id) as usize & self.mask;
+        // The index is at most half full, so an empty slot ends every probe.
+        for _ in 0..self.slots.len() {
+            let s = self.slots[h];
+            if s == 0 {
+                break;
+            }
+            let e = &self.entries[(s - 1) as usize];
+            if e.0 == id {
+                return &e.1;
+            }
+            h = (h + 1) & self.mask;
+        }
+        &self.default
+    }
+    /// Cold-path bits for a verdict of this series at time `now` (section 8).
+    #[inline]
+    pub fn cold_bits(&self, e: &SeriesEntry, now: i64) -> u16 {
+        if now < e.cold_valid_until_ns {
+            e.cold_flags
+        } else if self.cold_enabled {
+            flags::UNCHECKED
+        } else {
+            0
+        }
+    }
+}

@@ -1,0 +1,756 @@
+//! The filter: per-sample procedure (hot-path.md section 5), checks (6),
+//! spike ladder (7) and verdicts (8).
+
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::config::{Kind, SeriesConfig, SeriesEntry, ThresholdTable, mix};
+use crate::record::{Disposition, MissingRecord, Record, RunRecord, Sink, SummaryRecord, Trace};
+use crate::shared::SharedTable;
+use crate::sketch::Sketch;
+use crate::sync::Arc;
+use crate::timer::TimerHeap;
+use crate::types::{Action, FORMAT_VERSION, Rung, Sample, Verdict, confidence, flags};
+
+/// EWMA smoothing shift (section 3).
+const SHIFT: u32 = 3;
+
+/// `e + floor((x - e) / 2^s)` with saturating subtraction (section 1).
+#[inline]
+fn ewma(e: i64, x: i64) -> i64 {
+    // `>>` on i64 is an arithmetic shift, i.e. floor division by 2^s.
+    e.saturating_add(x.saturating_sub(e) >> SHIFT)
+}
+
+/// `t` floored to a multiple of `w` (`w > 0`), saturating.
+#[inline]
+fn floor_to(t: i64, w: i64) -> i64 {
+    t.div_euclid(w).saturating_mul(w)
+}
+
+#[inline]
+fn sat_mul(a: i64, f: u32) -> i64 {
+    a.saturating_mul(f as i64)
+}
+
+/// `clamp(lag / 1_000_000, 0, u32::MAX)` with floor division.
+#[inline]
+fn lag_ms(lag: i64) -> u32 {
+    if lag <= 0 {
+        0
+    } else {
+        let ms = lag / 1_000_000; // lag > 0: truncation == floor
+        if ms > u32::MAX as i64 { u32::MAX } else { ms as u32 }
+    }
+}
+
+/// Rung target for window count `c` (section 7.2).
+#[inline]
+fn target(c: u32, budget: u32) -> Rung {
+    if c <= budget {
+        Rung::Pass
+    } else if c <= budget.saturating_mul(4) {
+        Rung::Dedup
+    } else if c <= budget.saturating_mul(16) {
+        Rung::Summarise
+    } else {
+        Rung::Sample
+    }
+}
+
+#[inline]
+fn abs(v: f64) -> f64 {
+    f64::from_bits(v.to_bits() & !(1u64 << 63))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Pending {
+    None,
+    Run,
+    Summary,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RunAcc {
+    value: f64,
+    count: u64,
+    first_ns: i64,
+    last_ns: i64,
+    flags: u16,
+    lag_ms: u32,
+    /// Rung at which the run was created (section 4, Rung).
+    rung: Rung,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SummaryAcc {
+    count: u64,
+    sum: f64,
+    min: f64,
+    max: f64,
+    last: f64,
+    first_ns: i64,
+    last_ns: i64,
+    flags: u16,
+    lag_ms: u32,
+    rung: Rung,
+    sketch: Sketch,
+}
+
+/// Per-series state (section 3) plus pending-record bookkeeping.
+#[derive(Clone, Copy, Debug)]
+struct Series {
+    id: u64,
+    count: u64,
+    last_event_ns: i64,
+    last_arrival_ns: i64,
+    last_seq: u64,
+    last_value: f64,
+    interval_ewma_ns: i64,
+    lag_ewma_ns: i64,
+    deadline_ns: i64,
+    window_start_ns: i64,
+    window_count: u32,
+    prev_window_count: u32,
+    sample_counter: u32,
+    held_suppressed: u32,
+    has_value: bool,
+    missing_reported: bool,
+    rung: Rung,
+    pending: Pending,
+    /// Index into the summary pool when `pending == Summary`.
+    summary: u32,
+    run: RunAcc,
+    held_flags: u16,
+    held_value: f64,
+    held_first_ns: i64,
+    held_last_ns: i64,
+    held_lag_ms: u32,
+}
+
+/// Filter counters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    pub now_ns: i64,
+    pub series_count: usize,
+    /// Samples passed unchecked because the series table was full.
+    pub overflow_series: u64,
+    pub global_window_start_ns: i64,
+    pub global_window_count: u32,
+    /// Series currently armed in the staleness timer.
+    pub armed_timers: usize,
+    /// Published tables rejected because their version did not increase (section 2.3).
+    pub rejected_tables: u64,
+}
+
+/// Why [`Filter::publish`] rejected a table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PublishError {
+    /// `threshold_version` not greater than the current one.
+    StaleVersion { current: u16, offered: u16 },
+}
+
+/// Single-threaded hot-path filter. Holds its own `Arc` of the threshold table
+/// in force; [`Filter::publish`] or [`Filter::sync`] swaps it.
+pub struct Filter {
+    table: Arc<ThresholdTable>,
+    /// Last table seen in a `SharedTable` (accepted or rejected), so a rejected
+    /// table is not re-offered on every `sync`.
+    seen: Arc<ThresholdTable>,
+    rejected_tables: u64,
+    core: Core,
+}
+
+struct Core {
+    now: i64,
+    capacity: usize,
+    /// Open-addressing index: `[series id, state index + 1]`, 0 = empty.
+    index: Vec<[u64; 2]>,
+    mask: usize,
+    series: Vec<Series>,
+    summaries: Vec<SummaryAcc>,
+    free_summaries: Vec<u32>,
+    timers: TimerHeap,
+    overflow_series: u64,
+    gw_started: bool,
+    gw_start: i64,
+    gw_count: u32,
+    scratch: Vec<u32>,
+}
+
+impl Filter {
+    /// New filter with capacity for `table.max_series()` series. Tables are
+    /// validated when built ([`crate::TableBuilder::build`]), so an invalid
+    /// initial table is a construction error there.
+    pub fn new(table: Arc<ThresholdTable>) -> Self {
+        let cap = table.max_series();
+        Self::with_capacity(table, cap)
+    }
+
+    /// New filter with capacity for `capacity` series. The effective cap is
+    /// `min(capacity, table.max_series())` of the table in force.
+    pub fn with_capacity(table: Arc<ThresholdTable>, capacity: usize) -> Self {
+        let capacity = capacity.clamp(1, u32::MAX as usize - 1);
+        let slots = (capacity * 2).next_power_of_two();
+        Filter {
+            seen: table.clone(),
+            table,
+            rejected_tables: 0,
+            core: Core {
+                now: i64::MIN,
+                capacity,
+                index: vec![[0u64; 2]; slots],
+                mask: slots - 1,
+                series: Vec::with_capacity(capacity),
+                summaries: Vec::with_capacity(capacity),
+                free_summaries: Vec::with_capacity(capacity),
+                timers: TimerHeap::with_capacity(capacity),
+                overflow_series: 0,
+                gw_started: false,
+                gw_start: 0,
+                gw_count: 0,
+                scratch: Vec::with_capacity(capacity),
+            },
+        }
+    }
+
+    /// Threshold table in force.
+    #[inline]
+    pub fn table(&self) -> &Arc<ThresholdTable> {
+        &self.table
+    }
+
+    /// Swap the threshold table (section 2.3). A table whose version is not
+    /// greater than the current one is rejected, the current table stays in
+    /// force and `rejected_tables` increments. (Invalid tables cannot be
+    /// built, so validity is already guaranteed.) State is kept.
+    pub fn publish(&mut self, table: Arc<ThresholdTable>) -> Result<(), PublishError> {
+        let current = self.table.version();
+        if table.version() <= current {
+            self.rejected_tables = self.rejected_tables.saturating_add(1);
+            return Err(PublishError::StaleVersion { current, offered: table.version() });
+        }
+        self.table = table;
+        Ok(())
+    }
+
+    /// Adopt the shared table if it changed (one acquire load when unchanged).
+    /// Returns true if a new table was accepted.
+    #[inline]
+    pub fn sync(&mut self, shared: &SharedTable) -> bool {
+        if shared.is_current(&self.seen) {
+            return false;
+        }
+        self.seen = shared.load();
+        self.publish(self.seen.clone()).is_ok()
+    }
+
+    pub fn stats(&self) -> Stats {
+        Stats {
+            now_ns: self.core.now,
+            series_count: self.core.series.len(),
+            overflow_series: self.core.overflow_series,
+            global_window_start_ns: self.core.gw_start,
+            global_window_count: self.core.gw_count,
+            armed_timers: self.core.timers.len(),
+            rejected_tables: self.rejected_tables,
+        }
+    }
+
+    /// Series capacity fixed at construction.
+    pub fn capacity(&self) -> usize {
+        self.core.capacity
+    }
+
+    /// Process one sample (section 5).
+    #[inline]
+    pub fn observe<S: Sink + ?Sized>(&mut self, s: &Sample, out: &mut S) {
+        self.core.observe(&self.table, s, out)
+    }
+
+    /// Advance time without a sample and fire staleness (section 2.2).
+    pub fn tick<S: Sink + ?Sized>(&mut self, now_ns: i64, out: &mut S) {
+        let c = &mut self.core;
+        c.now = c.now.max(now_ns);
+        c.fire_stale(&self.table, out);
+    }
+
+    /// Flush all pending runs and summaries and held runs, in ascending
+    /// series order (section 7.5).
+    pub fn flush<S: Sink + ?Sized>(&mut self, out: &mut S) {
+        self.core.flush(&self.table, out)
+    }
+}
+
+/// Verdict with cold-path bits applied at emission (section 8).
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn verdict(t: &ThresholdTable, e: &SeriesEntry, now: i64, f: u16, action: Action, suppressed: u32, lag: u32, rung: Rung) -> Verdict {
+    let f = f | t.cold_bits(e, now);
+    Verdict {
+        confidence: confidence(f),
+        action,
+        flags: f,
+        suppressed,
+        lag_ms: lag,
+        format_version: FORMAT_VERSION,
+        rung,
+        threshold_version: t.version(),
+    }
+}
+
+#[inline]
+fn suppressed_of(count: u64) -> u32 {
+    let s = count.saturating_sub(1);
+    if s > u32::MAX as u64 { u32::MAX } else { s as u32 }
+}
+
+impl Core {
+    /// Index of the series, creating it if absent; None if the table is full.
+    #[inline]
+    fn find_or_create(&mut self, id: u64, arrival: i64, cfg: &SeriesConfig, max_series: usize) -> Option<usize> {
+        let mut h = mix(id) as usize & self.mask;
+        // At most half the slots are used, so an empty slot ends every probe.
+        for _ in 0..self.index.len() {
+            let [k, v] = self.index[h];
+            if v == 0 {
+                break;
+            }
+            if k == id {
+                return Some((v - 1) as usize);
+            }
+            h = (h + 1) & self.mask;
+        }
+        if self.index[h][1] != 0 {
+            return None; // unreachable: the index is never more than half full
+        }
+        let n = self.series.len();
+        if n >= self.capacity.min(max_series) {
+            return None;
+        }
+        self.series.push(Series {
+            id,
+            count: 0,
+            last_event_ns: i64::MIN,
+            last_arrival_ns: arrival,
+            last_seq: 0,
+            last_value: f64::NAN,
+            interval_ewma_ns: cfg.expected_interval_ns,
+            lag_ewma_ns: 0,
+            deadline_ns: arrival.saturating_add(sat_mul(cfg.expected_interval_ns, cfg.stale_factor)),
+            window_start_ns: floor_to(arrival, cfg.window_ns),
+            window_count: 0,
+            prev_window_count: 0,
+            sample_counter: 0,
+            held_suppressed: 0,
+            has_value: false,
+            missing_reported: false,
+            rung: Rung::Pass,
+            pending: Pending::None,
+            summary: 0,
+            run: RunAcc { value: 0.0, count: 0, first_ns: 0, last_ns: 0, flags: 0, lag_ms: 0, rung: Rung::Pass },
+            held_flags: 0,
+            held_value: f64::NAN,
+            held_first_ns: 0,
+            held_last_ns: 0,
+            held_lag_ms: 0,
+        });
+        self.index[h] = [id, n as u64 + 1];
+        Some(n)
+    }
+
+    /// Set the rung; entering the sample rung resets `sample_counter` (7.2).
+    #[inline]
+    fn set_rung(&mut self, i: usize, r: Rung) {
+        let sr = &mut self.series[i];
+        if r == Rung::Sample && sr.rung != Rung::Sample {
+            sr.sample_counter = 0;
+        }
+        sr.rung = r;
+    }
+
+    fn observe<S: Sink + ?Sized>(&mut self, t: &ThresholdTable, s: &Sample, out: &mut S) {
+        // Step 1: advance time, fire staleness.
+        self.now = self.now.max(s.arrival_ns);
+        let now = self.now;
+        self.fire_stale(t, out);
+        // A decreasing arrival time is treated as equal to the previous one.
+        let arrival = now;
+        let lag = arrival.saturating_sub(s.event_ns);
+
+        // Step 2: look up or create.
+        let entry = t.lookup(s.series);
+        let cfg = &entry.config;
+        let i = match self.find_or_create(s.series, arrival, cfg, t.max_series()) {
+            Some(i) => i,
+            None => {
+                self.overflow_series = self.overflow_series.saturating_add(1);
+                let f = flags::UNCHECKED;
+                out.trace(&Trace { series: s.series, value: s.value, flags: f, disposition: Disposition::Emitted });
+                let v = Verdict {
+                    confidence: confidence(f),
+                    action: Action::Pass,
+                    flags: f,
+                    suppressed: 0,
+                    lag_ms: lag_ms(lag),
+                    format_version: FORMAT_VERSION,
+                    rung: Rung::Pass,
+                    threshold_version: t.version(),
+                };
+                out.emit(&Record::Sample { sample: *s, verdict: v });
+                return;
+            }
+        };
+
+        // Section 7.1: window roll, before checks.
+        let w = cfg.window_ns;
+        let ws = self.series[i].window_start_ns;
+        if arrival >= ws.saturating_add(w) {
+            let new_start = floor_to(arrival, w);
+            {
+                let sr = &mut self.series[i];
+                sr.prev_window_count = if new_start == ws.saturating_add(w) { sr.window_count } else { 0 };
+                sr.window_count = 0;
+                sr.window_start_ns = new_start;
+            }
+            self.flush_pending(i, t, entry, out);
+            let old = self.series[i].rung;
+            let r = target(self.series[i].prev_window_count, cfg.budget).max(old.down());
+            self.set_rung(i, r);
+            if old == Rung::Sample && r != Rung::Sample {
+                self.flush_held(i, t, entry, out);
+            }
+        }
+        let gw = t.default_entry().config.window_ns;
+        if !self.gw_started {
+            self.gw_started = true;
+            self.gw_start = floor_to(arrival, gw);
+            self.gw_count = 0;
+        } else if arrival >= self.gw_start.saturating_add(gw) {
+            self.gw_count = 0;
+            self.gw_start = floor_to(arrival, gw);
+        }
+        self.gw_count = self.gw_count.saturating_add(1);
+        let wc = {
+            let sr = &mut self.series[i];
+            sr.window_count = sr.window_count.saturating_add(1);
+            sr.window_count
+        };
+        // Section 7.2: escalation within a window.
+        let tg = target(wc, cfg.budget);
+        if tg > self.series[i].rung {
+            self.flush_pending(i, t, entry, out);
+            self.set_rung(i, tg);
+        }
+
+        // Step 3: flags against the state before this sample.
+        let sr = &mut self.series[i];
+        let v = s.value;
+        let missing_before = sr.missing_reported;
+        let count_before = sr.count; // 6.5a: `count` in checks is the pre-sample count
+        let warm = count_before >= cfg.warmup as u64;
+        let future = s.event_ns > arrival.saturating_add(cfg.future_tolerance_ns);
+        let mut f: u16 = 0;
+        if missing_before {
+            f |= flags::MISSING;
+        }
+        // 6.4 out of order (first: 6.2 depends on it)
+        let ooo = (s.seq != 0 && sr.last_seq != 0 && s.seq <= sr.last_seq)
+            || s.event_ns < sr.last_event_ns
+            || (s.event_ns == sr.last_event_ns && sr.has_value && v.to_bits() == sr.last_value.to_bits());
+        if ooo {
+            f |= flags::OUT_OF_ORDER;
+        }
+        // 6.2 overflowed
+        if v > cfg.max
+            || (v == f64::INFINITY && cfg.max.is_finite())
+            || (v == f64::NEG_INFINITY && cfg.min.is_finite())
+            || (cfg.kind == Kind::Counter && ((sr.has_value && v < sr.last_value && !ooo) || v < 0.0))
+        {
+            f |= flags::OVERFLOW;
+        }
+        // 6.3 corrupted
+        if v.is_nan()
+            || (v < cfg.min && cfg.kind != Kind::Counter && !v.is_infinite())
+            || (cfg.kind == Kind::Gauge
+                && sr.has_value
+                && sr.last_value.is_finite()
+                && v.is_finite()
+                && abs(v - sr.last_value) > cfg.max_step)
+            || future
+        {
+            f |= flags::CORRUPT;
+        }
+        // 6.5 too rapid
+        if wc > cfg.budget || self.gw_count > t.global_budget() {
+            f |= flags::TOO_RAPID;
+        }
+        // 6.7 delayed
+        if warm && lag > cfg.lag_floor_ns.max(sat_mul(sr.lag_ewma_ns, cfg.lag_factor)) {
+            f |= flags::DELAYED;
+        }
+
+        // Step 4: state update (6.8).
+        let dt = arrival.saturating_sub(sr.last_arrival_ns);
+        if count_before > 0 && !missing_before {
+            sr.interval_ewma_ns = ewma(sr.interval_ewma_ns, dt);
+        }
+        if f & flags::DELAYED == 0 {
+            sr.lag_ewma_ns = ewma(sr.lag_ewma_ns, lag.max(0));
+        }
+        if !ooo {
+            if !future {
+                sr.last_event_ns = s.event_ns;
+            }
+            if s.seq != 0 {
+                sr.last_seq = s.seq;
+            }
+            if !v.is_nan() {
+                sr.last_value = v;
+                sr.has_value = true;
+            }
+        }
+        sr.last_arrival_ns = arrival;
+        sr.count = count_before.saturating_add(1);
+        let deadline = arrival.saturating_add(sat_mul(cfg.expected_interval_ns, cfg.stale_factor));
+        sr.deadline_ns = deadline;
+        sr.missing_reported = false;
+        // 6.6 infrequent, with the updated EWMA and the pre-sample count (6.5a).
+        if warm && sr.interval_ewma_ns > sat_mul(cfg.expected_interval_ns, cfg.infrequent_factor) {
+            f |= flags::INFREQUENT;
+        }
+        let lms = lag_ms(lag);
+        let rung = sr.rung;
+        let id = sr.id;
+
+        // Staleness timer: arm, or move earlier; later deadlines are applied lazily.
+        match self.timers.scheduled(i as u32) {
+            None => self.timers.push(i as u32, id, deadline),
+            Some(d) if deadline < d => self.timers.decrease(i as u32, deadline),
+            Some(_) => {}
+        }
+
+        // Step 5: spike ladder (7.3). Cold bits are applied at emission (`verdict`).
+        match rung {
+            Rung::Pass => {
+                out.trace(&Trace { series: id, value: v, flags: f, disposition: Disposition::Emitted });
+                let sr = &mut self.series[i];
+                let held = sr.held_suppressed; // zero except at the sample rung
+                let hf = sr.held_flags;
+                sr.held_suppressed = 0;
+                sr.held_flags = 0;
+                let vf = f | hf | t.cold_bits(entry, now);
+                let action = if vf & flags::HAZARDS != 0 { Action::Annotate } else { Action::Pass };
+                let vd = verdict(t, entry, now, vf, action, held, lms, rung);
+                out.emit(&Record::Sample { sample: *s, verdict: vd });
+            }
+            Rung::Dedup => {
+                let sr = &mut self.series[i];
+                if sr.pending == Pending::Run && sr.run.value.to_bits() == v.to_bits() {
+                    out.trace(&Trace { series: id, value: v, flags: f, disposition: Disposition::Pending });
+                    sr.run.count = sr.run.count.saturating_add(1);
+                    sr.run.last_ns = arrival;
+                    sr.run.flags |= f;
+                    sr.run.lag_ms = lms;
+                } else {
+                    self.flush_pending(i, t, entry, out);
+                    out.trace(&Trace { series: id, value: v, flags: f, disposition: Disposition::Pending });
+                    let sr = &mut self.series[i];
+                    sr.pending = Pending::Run;
+                    sr.run = RunAcc { value: v, count: 1, first_ns: arrival, last_ns: arrival, flags: f, lag_ms: lms, rung };
+                }
+            }
+            Rung::Summarise => {
+                if self.series[i].pending == Pending::Run {
+                    self.flush_pending(i, t, entry, out);
+                }
+                out.trace(&Trace { series: id, value: v, flags: f, disposition: Disposition::Pending });
+                if self.series[i].pending == Pending::None {
+                    let acc = SummaryAcc {
+                        count: 0,
+                        sum: 0.0,
+                        min: f64::NAN,
+                        max: f64::NAN,
+                        last: f64::NAN,
+                        first_ns: arrival,
+                        last_ns: arrival,
+                        flags: 0,
+                        lag_ms: 0,
+                        rung,
+                        sketch: Sketch::new(),
+                    };
+                    let slot = match self.free_summaries.pop() {
+                        Some(k) => {
+                            self.summaries[k as usize] = acc;
+                            k
+                        }
+                        None => {
+                            // At most one summary per series, so this stays within capacity.
+                            self.summaries.push(acc);
+                            (self.summaries.len() - 1) as u32
+                        }
+                    };
+                    let sr = &mut self.series[i];
+                    sr.pending = Pending::Summary;
+                    sr.summary = slot;
+                }
+                let k = self.series[i].summary as usize;
+                let a = &mut self.summaries[k];
+                a.count = a.count.saturating_add(1);
+                if !v.is_nan() {
+                    a.sum += v;
+                    if a.min.is_nan() || v < a.min {
+                        a.min = v;
+                    }
+                    if a.max.is_nan() || v > a.max {
+                        a.max = v;
+                    }
+                }
+                a.last = v;
+                a.last_ns = arrival;
+                a.sketch.insert(v);
+                a.flags |= f;
+                a.lag_ms = lms;
+            }
+            Rung::Sample => {
+                let sr = &mut self.series[i];
+                sr.sample_counter = sr.sample_counter.saturating_add(1);
+                let keep = cfg.sample_keep;
+                if keep == 1 || sr.sample_counter % keep == 1 {
+                    let held = sr.held_suppressed;
+                    let hf = sr.held_flags;
+                    sr.held_suppressed = 0;
+                    sr.held_flags = 0;
+                    out.trace(&Trace { series: id, value: v, flags: f, disposition: Disposition::Emitted });
+                    let vd = verdict(t, entry, now, f | hf, Action::Sample, held, lms, rung);
+                    out.emit(&Record::Sample { sample: *s, verdict: vd });
+                } else {
+                    if sr.held_suppressed == u32::MAX {
+                        // Emit the held run early so the count never saturates.
+                        self.flush_held(i, t, entry, out);
+                    }
+                    let sr = &mut self.series[i];
+                    if sr.held_suppressed == 0 {
+                        sr.held_first_ns = arrival;
+                    }
+                    sr.held_suppressed = sr.held_suppressed.saturating_add(1);
+                    sr.held_flags |= f;
+                    sr.held_value = v;
+                    sr.held_last_ns = arrival;
+                    sr.held_lag_ms = lms;
+                    out.trace(&Trace { series: id, value: v, flags: f, disposition: Disposition::Held });
+                }
+            }
+        }
+    }
+
+    /// Emit and clear the pending run or summary of series `i` (section 7.5).
+    fn flush_pending<S: Sink + ?Sized>(&mut self, i: usize, t: &ThresholdTable, e: &SeriesEntry, out: &mut S) {
+        let now = self.now;
+        let sr = &mut self.series[i];
+        match sr.pending {
+            Pending::None => {}
+            Pending::Run => {
+                sr.pending = Pending::None;
+                let r = sr.run;
+                let vd = verdict(t, e, now, r.flags | flags::SUMMARISED, Action::Dedup, suppressed_of(r.count), r.lag_ms, r.rung);
+                out.emit(&Record::Run(RunRecord {
+                    series: sr.id,
+                    value: r.value,
+                    count: r.count,
+                    first_ns: r.first_ns,
+                    last_ns: r.last_ns,
+                    verdict: vd,
+                }));
+            }
+            Pending::Summary => {
+                sr.pending = Pending::None;
+                let k = sr.summary;
+                let a = &self.summaries[k as usize];
+                let vd = verdict(t, e, now, a.flags | flags::SUMMARISED, Action::Summarise, suppressed_of(a.count), a.lag_ms, a.rung);
+                out.emit(&Record::Summary(SummaryRecord {
+                    series: sr.id,
+                    count: a.count,
+                    sum: a.sum,
+                    min: a.min,
+                    max: a.max,
+                    last: a.last,
+                    first_ns: a.first_ns,
+                    last_ns: a.last_ns,
+                    sketch: a.sketch,
+                    verdict: vd,
+                }));
+                self.free_summaries.push(k);
+            }
+        }
+    }
+
+    /// Emit the held run of series `i` if `held_suppressed > 0` (section 4, Held run).
+    fn flush_held<S: Sink + ?Sized>(&mut self, i: usize, t: &ThresholdTable, e: &SeriesEntry, out: &mut S) {
+        let now = self.now;
+        let sr = &mut self.series[i];
+        let n = sr.held_suppressed;
+        if n == 0 {
+            return;
+        }
+        let hf = sr.held_flags;
+        sr.held_suppressed = 0;
+        sr.held_flags = 0;
+        let vd = verdict(t, e, now, hf | flags::SUMMARISED, Action::Sample, n - 1, sr.held_lag_ms, Rung::Sample);
+        out.emit(&Record::Run(RunRecord {
+            series: sr.id,
+            value: sr.held_value,
+            count: n as u64,
+            first_ns: sr.held_first_ns,
+            last_ns: sr.held_last_ns,
+            verdict: vd,
+        }));
+    }
+
+    /// Fire staleness for every armed series with `deadline_ns <= now`, in
+    /// ascending `(deadline_ns, series)` order (section 6.1): pending record,
+    /// then held run, then `Missing`.
+    fn fire_stale<S: Sink + ?Sized>(&mut self, t: &ThresholdTable, out: &mut S) {
+        let now = self.now;
+        while let Some(top) = self.timers.peek().copied() {
+            if top.deadline > now {
+                break;
+            }
+            let i = top.idx as usize;
+            let d = self.series[i].deadline_ns;
+            if d != top.deadline {
+                // Lazily scheduled: the true deadline is later. Re-key and retry.
+                debug_assert!(d > top.deadline);
+                self.timers.rekey_top(d);
+                continue;
+            }
+            self.timers.pop();
+            let e = t.lookup(top.series);
+            self.flush_pending(i, t, e, out);
+            self.flush_held(i, t, e, out);
+            let sr = &mut self.series[i];
+            sr.missing_reported = true;
+            let vd = verdict(t, e, now, flags::MISSING, Action::Missing, 0, 0, sr.rung);
+            out.emit(&Record::Missing(MissingRecord { series: sr.id, deadline_ns: d, verdict: vd }));
+        }
+    }
+
+    fn flush<S: Sink + ?Sized>(&mut self, t: &ThresholdTable, out: &mut S) {
+        let mut scratch = core::mem::take(&mut self.scratch);
+        scratch.clear();
+        for (i, sr) in self.series.iter().enumerate() {
+            if sr.pending != Pending::None || sr.held_suppressed > 0 {
+                scratch.push(i as u32);
+            }
+        }
+        let series = &self.series;
+        scratch.sort_unstable_by_key(|&i| series[i as usize].id);
+        for &i in scratch.iter() {
+            let i = i as usize;
+            let e = t.lookup(self.series[i].id);
+            self.flush_pending(i, t, e, out);
+            self.flush_held(i, t, e, out);
+        }
+        self.scratch = scratch;
+    }
+}

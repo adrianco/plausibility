@@ -1,6 +1,6 @@
 # Hot-path specification
 
-Version 1 · 10 December 2026 (revision 4: see changelog at the end)
+Version 1 · 10 December 2026 (revision 5: see changelog at the end)
 
 This is the normative definition of the plausibility filter's hot path. The Lean model in `spec/lean`, the Rust crate `plausibility-core` and the Go package `go/core` implement it, and must produce identical output records for every input stream. Where this document and an implementation disagree, the implementation is wrong; where this document and the Lean model disagree, the Lean model is the tie-breaker and this document is fixed.
 
@@ -25,7 +25,7 @@ Key words MUST, MUST NOT and SHOULD are used as in RFC 2119.
 | `seq` | u64 | Source sequence number; `0` means absent |
 | `value` | f64 | The measurement |
 
-Arrival times passed to the filter MUST be non-decreasing; the filter is driven only by `arrival_ns` and never reads a clock. An implementation receiving a decreasing arrival time MUST treat it as equal to the previous one (`now = max(now, arrival_ns)`).
+Arrival times passed to the filter MUST be non-decreasing; the filter is driven only by `arrival_ns` and never reads a clock. An implementation receiving a decreasing arrival time MUST treat it as equal to the previous one (`now = max(now, arrival_ns)`). Everywhere below, `arrival_ns` means this effective arrival time `now` (for lag, the future-timestamp check, windows, deadlines and the times recorded in runs, summaries and held runs); only the echoed `Sample` record keeps the original value.
 
 ### 2.2 Tick
 
@@ -160,7 +160,7 @@ A sample arriving after its series was reported missing carries the `MISSING` fl
 - `seq != 0` and `last_seq != 0` and `seq <= last_seq`, or
 - `event_ns < last_event_ns`.
 
-An exact duplicate with a sequence number (`seq != 0` and `seq == last_seq`) is caught by the first rule. Without sequence numbers, a sample with `event_ns == last_event_ns` and `has_value` and value bits equal to `last_value` is also out of order.
+A sample with `event_ns == last_event_ns` and `has_value` and value bits equal to `last_value` is also out of order (an exact duplicate), whether or not it has a sequence number.
 
 ### 6.5 Updates too rapid
 
@@ -218,16 +218,18 @@ Rungs are ordered `pass < dedup < summarise < sample`. Let `target(c)` be:
 | `c <= 16 × budget` | summarise |
 | otherwise | sample |
 
-- **Escalation within a window:** after incrementing `window_count`, if `target(window_count) > rung`, flush any pending record of the old rung first, then set `rung = target(window_count)` immediately. On entering the sample rung, `sample_counter = 0`.
+- **Escalation within a window:** after incrementing `window_count`, if `target(window_count) > rung`, flush any pending record of the old rung first, then set `rung = target(window_count)` immediately.
+- **Entering the sample rung**, by escalation or by de-escalation onto it, sets `sample_counter = 0`.
 - **De-escalation at a window roll:** `rung = max(target(prev_window_count), rung - 1)` (step down at most one rung per window).
-- **Action of a pass-rung sample** is `annotate` if any hazard flag (bits 0 to 9) is set, else `pass`; `UNCHECKED` alone does not make it `annotate`.
+- **Action of a pass-rung sample** is `annotate` if any hazard flag (bits 0 to 9) is set in its final flags, including cold-path bits applied at emission, else `pass`; `UNCHECKED` alone does not make it `annotate`.
 
 ### 7.3 Records per rung
 
 - **pass:** emit `Sample` with `action = pass`, or `annotate` if any hazard flag is set.
+- **Size limit:** a pending run or summary whose `count` reaches `u32::MAX` is flushed before the next sample is added, so `suppressed` never saturates.
 - **dedup:** if a pending run exists and the value bit pattern equals the run's value, extend it (`count += 1`, `last_ns = arrival_ns`, OR the flags into the run's flags). Otherwise flush the pending run and start a new run with this sample. Runs are emitted only when flushed.
 - **summarise:** add the sample to the pending summary (create one if none): `count += 1`, `sum = sum + value` (skipping NaN), `min`/`max` by IEEE comparison skipping NaN, `last = value`, `last_ns = arrival_ns`, sketch insert, flags OR-ed. Emitted only when flushed.
-- **sample:** `sample_counter += 1`; if `sample_counter mod sample_keep == 1` (or `sample_keep == 1`), emit `Sample` with `action = sample`, `suppressed = held_suppressed` and flags OR-ed with `held_flags`, then set `held_suppressed = 0`, `held_flags = 0`; otherwise drop it: if `held_suppressed == u32::MAX`, first emit the held run (so the count never saturates and accounting stays exact); then `held_suppressed += 1`, `held_flags |= flags`, `held_value = value`, `held_last_ns = arrival_ns`, `held_first_ns = arrival_ns` if `held_suppressed` was 0, `held_lag_ms` = its lag, and emit nothing.
+- **sample:** `sample_counter += 1`; if `sample_counter mod sample_keep == 1` (or `sample_keep == 1`), emit `Sample` with `action = sample`, `suppressed = held_suppressed` and flags OR-ed with `held_flags`, then set `held_suppressed = 0`, `held_flags = 0`; `sample_counter` wraps modulo 2^32 (the keep pattern continues). Otherwise drop it: if `held_suppressed == u32::MAX`, first emit the held run (so the count never saturates and accounting stays exact); then `held_suppressed += 1`, `held_flags |= flags`, `held_value = value`, `held_last_ns = arrival_ns`, `held_first_ns = arrival_ns` if `held_suppressed` was 0, `held_lag_ms` = its lag, and emit nothing.
 
 Flags that are set on any sample in a run, summary or held run are OR-ed into it, and flags of dropped samples are carried by the next kept sample or the held run, so a hazard is never hidden by load shedding. Every `Run` and `Summary` has `SUMMARISED` set, meaning it is an aggregate record, even when it happens to stand for one sample.
 
@@ -257,7 +259,7 @@ Flushing a pending run or summary emits it and clears it. Flush happens at windo
 | 4 | `suppressed` | u32 | Samples this record stands for beyond itself |
 | 8 | `lag_ms` | u32 | Event-to-arrival delay of the last sample |
 | 12 | `format_version` | u8 | 1 |
-| 13 | `rung` | u8 | Ladder rung when emitted |
+| 13 | `rung` | u8 | Rung the record was built at: 0 pass, 1 dedup, 2 summarise, 3 sample |
 | 14 | `threshold_version` | u16 | Version of the threshold table in force |
 
 | Bit | Flag | Hazard | Path |
@@ -276,7 +278,7 @@ Flushing a pending run or summary emits it and clears it. Flush happens at windo
 | 11 | `SUMMARISED` | Aggregate record (run, summary or held run) | |
 | 12 to 15 | reserved, zero | | |
 
-**Cold-path flags.** (Applied at emission time, using `now` at emission, to every record including `Missing`; the mask is bits 1, 3, 8 and 9. A series with no `cold_valid_until_ns` entry is treated as `i64::MIN`, so when the cold path is enabled a series it has not judged is `UNCHECKED`.) The threshold table MAY carry, per series, a `cold_flags` mask (bits 1, 3, 8, 9) and a `cold_valid_until_ns`. These are OR-ed into every verdict for that series while `now < cold_valid_until_ns`. If the table declares the cold path enabled and `now >= cold_valid_until_ns`, `UNCHECKED` is set instead: the cold checks are stale, and the filter says so rather than claiming they passed.
+**Cold-path flags.** (Applied at emission time, using `now` at emission, to every record including `Missing`, except a `Sample` passed unchecked because the series table is full, which carries only `UNCHECKED`; the mask is bits 1, 3, 8 and 9. A series with no `cold_valid_until_ns` entry is treated as `i64::MIN`, so when the cold path is enabled a series it has not judged is `UNCHECKED`.) The threshold table MAY carry, per series, a `cold_flags` mask (bits 1, 3, 8, 9) and a `cold_valid_until_ns`. These are OR-ed into every verdict for that series while `now < cold_valid_until_ns`. If the table declares the cold path enabled and `now >= cold_valid_until_ns`, `UNCHECKED` is set instead: the cold checks are stale, and the filter says so rather than claiming they passed.
 
 **Confidence.** `confidence = 255` minus the sum of penalties for the flags set, saturating at 0.
 
@@ -299,7 +301,7 @@ Penalties are uncalibrated in version 1; calibration is an open question in DESI
 
 ## 9. Failure behaviour
 
-- The hot path performs no I/O and, after warm-up, no allocation: series state lives in a table sized at construction to `max_series`.
+- The hot path performs no I/O and, after warm-up, no allocation: series state lives in a table whose capacity is fixed at construction. The effective cap is `min(capacity, current max_series)`; hosts size the capacity for the largest `max_series` they will publish.
 - A sample for a new series beyond `max_series` passes with `UNCHECKED` (section 5 step 2).
 - Implementations embedding the core in a host (the Collector processor) MUST catch any internal failure and pass the affected samples with `UNCHECKED` rather than drop them.
 
@@ -319,3 +321,4 @@ The Lean model proves, and the differential tests check, the following:
 - **Revision 2 (10 December 2026).** From simulator review: a future-timestamped sample no longer advances `last_event_ns` (6.8.3); an out-of-order sample neither updates `last_value` (6.8.4) nor triggers the counter-decrease overflow rule (6.2); a gap already reported as missing is not fed into the interval EWMA (6.8.1); `count` in checks is defined as the pre-sample count (6.5a).
 - **Revision 3 (10 December 2026).** From the Lean model: flags of samples dropped at the sample rung are carried in `held_flags` (bug, broke property 5); the held run is fully specified; records carry the rung they were built at and window rolls flush before re-choosing the rung; `-inf` is overflow only; cap uses `>=`; `sample_counter` resets on entering the sample rung; duplicate rule guarded by `has_value`; global window, exact-one-window test, lag of aggregate records, summary arithmetic, cold-flag application, pass/annotate for `UNCHECKED`, and table validation are specified.
 - **Revision 4 (10 December 2026).** NaN bounds are invalid; the held run is emitted early rather than let `held_suppressed` saturate; action and rung of `Run` and `Missing` records, and window-length changes on table replacement, are stated.
+- **Revision 5 (10 December 2026).** From the Rust implementation, each matched against the Lean model: effective arrival time used everywhere except the echoed sample; duplicate rule independent of `seq`; `sample_counter` reset on any entry to the sample rung and wraps; pass/annotate uses final flags including cold bits; runs and summaries flush before `count` saturates; rung byte encoding; cap-overflow samples carry no cold bits; capacity versus `max_series`.

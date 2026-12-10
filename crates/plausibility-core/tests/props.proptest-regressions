@@ -1,0 +1,8 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc d43e816ca237b0647363379be4c5eaca768696980708f495e3997cc254cd87e7 # shrinks to evs = [Sample { series: 0, event_back: 0, adv: -40000000, seq: 0, value: 0.0 }, Sample { series: 1, event_back: 0, adv: -40000000, seq: 0, value: 0.0 }, Sample { series: 0, event_back: 0, adv: 440000000, seq: 0, value: 0.0 }], max_series = 1, k = 0
+cc 4bf763a802e6e6354111145214d477abf5bb69794160ffc7115ccc43fa93da44 # shrinks to evs = [Sample { series: 0, event_back: 0, adv: -40000000, seq: 0, value: 0.0 }, Sample { series: 0, event_back: 0, adv: 160000000, seq: 0, value: 0.0 }], max_series = 1, k = 0

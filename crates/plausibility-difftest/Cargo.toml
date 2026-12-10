@@ -1,0 +1,15 @@
+[package]
+name = "plausibility-difftest"
+description = "Differential testing of plausibility-core against the Lean model"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "difftest"
+path = "src/main.rs"
+
+[dependencies]
+plausibility-core = { path = "../plausibility-core" }
+plausibility-corpus = { path = "../plausibility-corpus" }

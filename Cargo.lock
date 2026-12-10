@@ -462,6 +462,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "plausibility-difftest"
+version = "0.1.0"
+dependencies = [
+ "plausibility-core",
+ "plausibility-corpus",
+]
+
+[[package]]
 name = "plausibility-sim"
 version = "0.1.0"
 dependencies = [
