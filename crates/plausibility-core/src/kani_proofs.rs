@@ -1,208 +1,54 @@
-//! Kani proof harnesses (ADR 9): `observe`, `tick`, `flush` and `publish`
-//! cannot panic, overflow or index out of bounds.
+//! Component Kani harnesses (ADR 9). The whole-filter harnesses for
+//! `observe`, `tick`, `flush`, `retire` and `publish` are in
+//! `filter_kani.rs`, which explains the method and coverage; they stub the
+//! components verified here.
 //!
-//! Method: an inductive argument over a structural invariant rather than
-//! long call sequences (which CBMC cannot unwind in reasonable time).
-//! `Filter::kani_any` builds an arbitrary filter state satisfying the
-//! invariant (`Filter::kani_check_invariant`): up to `CAP` series with every
-//! per-series field symbolic, a consistent timer heap with keys at or below
-//! the true deadlines, and valid summary slots. Each harness runs one
-//! operation with symbolic input from such a state and checks that it does
-//! not panic and that the invariant still holds. A fresh filter satisfies the
-//! invariant (`fresh_filter_satisfies_invariant`), so by induction no sequence
-//! of operations panics. `Sketch::insert` is verified against its contract
-//! (`sketch_insert_contract`) and replaced by that contract elsewhere.
-//!
-//! Run from the crate directory:
-//! `cargo kani -Z function-contracts -Z stubbing --harness <name>` (or no `--harness` for all).
+//! Run from the crate directory: `./kani.sh all`, or
+//! `./kani.sh -Z function-contracts -Z stubbing --harness <name>`.
 
+use crate::config::kani_stubs::{lookup_any, resolve_any};
 use crate::*;
 
-/// Series-table capacity used by the harnesses.
-const CAP: usize = 2;
-
-struct NullSink {
-    records: u32,
+/// `mix` (splitmix64) is straight-line wrapping arithmetic: total. (It is
+/// replaced by the identity in the whole-filter harnesses.)
+#[kani::proof]
+fn mix_total() {
+    let _ = crate::config::mix(kani::any());
 }
 
-impl Sink for NullSink {
-    fn emit(&mut self, r: &Record) {
-        // Records are well-formed: reserved flag bits zero, confidence consistent.
-        let v = r.verdict();
-        assert_eq!(v.flags & !flags::DEFINED, 0);
-        assert_eq!(v.confidence, confidence(v.flags));
-        self.records = self.records.saturating_add(1);
+/// Real `lookup` and `resolve` on a table with up to two per-series entries
+/// and two classes (symbolic ids, classes and configurations, real `mix`):
+/// they never panic and return an entry of the table, which is what the
+/// stubs `lookup_any` / `resolve_any` allow.
+#[kani::proof]
+#[kani::unwind(5)]
+fn lookup_resolve_total() {
+    let mut b = ThresholdTable::builder(1);
+    let ne: u8 = kani::any();
+    let nc: u8 = kani::any();
+    for k in 0..2u8 {
+        if k < ne {
+            b = b.series(kani::any(), SeriesConfig { budget: kani::any(), ..SeriesConfig::default() });
+        }
+        if k < nc {
+            b = b.class(kani::any(), SeriesConfig { budget: kani::any(), ..SeriesConfig::default() });
+        }
     }
-}
-
-fn any_sample(ids: &[u64]) -> Sample {
-    // Either an existing series id or a fresh symbolic one.
-    let pick: u8 = kani::any();
-    let series = if (pick as usize) < ids.len() { ids[pick as usize] } else { kani::any() };
-    Sample { series, event_ns: kani::any(), arrival_ns: kani::any(), seq: kani::any(), value: kani::any(), start_ns: kani::any(), class: kani::any() }
-}
-
-fn any_config() -> SeriesConfig {
-    SeriesConfig {
-        kind: kani::any(),
-        min: kani::any(),
-        max: kani::any(),
-        max_step: kani::any(),
-        expected_interval_ns: kani::any(),
-        stale_factor: kani::any(),
-        infrequent_factor: kani::any(),
-        lag_floor_ns: kani::any(),
-        lag_factor: kani::any(),
-        future_tolerance_ns: kani::any(),
-        budget: kani::any(),
-        window_ns: kani::any(),
-        sample_keep: kani::any(),
-        warmup: kani::any(),
-    }
-}
-
-/// A valid table with a symbolic (or default) configuration, cold-path
-/// settings and version; `None` if the symbolic configuration is invalid.
-fn any_table(symbolic_config: bool) -> Option<Arc<ThresholdTable>> {
-    let cfg = if symbolic_config { any_config() } else { SeriesConfig::default() };
-    let t = ThresholdTable::builder(kani::any())
-        .default_config(cfg)
-        .max_series(kani::any())
-        .global_budget(kani::any())
-        .cold_enabled(kani::any())
-        .default_cold(kani::any(), kani::any())
-        .build()
-        .ok()?;
-    Some(Arc::new(t))
-}
-
-fn ids(f: &Filter) -> [u64; CAP] {
-    let mut out = [0u64; CAP];
-    for (k, o) in out.iter_mut().enumerate() {
-        *o = f.kani_series_id(k).unwrap_or(0);
-    }
-    out
-}
-
-fn observe_case(rung: Option<Rung>, symbolic_config: bool) {
-    let Some(t) = any_table(symbolic_config) else { return };
-    let mut f = Filter::kani_any(t, CAP, rung);
-    let known = ids(&f);
-    let n = f.stats().series_count;
-    let s = any_sample(&known[..n]);
-    let mut sink = NullSink { records: 0 };
-    f.observe(&s, &mut sink);
-    f.kani_check_invariant();
-}
-
-/// observe from any state, all series at the pass rung (default config).
-#[kani::proof]
-#[kani::stub_verified(Sketch::insert)]
-#[kani::unwind(4)]
-fn observe_pass_rung() {
-    observe_case(Some(Rung::Pass), false);
-}
-
-/// observe from any state, all series at the dedup rung.
-#[kani::proof]
-#[kani::stub_verified(Sketch::insert)]
-#[kani::unwind(4)]
-fn observe_dedup_rung() {
-    observe_case(Some(Rung::Dedup), false);
-}
-
-/// observe from any state, all series at the summarise rung.
-#[kani::proof]
-#[kani::stub_verified(Sketch::insert)]
-#[kani::unwind(4)]
-fn observe_summarise_rung() {
-    observe_case(Some(Rung::Summarise), false);
-}
-
-/// observe from any state, all series at the sample rung.
-#[kani::proof]
-#[kani::stub_verified(Sketch::insert)]
-#[kani::unwind(4)]
-fn observe_sample_rung() {
-    observe_case(Some(Rung::Sample), false);
-}
-
-/// observe from any state and any rung with an arbitrary valid configuration.
-#[kani::proof]
-#[kani::stub_verified(Sketch::insert)]
-#[kani::unwind(4)]
-fn observe_any_config() {
-    observe_case(None, true);
-}
-
-/// tick from any state with an arbitrary valid configuration.
-#[kani::proof]
-#[kani::stub_verified(Sketch::insert)]
-#[kani::unwind(4)]
-fn tick_any_state() {
-    let Some(t) = any_table(true) else { return };
-    let mut f = Filter::kani_any(t, CAP, None);
-    let mut sink = NullSink { records: 0 };
-    f.tick(kani::any(), &mut sink);
-    f.kani_check_invariant();
-}
-
-/// flush from any state with an arbitrary valid configuration.
-#[kani::proof]
-#[kani::stub_verified(Sketch::insert)]
-#[kani::unwind(4)]
-fn flush_any_state() {
-    let Some(t) = any_table(true) else { return };
-    let mut f = Filter::kani_any(t, CAP, None);
-    let mut sink = NullSink { records: 0 };
-    f.flush(&mut sink);
-    f.kani_check_invariant();
-    // flush leaves nothing pending.
-    let mut again = NullSink { records: 0 };
-    f.flush(&mut again);
-    assert_eq!(again.records, 0);
-}
-
-/// publish of any valid table from any state; accepted iff the version increases.
-#[kani::proof]
-#[kani::unwind(4)]
-fn publish_any_table() {
-    let Some(t) = any_table(true) else { return };
-    let v0 = t.version();
-    let mut f = Filter::kani_any(t, CAP, None);
-    let Some(t2) = any_table(true) else { return };
-    let v1 = t2.version();
-    let r = f.publish(t2);
-    assert_eq!(r.is_ok(), v1 > v0);
-    assert_eq!(f.table().version(), if v1 > v0 { v1 } else { v0 });
-    f.kani_check_invariant();
-}
-
-/// retire of an existing or unknown series from any state.
-#[kani::proof]
-#[kani::stub_verified(Sketch::insert)]
-#[kani::unwind(4)]
-fn retire_any_state() {
-    let Some(t) = any_table(false) else { return };
-    let mut f = Filter::kani_any(t, CAP, None);
-    let known = ids(&f);
-    let n = f.stats().series_count;
-    let before = n;
-    let pick: u8 = kani::any();
-    let id = if (pick as usize) < CAP { known[pick as usize] } else { kani::any() };
-    let mut sink = NullSink { records: 0 };
-    f.retire(id, &mut sink);
-    f.kani_check_invariant();
-    assert!(f.stats().series_count <= before);
-}
-
-/// The initial state satisfies the invariant (base case of the induction).
-#[kani::proof]
-#[kani::unwind(4)]
-fn fresh_filter_satisfies_invariant() {
-    let Some(t) = any_table(true) else { return };
-    let f = Filter::with_capacity(t, CAP);
-    f.kani_check_invariant();
+    let Ok(t) = b.build() else { return };
+    let id: u64 = kani::any();
+    let class: u32 = kani::any();
+    let e = t.lookup(id);
+    let c = t.resolve(id, class);
+    let in_entries = |p: &SeriesEntry| core::ptr::eq(p, t.default_entry()) || t.kani_entries().iter().any(|x| core::ptr::eq(&x.1, p));
+    assert!(in_entries(e));
+    assert!(
+        core::ptr::eq(c, &t.default_entry().config)
+            || t.kani_entries().iter().any(|x| core::ptr::eq(&x.1.config, c))
+            || t.kani_classes().iter().any(|x| core::ptr::eq(&x.1, c))
+    );
+    // The stubs can return the same entries.
+    let _ = lookup_any(&t, id);
+    let _ = resolve_any(&t, id, class);
 }
 
 /// Sketch::insert meets its contract for every valid sketch and value.

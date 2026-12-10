@@ -7,8 +7,8 @@
 #   ./kani.sh all                            # every harness, one at a time, with times
 set -e
 K="${PLAUSIBILITY_KANI_HOME:-$HOME/.local/share/plausibility-kani}"
-export RUSTUP_HOME="$K/rustup" CARGO_HOME="$K/cargo"
-export PATH="$K/cargo/bin:$HOME/.cargo/bin:$PATH"
+export RUSTUP_HOME="$K/rustup" CARGO_HOME="$K/cargo" KANI_HOME="$K/kani"
+export PATH="$K/cargo/bin:$PATH"
 cd "$(dirname "$0")"
 TARGET="$(cd ../.. && pwd)/target/kani"
 if [ "$1" = setup ]; then
@@ -18,13 +18,20 @@ if [ "$1" = setup ]; then
         chmod +x "$K/dl/rustup-init"
         "$K/dl/rustup-init" -y --no-modify-path --default-toolchain none --profile minimal
     fi
-    command -v cargo-kani >/dev/null || cargo install --locked kani-verifier
-    exec "$HOME/.cargo/bin/cargo-kani" setup
+    # Build cargo-kani with whatever stable cargo is on the original PATH
+    # (the rustup proxy in $K has no default toolchain); Kani's own nightly
+    # is then installed by `cargo-kani setup` through the private rustup.
+    if [ ! -x "$K/cargo/bin/cargo-kani" ]; then
+        SYS_PATH="$(echo "$PATH" | sed "s#$K/cargo/bin:##")"
+        PATH="$SYS_PATH" cargo install --locked kani-verifier --root "$K/cargo"
+    fi
+    exec "$K/cargo/bin/cargo-kani" setup
 fi
 FLAGS="-Z function-contracts -Z stubbing"
 if [ "$1" = all ]; then
     shift
-    for h in $(grep -B4 -h '^fn ' src/kani_proofs.rs | grep -A4 'kani::proof' | sed -n 's/^fn \([a-z_0-9]*\).*/\1/p'); do
+    # Harnesses: every `fn` whose attribute block contains `kani::proof`.
+    for h in $(awk '/^#\[kani::proof/{p=1} p&&/^fn /{sub(/^fn /,""); sub(/\(.*/,""); print; p=0}' src/kani_proofs.rs src/filter_kani.rs); do
         start=$(date +%s)
         if timeout "${KANI_TIMEOUT:-1200}" cargo kani --target-dir "$TARGET" $FLAGS --harness "$h" "$@" > "$TARGET/$h.log" 2>&1; then r=VERIFIED; else r="FAILED/TIMEOUT (log $TARGET/$h.log)"; fi
         echo "$h: $r in $(( $(date +%s) - start ))s"

@@ -841,7 +841,11 @@ impl Core {
             }
         }
         let series = &self.series;
+        #[cfg(not(kani))]
         scratch.sort_unstable_by_key(|&i| series[i as usize].id);
+        // Kani cannot unroll the standard library sort symbolically; see filter_kani.rs.
+        #[cfg(kani)]
+        kani_whole::sort_by_key_small(&mut scratch, |&i| series[i as usize].id);
         for &i in scratch.iter() {
             let i = i as usize;
             let e = t.lookup(self.series[i].id);
@@ -853,110 +857,8 @@ impl Core {
 }
 
 #[cfg(kani)]
-impl Filter {
-    /// A filter in an arbitrary state that satisfies the structural invariant
-    /// ([`Filter::kani_check_invariant`]), with up to `capacity` series whose
-    /// per-series fields are all symbolic. `rung`, if given, pins every series'
-    /// rung. Pending summaries get an empty sketch: the sketch only flows into
-    /// `Sketch::insert` (verified by contract for every valid sketch) and into
-    /// emitted records.
-    pub(crate) fn kani_any(table: Arc<ThresholdTable>, capacity: usize, rung: Option<Rung>) -> Filter {
-        let mut f = Filter::with_capacity(table, capacity);
-        let c = &mut f.core;
-        c.now = kani::any();
-        c.overflow_series = kani::any();
-        c.gw_started = kani::any();
-        c.gw_start = kani::any();
-        c.gw_count = kani::any();
-        let n: usize = kani::any();
-        kani::assume(n <= capacity);
-        let cfg = SeriesConfig::default();
-        for k in 0..capacity {
-            if k < n {
-                let id: u64 = kani::any();
-                let got = c.find_or_create(id, 0, &cfg, usize::MAX);
-                kani::assume(got == Some(k)); // distinct ids
-                let mut sr: Series = kani::any();
-                sr.id = id;
-                sr.live = true;
-                if let Some(r) = rung {
-                    sr.rung = r;
-                }
-                if sr.pending == Pending::Summary {
-                    sr.summary = c.summaries.len() as u32;
-                    c.summaries.push(SummaryAcc {
-                        count: kani::any(),
-                        sum: kani::any(),
-                        min: kani::any(),
-                        max: kani::any(),
-                        last: kani::any(),
-                        first_ns: kani::any(),
-                        last_ns: kani::any(),
-                        flags: kani::any(),
-                        lag_ms: kani::any(),
-                        rung: kani::any(),
-                        sketch: Sketch::new(),
-                    });
-                }
-                let armed: bool = kani::any();
-                if armed {
-                    kani::assume(!sr.missing_reported);
-                    let sched: i64 = kani::any();
-                    kani::assume(sched <= sr.deadline_ns);
-                    c.timers.push(k as u32, id, sched);
-                }
-                c.series[k] = sr;
-            }
-        }
-        // Optionally one retired slot (the last series), to cover slot reuse.
-        let dead: bool = kani::any();
-        if dead && n > 0 {
-            let k = n - 1;
-            let id = c.series[k].id;
-            c.index_remove(id);
-            c.timers.remove(k as u32);
-            let sr = &mut c.series[k];
-            sr.live = false;
-            sr.pending = Pending::None;
-            sr.held_suppressed = 0;
-            c.free_slots.push(k as u32);
-            c.live -= 1;
-        }
-        f
-    }
-
-    pub(crate) fn kani_series_id(&self, k: usize) -> Option<u64> {
-        self.core.series.get(k).map(|s| s.id)
-    }
-
-    /// Structural invariant preserved by every operation: bounded series
-    /// count, valid summary slots, and a consistent timer heap whose keys
-    /// never exceed the series' true deadlines.
-    pub(crate) fn kani_check_invariant(&self) {
-        let c = &self.core;
-        assert!(c.series.len() <= c.capacity);
-        assert_eq!(c.live + c.free_slots.len(), c.series.len());
-        for &k in c.free_slots.iter() {
-            let sr = &c.series[k as usize];
-            assert!(!sr.live);
-            assert!(c.timers.scheduled(k).is_none());
-            assert!(sr.pending == Pending::None && sr.held_suppressed == 0);
-        }
-        for (i, sr) in c.series.iter().enumerate() {
-            if sr.pending == Pending::Summary {
-                assert!((sr.summary as usize) < c.summaries.len());
-            }
-            if let Some(d) = c.timers.scheduled(i as u32) {
-                assert!(d <= sr.deadline_ns);
-                assert!(!sr.missing_reported);
-            }
-        }
-        c.timers.kani_check(c.series.len());
-        for &k in c.free_summaries.iter() {
-            assert!((k as usize) < c.summaries.len());
-        }
-    }
-}
+#[path = "filter_kani.rs"]
+mod kani_whole;
 
 #[cfg(test)]
 mod tests {

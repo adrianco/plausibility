@@ -330,3 +330,55 @@ impl ThresholdTable {
         }
     }
 }
+
+/// Stubs used by the whole-filter Kani harnesses (`filter_kani.rs`); each is
+/// justified there and backed by its own harness in `kani_proofs.rs`.
+#[cfg(kani)]
+pub(crate) mod kani_stubs {
+    use super::{SeriesConfig, SeriesEntry, ThresholdTable};
+
+    /// Replaces `mix` (splitmix64) by the identity. The hash index and the
+    /// table index use a key only through equality, through `mix(key) & mask`
+    /// and (in `flush`) through key order. With the identity, symbolic keys
+    /// still reach every combination of ideal slot, equality and order
+    /// (the high bits are free), so every control path of the index code is
+    /// explored; only the four 64-bit multiplications per hash are avoided.
+    /// `mix` itself is straight-line wrapping arithmetic (`mix_total`).
+    #[allow(dead_code)] // used only through `kani::stub`
+    pub(crate) fn mix_identity(x: u64) -> u64 {
+        x
+    }
+
+    /// Over-approximates `ThresholdTable::lookup`: any entry of the table
+    /// or the default. `lookup_resolve_total` proves the real function never
+    /// panics and always returns one of these.
+    pub(crate) fn lookup_any(t: &ThresholdTable, _id: u64) -> &SeriesEntry {
+        let n = t.entries.len();
+        let k: usize = kani::any();
+        if k < n { &t.entries[k].1 } else { &t.default }
+    }
+
+    /// Over-approximates `ThresholdTable::resolve`: any series, class or
+    /// default configuration of the table.
+    pub(crate) fn resolve_any(t: &ThresholdTable, _id: u64, _class: u32) -> &SeriesConfig {
+        let n = t.entries.len();
+        let m = t.classes.len();
+        let k: usize = kani::any();
+        if k < n {
+            &t.entries[k].1.config
+        } else if k - n < m {
+            &t.classes[k - n].1
+        } else {
+            &t.default.config
+        }
+    }
+
+    impl ThresholdTable {
+        pub(crate) fn kani_entries(&self) -> &[(u64, SeriesEntry)] {
+            &self.entries
+        }
+        pub(crate) fn kani_classes(&self) -> &[(u32, SeriesConfig)] {
+            &self.classes
+        }
+    }
+}
