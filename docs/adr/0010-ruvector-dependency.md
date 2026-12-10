@@ -21,7 +21,7 @@ DESIGN.md's rule is reuse first: wherever ruVector has a component, use it. It a
 | `ruvector-mincut` | 2.3.1 | yes | Locating the incoherent boundary |
 | `ruvector-perception` | workspace | yes | Silent-neighbour and absence detection, hazard 2 |
 | `ruvector-timesfm` | 2.2.4 | yes | Forecast bands for drift, hazard 10 (weights separate) |
-| `neural-trader-coherence` | 0.1.0 | yes | Source of CUSUM, to extract upstream |
+| `neural-trader-coherence` | 0.1.0 | yes | Not used: it only compares a precomputed `cusum_score` with a threshold (`src/lib.rs:131`); replaced by `ruvector-cusum` (see amendment) |
 | `cognitum-gate-kernel` | 0.1.1 | yes | Control filter gate |
 | `cognitum-gate-tilezero` | 0.1.1 | yes | Gate tile fabric |
 | `mcp-gate` | 0.1.0 | yes | MCP permit system (ruVector ADR-067) |
@@ -39,3 +39,7 @@ Building is necessary, not sufficient: each crate is accepted for use only when 
 ## Consequences
 
 The cold path tracks a moving dependency safely. Two crates (`prime-radiant`, `rvf`) sit outside ruVector's workspace and must be referenced by path within the git dependency. Gaps go upstream (ADR 16).
+
+## Amendment, 10 December 2026
+
+The audit row for `neural-trader-coherence` was wrong: the crate holds no CUSUM implementation, only a threshold check on a score computed elsewhere (`crates/neural-trader-coherence/src/lib.rs:131` at `36563ff`). Drift detection comes from a new crate, `ruvector-cusum` (two-sided CUSUM, no dependencies), contributed as draft PR ruvnet/RuVector#1574 and used from the fork branch `adrianco/RuVector@plausibility/cusum` until merged. A mergeable quantile sketch with windowed summaries is contributed as ruvnet/RuVector#1575 (`ruvector-quantile-sketch`).
