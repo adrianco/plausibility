@@ -11,8 +11,7 @@ compare checks, failing (exit 1) on any disagreement:
   2. for every verdict flag, flagged samples (telemetry, a record counting
      1 + suppressed, a Missing record one) == the reference output's count;
   3. for every hot-path hazard on the scoreboard, detected injections imply
-     flagged samples in Prometheus, and no flagged samples for a hazard that
-     the scoreboard says was not injected beyond the reference's count;
+     flagged samples in Prometheus;
   4. the verdict attributes reached Prometheus: every hazard flag in the
      reference appears on some exported series' plausibility_flags label,
      and every exported series has a plausibility_confidence label.

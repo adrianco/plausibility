@@ -4,8 +4,8 @@
 #   deploy/check.sh [--keep] [SCENARIO ...]
 #
 # Starts Prometheus (deploy/prometheus/prometheus.yml) and Grafana (provisioned
-# from deploy/grafana), then for each scenario (default: the seven single
-# hot-path hazards, messy-clean and clean-run, seed 1):
+# from deploy/grafana), then for each scenario (default: clean-run,
+# messy-clean and seven single hot-path hazards, seed 1):
 #   1. the simulator writes input.jsonl, truth.jsonl and OTLP/JSON;
 #   2. the reference filter (Rust plausibility-run) judges input.jsonl, and the
 #      simulator's scorer scores it against the ground truth (scoreboard);
@@ -18,7 +18,8 @@
 # Prometheus can no longer scrape it, so the reference for step 4 is run on
 # input.jsonl up to its last sample (no final ticks or flush).
 #
-# Grafana's dashboard shows the last scenario; --keep leaves Prometheus,
+# Grafana's dashboard shows the last scenario (every panel must return data:
+# end with a flagged scenario); --keep leaves Prometheus,
 # Grafana and the last Collector running (http://127.0.0.1:3000, dashboard
 # "Plausibility filter"); otherwise everything started is stopped.
 # Needs: go, cargo, prometheus and grafana (brew install prometheus grafana).
@@ -30,8 +31,9 @@ keep=0
 if [ "${1:-}" = "--keep" ]; then keep=1; shift; fi
 scenarios=("$@")
 if [ ${#scenarios[@]} -eq 0 ]; then
-  scenarios=(single-overflow single-corrupt single-out_of_order single-too_rapid
-    single-infrequent single-delayed single-missing messy-clean clean-run)
+  # A flagged scenario last, so that every dashboard panel has data.
+  scenarios=(clean-run messy-clean single-corrupt single-out_of_order single-too_rapid
+    single-infrequent single-delayed single-missing single-overflow)
 fi
 work=${CHECK_DIR:-$(mktemp -d)}
 mkdir -p "$work"
@@ -45,7 +47,8 @@ if [ ! -x "$work/bin/builder" ]; then
   GOBIN="$work/bin" go install "go.opentelemetry.io/collector/cmd/builder@$OCB_VERSION"
 fi
 (cd "$repo/go/collector" && "$work/bin/builder" --config builder-config.yaml >"$work/build.log" 2>&1)
-(cd "$repo" && cargo build --release -p plausibility-sim --features grpc -p plausibility-difftest --bin plausibility-run 2>>"$work/build.log")
+(cd "$repo" && cargo build --release -p plausibility-sim --features grpc 2>>"$work/build.log" &&
+  cargo build --release -p plausibility-difftest --bin plausibility-run 2>>"$work/build.log")
 sim="$repo/target/release/plausibility-sim"
 run="$repo/target/release/plausibility-run"
 otelcol="$repo/go/collector/_build/otelcol-plausibility"
@@ -92,7 +95,9 @@ for sc in "${scenarios[@]}"; do
   samples=$(grep -c '"kind":"sample"' "$d/input.jsonl")
 
   if [ -n "$collector" ]; then kill "$collector"; wait "$collector" 2>/dev/null || true; fi
-  PLAUSIBILITY_REPLAY=true PLAUSIBILITY_TABLE="$d/input.jsonl" "$otelcol" --config "$repo/go/collector/collector.yaml" \
+  # Retention (a host policy, not part of the reference) is off: a gap longer
+  # than it would make the returning series new, without its MISSING flag.
+  PLAUSIBILITY_REPLAY=true PLAUSIBILITY_RETENTION_FACTOR=0 PLAUSIBILITY_TABLE="$d/input.jsonl" "$otelcol" --config "$repo/go/collector/collector.yaml" \
     >"$d.collector.log" 2>&1 &
   collector=$!
   pids+=("$collector")
@@ -130,7 +135,11 @@ for p in dash["panels"]:
              "from": str(now - 300_000), "to": str(now)}
         req = urllib.request.Request(grafana + "/api/ds/query", data=json.dumps(q).encode(),
                                      headers={"Content-Type": "application/json"})
-        frames = json.load(urllib.request.urlopen(req, timeout=10))["results"]["A"].get("frames", [])
+        res = json.load(urllib.request.urlopen(req, timeout=10))["results"]["A"]
+        if res.get("error"):
+            print(f"Grafana panel {p['title']!r}: {res['error']}")
+            bad += 1
+        frames = res.get("frames", [])
         rows = sum(len(f["data"]["values"][0]) if f["data"]["values"] else 0 for f in frames)
         print(f"Grafana panel {p['title']!r}: {len(frames)} frames, {rows} rows")
         bad += rows == 0

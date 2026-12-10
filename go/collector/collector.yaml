@@ -4,6 +4,7 @@
 #                                  (exact replay of simulator traffic; time is then the data's)
 #   PLAUSIBILITY_TABLE=FILE        threshold table (formats.md config line, e.g. a simulator
 #                                  input.jsonl) as the base configuration
+#   PLAUSIBILITY_RETENTION_FACTOR  retire series unseen for this many stale deadlines (0: never)
 #   PLAUSIBILITY_OTLP_GRPC, PLAUSIBILITY_OTLP_HTTP, PLAUSIBILITY_PROM, PLAUSIBILITY_TELEMETRY_PORT,
 #   PLAUSIBILITY_DEBUG_VERBOSITY   endpoints and debug exporter verbosity
 receivers:
@@ -18,7 +19,7 @@ processors:
   plausibility:
     max_series: 100000          # cardinality cap and table capacity (ADR 7)
     tick_interval: 1s           # staleness checks without traffic
-    retention_factor: 10        # retire series unseen for 10 x stale deadline
+    retention_factor: ${env:PLAUSIBILITY_RETENTION_FACTOR:-10}  # retire series unseen for 10 x stale deadline (0: never)
     use_arrival_attribute: ${env:PLAUSIBILITY_REPLAY:-false}  # true to replay simulator output exactly
     threshold_table_file: ${env:PLAUSIBILITY_TABLE:-}
     # Every attribute becomes a Prometheus label: leave out per-point values
