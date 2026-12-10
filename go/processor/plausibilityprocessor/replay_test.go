@@ -22,8 +22,9 @@ import (
 // (plausibility-sim run --otlp-file DIR/otlp.jsonl --out DIR, then
 // plausibility-lean DIR/input.jsonl > DIR/lean.jsonl). PLAUSIBILITY_REPLAY_EXPECTED
 // names another expected file (for example plausibility-run-go output).
-// The simulator's OTLP export does not yet carry configuration classes, so
-// the test stamps plausibility.class on each point from input.jsonl.
+// The simulator's OTLP export carries plausibility.class and exports
+// retired series as staleness markers, so the stream needs no help from
+// input.jsonl beyond the threshold table.
 func TestReplaySimulatorOTLP(t *testing.T) {
 	dir := os.Getenv("PLAUSIBILITY_REPLAY_DIR")
 	if dir == "" {
@@ -49,54 +50,6 @@ func TestReplaySimulatorOTLP(t *testing.T) {
 	expected := os.Getenv("PLAUSIBILITY_REPLAY_EXPECTED")
 	if expected == "" {
 		expected = dir + "/lean.jsonl"
-	}
-	classes := map[uint64]uint64{}
-	type retire struct {
-		at     int64
-		series uint64
-	}
-	var retires []retire
-	if fi, err := os.Open(dir + "/input.jsonl"); err == nil {
-		s := bufio.NewScanner(fi)
-		s.Buffer(make([]byte, 1<<20), 1<<26)
-		now := int64(-1 << 62)
-		for s.Scan() {
-			var r struct {
-				Kind      string `json:"kind"`
-				Series    string `json:"series"`
-				Class     uint64 `json:"class"`
-				ArrivalNs int64  `json:"arrival_ns"`
-				NowNs     int64  `json:"now_ns"`
-			}
-			if json.Unmarshal(s.Bytes(), &r) != nil {
-				continue
-			}
-			id, _ := strconv.ParseUint(r.Series, 10, 64)
-			switch r.Kind {
-			case "sample":
-				now = max(now, r.ArrivalNs)
-				if r.Class != 0 {
-					classes[id] = r.Class
-				}
-			case "tick":
-				now = max(now, r.NowNs)
-			case "retire":
-				retires = append(retires, retire{now, id})
-			}
-		}
-		fi.Close()
-	}
-	// The simulator's OTLP export has no retire signal; stand in a
-	// staleness marker (NoRecordedValue), which the processor maps to retire.
-	marker := func(r retire) pmetric.Metrics {
-		md := pmetric.NewMetrics()
-		m := md.ResourceMetrics().AppendEmpty().ScopeMetrics().AppendEmpty().Metrics().AppendEmpty()
-		m.SetName("marker")
-		dp := m.SetEmptyGauge().DataPoints().AppendEmpty()
-		dp.Attributes().PutStr(attrSeriesID, strconv.FormatUint(r.series, 10))
-		dp.Attributes().PutInt(attrArrival, epoch+r.at)
-		dp.SetFlags(pmetric.DefaultDataPointFlags.WithNoRecordedValue(true))
-		return md
 	}
 	f, err := os.Open(expected)
 	if err != nil {
@@ -152,21 +105,6 @@ func TestReplaySimulatorOTLP(t *testing.T) {
 		md, err := um.UnmarshalMetrics(sc.Bytes())
 		if err != nil {
 			t.Fatal(err)
-		}
-		first := int64(1<<63 - 1)
-		eachPoint(md, func(_ string, dp pmetric.NumberDataPoint) {
-			if id, ok := u64Attr(dp.Attributes(), attrSeriesID); ok && classes[id] != 0 {
-				dp.Attributes().PutInt(attrClass, int64(classes[id]))
-			}
-			if a, ok := u64Attr(dp.Attributes(), attrArrival); ok {
-				first = min(first, int64(a)-epoch)
-			}
-		})
-		for len(retires) > 0 && retires[0].at <= first {
-			if err := p.ConsumeMetrics(context.Background(), marker(retires[0])); err != nil {
-				t.Fatal(err)
-			}
-			retires = retires[1:]
 		}
 		if err := p.ConsumeMetrics(context.Background(), md); err != nil {
 			t.Fatal(err)

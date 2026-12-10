@@ -770,6 +770,21 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
                         series: self.series[s as usize].id,
                     })?;
                     self.stats.retired += 1;
+                    if let Some(o) = &mut self.otlp {
+                        let start_ns = self.rt[s as usize].start_ns;
+                        o.push(
+                            &self.series,
+                            Point {
+                                series: s as usize,
+                                event_ns: t,
+                                arrival_ns: t,
+                                seq: 0,
+                                value: f64::NAN,
+                                start_ns,
+                                retire: true,
+                            },
+                        )?;
+                    }
                 }
                 _ if t > self.end_ns => {}
                 Ev::Step => {
@@ -1220,6 +1235,7 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
                     } else {
                         self.rt[s].start_ns
                     },
+                    retire: false,
                 },
             )?;
         }

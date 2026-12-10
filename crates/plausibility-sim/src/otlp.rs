@@ -9,8 +9,11 @@
 //! `startTimeUnixNano` is the process start (it changes when a process
 //! restarts, the OTLP counter-reset marker); log-template series are delta
 //! sums. Every data point carries `plausibility.series_id`,
-//! `plausibility.seq` and `plausibility.arrival_unix_nano` so a stream can be
-//! replayed into the filter exactly.
+//! `plausibility.seq`, `plausibility.arrival_unix_nano` and (for series with
+//! a configuration class) `plausibility.class`, so a stream can be replayed
+//! into the filter exactly. A retired series (hot-path.md 2.2a) is exported
+//! as a staleness marker: a point with the `NO_RECORDED_VALUE` flag, as the
+//! Prometheus receiver emits when a target disappears.
 //!
 //! The exporter only observes the delivered stream; it consumes no
 //! randomness, so enabling it does not change `input.jsonl` or `truth.jsonl`.
@@ -110,7 +113,17 @@ pub struct NumberDataPoint {
     pub time_unix_nano: String,
     #[serde(with = "proto_double")]
     pub as_double: f64,
+    /// Data point flags; bit 0 is `NO_RECORDED_VALUE` (a staleness marker).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub flags: u32,
 }
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
+}
+
+/// `DataPointFlags.FLAG_NO_RECORDED_VALUE`.
+pub const FLAG_NO_RECORDED_VALUE: u32 = 1;
 
 /// Proto3 JSON doubles: numbers, or `"NaN"`, `"Infinity"`, `"-Infinity"`.
 mod proto_double {
@@ -208,6 +221,9 @@ pub struct Point {
     pub value: f64,
     /// Counter epoch (process start) in simulated ns.
     pub start_ns: i64,
+    /// The series was retired (hot-path.md 2.2a): exported as a staleness
+    /// marker (`NO_RECORDED_VALUE`, value NaN, no seq) at `arrival_ns`.
+    pub retire: bool,
 }
 
 /// Batches delivered samples into one request per second of arrival time.
@@ -312,7 +328,12 @@ pub fn build_request(series: &[SeriesDef], points: &[Point], epoch: i64) -> Expo
                 attributes.push(kv_str(key, v.clone()));
             }
         }
-        attributes.push(kv_int("plausibility.seq", p.seq as i64));
+        if def.class != 0 {
+            attributes.push(kv_int("plausibility.class", def.class as i64));
+        }
+        if !p.retire {
+            attributes.push(kv_int("plausibility.seq", p.seq as i64));
+        }
         attributes.push(kv_int(
             "plausibility.arrival_unix_nano",
             epoch.saturating_add(p.arrival_ns),
@@ -325,7 +346,8 @@ pub fn build_request(series: &[SeriesDef], points: &[Point], epoch: i64) -> Expo
             attributes,
             start_time_unix_nano: epoch.saturating_add(start).max(0).to_string(),
             time_unix_nano: epoch.saturating_add(p.event_ns).max(0).to_string(),
-            as_double: p.value,
+            as_double: if p.retire { f64::NAN } else { p.value },
+            flags: if p.retire { FLAG_NO_RECORDED_VALUE } else { 0 },
         };
         let m = &mut metrics[mi];
         if let Some(g) = &mut m.gauge {
