@@ -19,3 +19,14 @@ The corpus format is JSON Lines. Values are encoded as JSON numbers, or the stri
 ## Consequences
 
 Any divergence is found mechanically and the Lean model decides who is right. The corpus grows with each new scenario. Generating 10 million streams through three executables needs a batch harness rather than one process per stream.
+
+## Amendment, 10 December 2026: the corpus is a manifest, regenerated
+
+Recorded inputs are 9 to 54 MB per scenario and the Lean outputs are larger, about 1 GB for the 19 scenarios with the three implementations' outputs: too large for git, and Git LFS would add a dependency for files we can rebuild. The simulator is deterministic (the same scenario and seed give byte-identical files, checked by generating twice), so the corpus is checked in as a manifest instead of the files.
+
+- `corpus/golden.tsv` has one row per scenario and seed: the SHA-256 of the scenario file, of the generated `input.jsonl` and of the Lean `expected.jsonl`, and the record count. Header comments record the spec revision, simulator version, commit and the git tree hashes of the simulator, scenarios and Lean model it was made from.
+- `scripts/golden.sh verify` regenerates every row twice into `out/golden/` (gitignored), fails if the two runs differ, if the scenario or input hash has changed, or if the Lean output hash has changed, then runs Rust (`plausibility-run`) and Go (`plausibility-run-go`). An output with the manifest's hash passes; one whose bytes differ is compared field by field with `plausibility-compare` as in the Decision above and passes with a note only if every record matches. At revision 6 all three implementations are byte-identical on all 19 scenarios.
+- `scripts/golden.sh update` rewrites the manifest from the Lean model. A changed manifest row is reviewed like any other change to expected output: it must be explained by a spec, simulator or scenario change in the same commit.
+- `.github/workflows/conformance.yml` runs `verify` with the Rust, Go and Lean tests.
+
+The manifest pins the simulator as well as the filter: a change to the simulator's output for an unchanged scenario fails `verify` until `update` is run, which is intended. Determinism across platforms (macOS arm64, Linux x86-64 in CI) rests on the simulator's integer and `detmath` arithmetic; if CI disagrees with the manifest on input hashes, that is a simulator portability defect to fix, not a reason to relax the check.

@@ -1,0 +1,65 @@
+# Conformance: unit tests in each implementation, then the golden corpus
+# (acceptance criterion 8, ADR 4 amendment of 10 December 2026): regenerate all
+# scenarios from the deterministic simulator, check them against the checked-in
+# manifest corpus/golden.tsv, and check Lean, Rust and Go agree.
+name: conformance
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  conformance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go/go.mod
+          cache-dependency-path: |
+            go/go.sum
+            go/processor/go.sum
+
+      - name: Install elan (Lean toolchain from spec/lean/lean-toolchain)
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/cache@v4
+        with:
+          path: spec/lean/.lake
+          key: lake-${{ runner.os }}-${{ hashFiles('spec/lean/lean-toolchain', 'spec/lean/lake-manifest.json', 'spec/lean/**/*.lean') }}
+          restore-keys: lake-${{ runner.os }}-
+
+      - name: Rust tests
+        run: cargo test --workspace --release
+
+      - name: Go tests
+        run: |
+          (cd go && go vet ./... && go test ./...)
+          (cd go/processor && go test ./...)
+
+      - name: Lean build and tests
+        run: (cd spec/lean && lake build && tests/run.sh)
+
+      - name: Golden corpus
+        run: scripts/golden.sh verify
+
+      - name: Keep divergent outputs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: golden-divergence
+          path: |
+            out/golden/**/*.cmp
+          if-no-files-found: ignore
