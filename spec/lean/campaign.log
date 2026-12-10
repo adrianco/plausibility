@@ -1,0 +1,3 @@
+campaign start 2026-12-10T21:09:05Z: 10000000 streams, chunk 2000, seed 6000001, jobs 6, lean 9af6be9
+[  297.1s] 100/5000 chunks, 200000 streams, 0 diverge, 96975298 records
+[  549.1s] 200/5000 chunks, 400000 streams, 0 diverge, 194099101 records

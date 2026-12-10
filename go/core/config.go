@@ -243,7 +243,9 @@ func (t *Table) Lookup(id uint64, class uint32) *SeriesEntry {
 }
 
 func (t *Table) classEntry(class uint32) *SeriesEntry {
-	if class == 0 || len(t.classIDs) == 0 {
+	// A class entry applies whenever present, including for class 0 (the
+	// Lean model: classes.getD cls default); a class without one uses the default.
+	if len(t.classIDs) == 0 {
 		return &t.def
 	}
 	if i, ok := slices.BinarySearch(t.classIDs, class); ok {
