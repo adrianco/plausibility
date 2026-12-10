@@ -16,3 +16,7 @@ DESIGN.md lists gaps in ruVector that are useful beyond this project. ruVector's
 ## Consequences
 
 Work useful to others lands where others can use it. Upstream review may change interfaces; the traits in ADR 10 absorb that.
+
+## Amendment, 10 December 2026
+
+Status: accepted. The fork exists at `adrianco/RuVector` (remote `fork` in the local ruVector checkout). Until the first released build there are no users to coordinate with, so the owner has given standing approval to push branches and open draft PRs as soon as each contribution is ready, without per-PR confirmation. The evidence requirement (scenario, seed, scores in the description) is unchanged. Per-PR confirmation returns at the first release. This also relaxes acceptance criteria 31 and 32 for the same period.
