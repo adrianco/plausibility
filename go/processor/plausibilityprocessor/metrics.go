@@ -306,12 +306,20 @@ func (p *metricsProcessor) processPoint(m pmetric.Metric, dp pmetric.NumberDataP
 	if !ok {
 		v := uncheckedVerdict(p.eng.table.Version())
 		p.va.put(attrs, &v)
+		for _, k := range p.cfg.RemoveAttributes {
+			attrs.Remove(k)
+		}
 		// The filter was reset; metadata for other series is kept and
 		// refreshed by their next points.
 		return true
 	}
 	if created && p.eng.f.Stats().OverflowSeries != overflowBefore {
 		delete(p.meta, id) // beyond the cap: no state, so no metadata either
+	}
+	if p.matched {
+		for _, k := range p.cfg.RemoveAttributes {
+			attrs.Remove(k)
+		}
 	}
 	return p.matched
 }

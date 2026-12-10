@@ -24,6 +24,10 @@ processors:
     # Every attribute becomes a Prometheus label: leave out per-point values
     # (lag_ms, suppressed) when exporting to Prometheus. Default: all seven.
     verdict_attributes: [confidence, flags, action, rung, threshold_version]
+    # Per-point inputs (simulator or source sequence numbers and arrival
+    # stamps) would make every point a new Prometheus series: drop them
+    # from the output once judged.
+    remove_attributes: [seq, plausibility.seq, plausibility.arrival_unix_nano]
     default:                    # hot-path.md section 2.3 overrides
       expected_interval: 10s
       budget: 100

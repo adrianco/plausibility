@@ -288,3 +288,34 @@ func TestReplayClockIgnoresWallTime(t *testing.T) {
 		t.Fatalf("missing records in data time: %d", missing)
 	}
 }
+
+// remove_attributes strips per-point inputs from judged points (after they
+// were used: the arrival attribute still drives time and seq still counts).
+func TestRemoveAttributes(t *testing.T) {
+	cfg := createDefaultConfig()
+	cfg.UseArrivalAttribute = true
+	cfg.RemoveAttributes = []string{attrSeq, attrArrival}
+	p, _, _ := newMetrics(t, cfg)
+	var flags []int64
+	for i, seq := range []string{"5", "4"} {
+		ts := t0.Add(time.Duration(i) * time.Second)
+		md := build(nil, point{name: "g", ev: ts, v: 1, attrs: map[string]string{
+			attrSeq: seq, attrArrival: strconv.FormatInt(ts.UnixNano(), 10), "zone": "a"}})
+		_ = p.ConsumeMetrics(context.Background(), md)
+		eachPoint(md, func(_ string, dp pmetric.NumberDataPoint) {
+			flags = append(flags, intAttr(t, dp, attrFlags))
+			if _, ok := dp.Attributes().Get(attrSeq); ok {
+				t.Error("seq not removed")
+			}
+			if _, ok := dp.Attributes().Get(attrArrival); ok {
+				t.Error("arrival not removed")
+			}
+			if strAttr(dp, "zone") != "a" {
+				t.Error("zone removed")
+			}
+		})
+	}
+	if flags[0] != 0 || flags[1] != int64(core.FlagOutOfOrder) {
+		t.Fatalf("flags %v (seq must be read before removal)", flags)
+	}
+}

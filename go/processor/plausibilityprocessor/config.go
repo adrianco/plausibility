@@ -84,6 +84,11 @@ type Config struct {
 	// every attribute becomes a label, so per-point values (lag_ms,
 	// suppressed) multiply series; drop them there.
 	VerdictAttributes []string `mapstructure:"verdict_attributes"`
+	// RemoveAttributes are data point attributes removed from metric points
+	// after they are judged: inputs that vary per point, such as
+	// plausibility.seq and plausibility.arrival_unix_nano, which behind a
+	// Prometheus exporter would make every point a new series.
+	RemoveAttributes []string `mapstructure:"remove_attributes"`
 	// ThresholdTableFile, if set, is a threshold table in the formats.md
 	// "config" line format (as published by the cold path, or the first line
 	// of a simulator input.jsonl): its default and per-series entries are the
