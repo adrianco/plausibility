@@ -203,6 +203,7 @@ impl Tracker {
             .max(self.spec.min_sigma)
             .max(self.spec.rel_sigma * mean.abs());
         let half = n / 2;
+        let third = n / 3;
         let m = |s: &[f64]| s.iter().sum::<f64>() / s.len() as f64;
         let e = Evidence {
             series,
@@ -210,7 +211,11 @@ impl Tracker {
             mean,
             sigma,
             n: n as u32,
-            halves: (m(&self.learn[..half]), m(&self.learn[half..])),
+            thirds: [
+                m(&self.learn[..third]),
+                m(&self.learn[third..n - third]),
+                m(&self.learn[n - third..]),
+            ],
             at_ns: t,
         };
         match gate.admit(&e) {

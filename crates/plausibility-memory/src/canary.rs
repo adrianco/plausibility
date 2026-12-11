@@ -70,7 +70,7 @@ pub struct Canary {
     last_seq: u64,
     last_event: i64,
     last_arrival: i64,
-    /// Recent outcomes `(arrival time, failed)`, newest last.
+    /// Recent outcomes `(arrival time, delivery failed)`, newest last.
     recent: VecDeque<(i64, bool)>,
     pub last_failure_ns: i64,
 }
@@ -99,12 +99,13 @@ impl Canary {
         }
     }
 
-    /// Failures among the last `window` canaries expected.
+    /// Delivery failures among the last `window` canaries expected.
     pub fn recent_failures(&self) -> usize {
         self.recent.iter().filter(|(_, f)| *f).count()
     }
 
     /// Check one received canary sample.
+    #[allow(clippy::too_many_arguments)]
     pub fn check(
         &mut self,
         c: &CanaryContract,
@@ -148,12 +149,22 @@ impl Canary {
         if lag < c.min_lag_ns || lag > c.max_lag_ns {
             fail(CanaryFailure::Lag, out);
         }
-        let failures = out.len() - n0;
+        // Delivery failures (lost, late, early, out of order, mis-spaced)
+        // implicate the path; a wrong value alone may be the emitter's own
+        // fault, so it flags the canary but does not count against the path.
+        let evs = &out[n0..];
+        if !evs.is_empty() {
+            self.last_failure_ns = self.last_failure_ns.max(arrival_ns);
+        }
+        let delivery = evs
+            .iter()
+            .filter(|e| e.failure != CanaryFailure::Value)
+            .count();
         // Lost canaries count as outcomes of their own.
-        for _ in 1..failures.max(1) {
+        for _ in 1..delivery.max(1) {
             self.outcome(arrival_ns, true, window);
         }
-        self.outcome(arrival_ns, failures > 0, window);
+        self.outcome(arrival_ns, delivery > 0, window);
         if seq > self.last_seq {
             self.last_seq = seq;
             self.last_event = event_ns;
@@ -221,7 +232,9 @@ mod tests {
                 CanaryFailure::Lag
             ]
         );
-        assert!(k.recent_failures() >= 4);
+        // Lost, late, and the replay (order and lag): the value failure
+        // does not count against the path.
+        assert_eq!(k.recent_failures(), 4);
         k.tick(100 * S, 6, &mut ev);
         assert_eq!(ev.last().unwrap().failure, CanaryFailure::Silent);
     }

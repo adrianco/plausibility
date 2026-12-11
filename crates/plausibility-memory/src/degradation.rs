@@ -688,10 +688,10 @@ impl ColdPath {
                             .insert(path.clone(), now + cfg.state_window_ns + 5 * SEC);
                         // Flag the path's series that contribute.
                         for (id, w) in &ws {
-                            if w.z.iter().flatten().any(|z| *z >= 3.0) {
-                                if let Some(s) = self.series.get_mut(id) {
-                                    s.h10.state_until = now + cfg.state_window_ns + 5 * SEC;
-                                }
+                            if w.z.iter().flatten().any(|z| *z >= 3.0)
+                                && let Some(s) = self.series.get_mut(id)
+                            {
+                                s.h10.state_until = now + cfg.state_window_ns + 5 * SEC;
                             }
                         }
                     }

@@ -15,16 +15,16 @@ use ruvector_proof_gate::{HashChainGate, WriteGate, WritePayload, WriteReceipt};
 pub struct EvidenceRule {
     /// At least this many observations.
     pub min_n: u32,
-    /// The two halves' means may differ by at most this many sigmas: a
-    /// baseline learned across a trend is not a baseline.
-    pub max_half_shift: f64,
+    /// The thirds' means may differ by at most this many sigmas: a
+    /// baseline learned across a trend or a step is not a baseline.
+    pub max_shift: f64,
 }
 
 impl Default for EvidenceRule {
     fn default() -> Self {
         EvidenceRule {
             min_n: 20,
-            max_half_shift: 1.0,
+            max_shift: 1.0,
         }
     }
 }
@@ -52,11 +52,15 @@ impl ProofGate {
     }
 
     fn sufficient(&self, e: &Evidence) -> bool {
-        e.n >= self.rule.min_n
-            && e.mean.is_finite()
-            && e.sigma.is_finite()
-            && e.sigma > 0.0
-            && (e.halves.0 - e.halves.1).abs() <= self.rule.max_half_shift * e.sigma
+        e.n >= self.rule.min_n && e.mean.is_finite() && e.sigma.is_finite() && e.sigma > 0.0 && {
+            let (lo, hi) = e
+                .thirds
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), &x| {
+                    (l.min(x), h.max(x))
+                });
+            hi - lo <= self.rule.max_shift * e.sigma
+        }
     }
 }
 
@@ -67,8 +71,8 @@ impl Gate for ProofGate {
             return None;
         }
         let meta = format!(
-            "{}:{}:n={}:halves={:.6},{:.6}",
-            e.series, e.metric, e.n, e.halves.0, e.halves.1
+            "{}:{}:n={}:thirds={:.6},{:.6},{:.6}",
+            e.series, e.metric, e.n, e.thirds[0], e.thirds[1], e.thirds[2]
         );
         let p = WritePayload::new(e.series, vec![e.mean as f32, e.sigma as f32])
             .with_metadata(meta.into_bytes())
@@ -101,14 +105,14 @@ impl Gate for ProofGate {
 mod tests {
     use super::*;
 
-    fn ev(n: u32, halves: (f64, f64)) -> Evidence {
+    fn ev(n: u32, thirds: [f64; 3]) -> Evidence {
         Evidence {
             series: 7,
             metric: "lag",
             mean: 100.0,
             sigma: 10.0,
             n,
-            halves,
+            thirds,
             at_ns: 1,
         }
     }
@@ -116,9 +120,9 @@ mod tests {
     #[test]
     fn evidence_rule_then_receipt() {
         let mut g = ProofGate::new(EvidenceRule::default());
-        assert!(g.admit(&ev(5, (100.0, 100.0))).is_none(), "too few");
-        assert!(g.admit(&ev(40, (90.0, 110.0))).is_none(), "trend");
-        let a = g.admit(&ev(40, (98.0, 102.0))).expect("admitted");
+        assert!(g.admit(&ev(5, [100.0; 3])).is_none(), "too few");
+        assert!(g.admit(&ev(40, [90.0, 100.0, 110.0])).is_none(), "trend");
+        let a = g.admit(&ev(40, [98.0, 102.0, 100.0])).expect("admitted");
         assert!(g.verify(&a));
         let mut forged = a.clone();
         forged.commitment[0] ^= 1;

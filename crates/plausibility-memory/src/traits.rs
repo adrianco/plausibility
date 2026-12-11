@@ -110,8 +110,8 @@ pub struct Evidence {
     pub sigma: f64,
     /// Observations behind it.
     pub n: u32,
-    /// Means of the first and second halves of the observations.
-    pub halves: (f64, f64),
+    /// Means of the first, middle and last thirds of the observations.
+    pub thirds: [f64; 3],
     pub at_ns: i64,
 }
 
