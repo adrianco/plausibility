@@ -154,7 +154,7 @@ impl St {
         }
     }
     pub(crate) fn active(&self, now: i64) -> bool {
-        self.has && !self.ended && now - self.last_t <= 3 * self.info.interval_ns + 2 * SEC
+        self.has && !self.ended && now.saturating_sub(self.last_t) <= 3 * self.info.interval_ns + 2 * SEC
     }
     fn rate(&self, window: i64) -> Option<f64> {
         let &(t1, v1) = self.hist.back()?;
