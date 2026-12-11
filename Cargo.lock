@@ -2215,6 +2215,7 @@ dependencies = [
  "plausibility-core",
  "plausibility-corpus",
  "plausibility-memory",
+ "plausibility-model",
  "plausibility-sim",
  "serde",
  "serde_json",

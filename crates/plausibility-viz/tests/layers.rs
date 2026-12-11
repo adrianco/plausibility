@@ -1,11 +1,14 @@
-//! Replay of run directories that carry the cold path's and the control
-//! filter's output (criterion 27): the directories are built the way
-//! viz/README.md documents (`plausibility-sim run`, `plausibility-cold run`,
-//! `plausibility-control run`), here through the same library calls, then
-//! loaded, streamed and exported.
+//! Replay of run directories that carry the cold path's, the control
+//! filter's and the model filter's output (criterion 27): the directories
+//! are built the way viz/README.md documents (`plausibility-sim run`,
+//! `plausibility-cold run`, `plausibility-control run`, `plausibility-model
+//! run`), here through the same library calls, then loaded, streamed and
+//! exported.
 
 use flate2::read::GzDecoder;
-use plausibility_corpus::{InputRecord, JsonlWriter, TruthRecord, control_flags, read_records};
+use plausibility_corpus::{
+    EffectOrigin, InputRecord, JsonlWriter, ModelVerdict, TruthRecord, control_flags, model_flags, read_records,
+};
 use plausibility_memory::{LoopOptions, closed_loop};
 use plausibility_sim::Scenario;
 use plausibility_viz::export;
@@ -33,8 +36,9 @@ fn write<T: serde::Serialize>(p: &Path, recs: &[T]) {
 
 /// Build `<tmp>/<name>-<seed>` as the documented commands do: simulator
 /// input and truth, the cold path's output, replay input and canaries, and
-/// (with `control`) the control filter's verdicts.
-fn build_run(name: &str, seed: u64, opts: LoopOptions, control: bool) -> PathBuf {
+/// (with `control`) the control filter's verdicts and (with `model`) the
+/// model filter's verdicts and score.
+fn build_run(name: &str, seed: u64, opts: LoopOptions, control: bool, model: bool) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("plausibility-viz-layers-{}/{name}-{seed}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let sc = Scenario::load(root().join(format!("scenarios/{name}.toml"))).unwrap();
@@ -52,6 +56,14 @@ fn build_run(name: &str, seed: u64, opts: LoopOptions, control: bool) -> PathBuf
         let contracts = plausibility_control::contract::load_dir(&root().join("contracts/sim")).unwrap();
         let verdicts = plausibility_control::simrun::run(contracts, &truth, &output);
         write(&dir.join("control.jsonl"), &verdicts);
+    }
+    if model {
+        let contracts = plausibility_control::contract::load_dir(&root().join("contracts/sim")).unwrap();
+        let r = plausibility_model::simrun::run(contracts, &truth, &output, plausibility_model::ModelConfig::default());
+        write(&dir.join("model.jsonl"), &r.model);
+        write(&dir.join("control.jsonl"), &r.control);
+        let rep = plausibility_sim::score::score_model(&truth, &r.model);
+        std::fs::write(dir.join("model-score.json"), serde_json::to_string_pretty(&rep).unwrap() + "\n").unwrap();
     }
     dir
 }
@@ -115,7 +127,7 @@ fn exported(run: Arc<Run>) -> Vec<Value> {
 
 #[test]
 fn zone_failure_with_cold_path_and_control_replays() {
-    let dir = build_run("zone-failure-retry-storm", 1, LoopOptions::default(), true);
+    let dir = build_run("zone-failure-retry-storm", 1, LoopOptions::default(), true, false);
     let (run, msgs, all) = stream(&dir);
     assert!(run.layers.cold && run.layers.control && !run.layers.model, "{:?}", run.layers);
     assert!(run.data.source.contains("input-cold.jsonl") && run.data.source.contains("control.jsonl"), "{}", run.data.source);
@@ -143,7 +155,7 @@ fn zone_failure_with_cold_path_and_control_replays() {
 
 #[test]
 fn control_hazards_replay_shows_every_control_hazard() {
-    let dir = build_run("control-hazards", 1, LoopOptions::default(), true);
+    let dir = build_run("control-hazards", 1, LoopOptions::default(), true, false);
     let (run, _msgs, all) = stream(&dir);
     assert!(run.layers.control);
     let injected: BTreeSet<String> = run
@@ -169,7 +181,7 @@ fn control_hazards_replay_shows_every_control_hazard() {
 #[test]
 fn cold_path_down_and_canaries_are_shown() {
     let opts = LoopOptions { cold_down_at_ns: Some(1200 * SEC), ..LoopOptions::default() };
-    let dir = build_run("pipeline-degradation", 1, opts, false);
+    let dir = build_run("pipeline-degradation", 1, opts, false, false);
     let (run, msgs, all) = stream(&dir);
     assert!(run.layers.cold && !run.layers.control);
     assert!(!all.cn.is_empty(), "canary failures streamed");
@@ -183,17 +195,51 @@ fn cold_path_down_and_canaries_are_shown() {
 }
 
 #[test]
-fn model_records_pass_through() {
-    // Provisional M8 hook: any object with a numeric at_ns, in time order.
-    let dir = build_run("stale-runbook", 1, LoopOptions::default(), true);
-    std::fs::write(
-        dir.join("model.jsonl"),
-        "{\"at_ns\":20000000000,\"controller\":\"operator\",\"hazards\":[\"missing_updates\"]}\n{\"note\":\"no time\"}\n{\"at_ns\":10000000000,\"controller\":\"ai_sre\",\"flags\":0}\n",
-    )
-    .unwrap();
-    let (run, _, all) = stream(&dir);
-    assert!(run.layers.model);
-    assert_eq!(all.mv.len(), 2);
-    assert_eq!(all.mv[0]["controller"], "ai_sre");
-    assert_eq!(all.mv[1]["hazards"][0], "missing_updates");
+fn wrong_bottleneck_with_every_layer_replays_with_model_data() {
+    let dir = build_run("wrong-bottleneck", 1, LoopOptions::default(), true, true);
+    let (run, _msgs, all) = stream(&dir);
+    assert!(run.layers.cold && run.layers.control && run.layers.model, "{:?}", run.layers);
+    assert!(run.data.source.contains("model.jsonl"), "{}", run.data.source);
+    // Every model verdict is streamed, unchanged and in time order.
+    let file: Vec<ModelVerdict> = plausibility_corpus::read_file(dir.join("model.jsonl")).unwrap();
+    assert!(!file.is_empty());
+    assert_eq!(all.mv, file);
+    assert!(all.mv.windows(2).all(|w| w[0].at_ns <= w[1].at_ns));
+    // The wrong bottleneck: an effect judged at its deadline, expected versus
+    // achieved, raised as a model mismatch on the injection's target.
+    let target = run
+        .data
+        .truth
+        .iter()
+        .find_map(|r| match r {
+            TruthRecord::Injection { hazard, params, .. } if hazard == "wrong_bottleneck" => {
+                params.get("target").and_then(|t| t.as_str()).map(String::from)
+            }
+            _ => None,
+        })
+        .unwrap();
+    let mismatch = all
+        .mv
+        .iter()
+        .find(|v| v.flags & model_flags::MISMATCH != 0 && v.target == target)
+        .unwrap_or_else(|| panic!("no mismatch on {target}"));
+    let e = mismatch.expected.as_ref().unwrap();
+    assert_eq!(e.origin, EffectOrigin::Call);
+    assert!(mismatch.achieved.unwrap() < 0.5 * e.magnitude, "{mismatch:?}");
+    assert!(mismatch.prediction_error.unwrap() > 0.5 && mismatch.energy.unwrap() >= 0.25, "{mismatch:?}");
+    assert_eq!(mismatch.hazards, ["model_mismatch"]);
+    // The export embeds the same model verdicts, field for field.
+    let emb = exported(run.clone());
+    assert_eq!(emb[0]["layers"]["model"], true);
+    let mv: Vec<Value> = emb
+        .iter()
+        .filter(|m| m["type"] == "batch")
+        .flat_map(|m| m["mv"].as_array().cloned().unwrap_or_default())
+        .collect();
+    let raw: Vec<Value> = std::fs::read_to_string(dir.join("model.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(mv, raw);
 }

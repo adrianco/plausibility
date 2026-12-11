@@ -2,7 +2,7 @@
 //! recorded filter output, plus the derived series index and truth schedule.
 
 use crate::protocol::{ControllerMeta, EdgeMeta, Layers, Meta, SeriesMeta, TruthEvent};
-use plausibility_corpus::{ControlVerdict, InputRecord, OutputRecord, TruthRecord, read_file, read_records};
+use plausibility_corpus::{ControlVerdict, InputRecord, ModelVerdict, OutputRecord, TruthRecord, read_file, read_records};
 use plausibility_sim::Scenario;
 use std::collections::HashMap;
 use std::io::BufReader;
@@ -18,8 +18,8 @@ pub const INPUT_NAMES: [&str; 2] = ["input-cold.jsonl", "input.jsonl"];
 
 /// Control filter verdicts (`plausibility-control run`).
 pub const CONTROL_NAME: &str = "control.jsonl";
-/// Model filter records (M8). Provisional: any JSON object with a numeric
-/// `at_ns` is passed to the browser unchanged.
+/// Model filter verdicts (`plausibility-model run`; `ModelVerdict` in
+/// plausibility-corpus, docs/spec/model-filter.md).
 pub const MODEL_NAME: &str = "model.jsonl";
 /// Canary failures (`plausibility-cold run`).
 pub const CANARY_NAME: &str = "canaries.jsonl";
@@ -54,7 +54,7 @@ fn canary_line(v: &serde_json::Value) -> Option<CanaryLine> {
 #[derive(Default)]
 pub struct LayerFiles {
     pub control: Vec<ControlVerdict>,
-    pub model: Vec<serde_json::Value>,
+    pub model: Vec<ModelVerdict>,
     pub canaries: Vec<CanaryLine>,
 }
 
@@ -66,9 +66,9 @@ pub fn load_layers(dir: &Path) -> Result<LayerFiles, String> {
         if p.is_file() { read_file(&p).map_err(|e| format!("{}: {e}", p.display()))? } else { Vec::new() };
     control.sort_by_key(|v| v.at_ns);
     let p = dir.join(MODEL_NAME);
-    let mut model: Vec<serde_json::Value> = if p.is_file() { read_values(&p)? } else { Vec::new() };
-    model.retain(|v| v.is_object() && v["at_ns"].is_number());
-    model.sort_by_key(|v| v["at_ns"].as_i64().unwrap_or(0));
+    let mut model: Vec<ModelVerdict> =
+        if p.is_file() { read_file(&p).map_err(|e| format!("{}: {e}", p.display()))? } else { Vec::new() };
+    model.sort_by_key(|v| v.at_ns);
     let p = dir.join(CANARY_NAME);
     let mut canaries: Vec<CanaryLine> =
         if p.is_file() { read_values(&p)?.iter().filter_map(canary_line).collect() } else { Vec::new() };
@@ -332,7 +332,7 @@ impl Run {
             .max(out_clock.last().copied().unwrap_or(0))
             .max(truth_events.last().map(TruthEvent::time).unwrap_or(0))
             .max(data.layers.control.last().map(|v| v.at_ns).unwrap_or(0))
-            .max(data.layers.model.last().and_then(|v| v["at_ns"].as_i64()).unwrap_or(0))
+            .max(data.layers.model.last().map(|v| v.at_ns).unwrap_or(0))
             .max(data.layers.canaries.last().map(|c| c.at_ns).unwrap_or(0));
         let layers = Layers {
             cold: data.input.iter().any(|r| matches!(r, InputRecord::Config(t) if t.cold_enabled)),

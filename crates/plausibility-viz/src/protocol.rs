@@ -148,7 +148,7 @@ pub struct Layers {
     pub cold: bool,
     /// `control.jsonl` present.
     pub control: bool,
-    /// `model.jsonl` present (model filter, M8; provisional record format).
+    /// `model.jsonl` present (model filter, `plausibility-model run`).
     pub model: bool,
 }
 
@@ -206,10 +206,9 @@ pub struct Batch {
     /// Control filter verdicts (`control.jsonl` lines, unchanged).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cv: Vec<plausibility_corpus::ControlVerdict>,
-    /// Model filter records (`model.jsonl` lines, passed through unchanged:
-    /// the format is provisional until M8 lands; see viz/src/types.ts).
+    /// Model filter verdicts (`model.jsonl` lines, unchanged).
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub mv: Vec<serde_json::Value>,
+    pub mv: Vec<plausibility_corpus::ModelVerdict>,
 }
 
 impl Batch {

@@ -4,11 +4,14 @@
 // path's input-cold.jsonl (built as viz/README.md shows), export it with
 // the plausibility-viz binary, decode the embedded run exactly as the page
 // does, feed every message to the app's Store, and check:
-//   - the layers arrive (cold flag changes, control verdicts, cold health);
+//   - the layers arrive (cold flag changes, control and model verdicts, cold health);
 //   - the browser scorers agree with the Rust ones (score.json written by
-//     plausibility-cold, control-score.json written by plausibility-control);
-//   - the scoreboard, health, control and model panels render the new data.
+//     plausibility-cold, control-score.json written by plausibility-control,
+//     model-score.json written by plausibility-model);
+//   - the scoreboard, health, control and model panels render the new data,
+//     and the model panel shows wrong-bottleneck's mismatch.
 // Skips when there is no such run or no built binary (cargo build --release -p plausibility-viz).
+// The wrong-bottleneck test needs out/wrong-bottleneck-1 with every layer.
 import { build } from "esbuild";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -26,7 +29,7 @@ const src = new URL("../src/", import.meta.url).pathname;
 await build({
   stdin: {
     contents: `export { Store } from "./store"; export { score, controlScore, modelScore } from "./score";
-      export { Scoreboard, HealthPanel, ControlPanel, ModelPanel } from "./panels";`,
+      export { Scoreboard, HealthPanel, ControlPanel, ModelPanel } from "./panels"; export { MODEL_HAZARDS } from "./flags";`,
     resolveDir: src, loader: "ts",
   },
   bundle: true, format: "esm", platform: "neutral", outfile: join(tmp, "app.mjs"), logLevel: "silent",
@@ -36,8 +39,10 @@ const app = await import(pathToFileURL(join(tmp, "app.mjs")).href);
 const bin = ["release", "debug"].map((p) => join(root, "target", p, "plausibility-viz")).find(existsSync);
 const assets = join(root, "viz", "dist");
 const runs = existsSync(outDir)
-  ? readdirSync(outDir).filter((d) => ["control.jsonl", "input-cold.jsonl", "control-score.json", "score.json"].every((f) => existsSync(join(outDir, d, f))))
+  ? readdirSync(outDir).filter((d) => ["control.jsonl", "input-cold.jsonl", "control-score.json", "score.json"].every((f) => existsSync(join(outDir, d, f)))
+    && existsSync(join(outDir, d, "model.jsonl")) === existsSync(join(outDir, d, "model-score.json")))
   : [];
+const ready = !!bin && existsSync(join(assets, "app.js"));
 
 test("there are runs with cold path and control to check (or the check is skipped)", () => {
   if (!bin || !existsSync(join(assets, "app.js"))) console.log("no plausibility-viz binary or viz/dist; skipping");
@@ -59,7 +64,24 @@ function replay(dir) {
   return { store, msgs };
 }
 
-for (const name of bin && existsSync(join(assets, "app.js")) ? runs : []) {
+/**
+ * The browser's model score in the shape of `ModelScore` (plausibility-sim
+ * score.rs), as `plausibility-model run` writes it to model-score.json.
+ */
+function modelScoreJson(store, ms) {
+  return {
+    scenario: store.hello.scenario, seed: store.hello.seed,
+    hazards: Object.fromEntries(ms.hazards.map((h) => [h.hazard, {
+      injections: h.injections, detected: h.detected, detection_rate: h.injections ? h.detected / h.injections : 0,
+      ttd_ms_p50: h.ttdP50, ttd_ms_max: h.ttdMax, path: "model",
+    }])),
+    verdicts: ms.verdicts, clean_verdicts: ms.cleanVerdicts, flagged_clean: ms.flaggedClean,
+    flagged_clean_by_hazard: ms.flaggedCleanByHazard, flagged_clean_by_action: ms.flaggedCleanByAction,
+    other_paths_flagged: Object.fromEntries(ms.otherPaths.map((o) => [o.hazard, [o.flagged, o.injections]])),
+  };
+}
+
+for (const name of ready ? runs : []) {
   test(`replay with cold path and control: ${name}`, () => {
     const dir = join(outDir, name);
     const { store, msgs } = replay(dir);
@@ -67,9 +89,13 @@ for (const name of bin && existsSync(join(assets, "app.js")) ? runs : []) {
     assert.deepEqual(store.layers, { cold: true, control: true, model: existsSync(join(dir, "model.jsonl")) });
     assert.ok(store.done, "ran to the end");
 
-    // Cold layer: tables changed some series' flags; some records carry cold-path bits.
-    assert.ok(store.series.some((s) => s.coldHist.length > 0), "cold flag history");
-    assert.ok(store.recordsCold.some((c) => c !== 0), "records with cold-path flags");
+    // Cold layer: tables published; where a cold-path hazard was injected,
+    // tables changed some series' flags and some records carry cold-path bits.
+    assert.ok(store.health.cold && store.health.cold.tables > 0, "cold tables");
+    if (store.injections.some((i) => ["zeroed", "coordination", "degradation"].includes(i.hazard))) {
+      assert.ok(store.series.some((s) => s.coldHist.length > 0), "cold flag history");
+      assert.ok(store.recordsCold.some((c) => c !== 0), "records with cold-path flags");
+    }
     assert.equal(store.recordsCold.length, store.records.length);
     assert.ok(store.health.cold && store.health.cold.up, "cold path up at the end");
 
@@ -105,7 +131,13 @@ for (const name of bin && existsSync(join(assets, "app.js")) ? runs : []) {
 
     // Panels render the new data.
     const board = fakeRoot(), health = fakeRoot(), control = fakeRoot(), model = fakeRoot();
-    const msc = app.modelScore(store.injections, store.model, store.control, Infinity);
+    const msc = app.modelScore(store.series.map((s) => s.meta), store.injections, store.model, Infinity);
+    if (store.hasModel()) {
+      // Model score matches plausibility-model's model-score.json, field for field.
+      const mw = JSON.parse(readFileSync(join(dir, "model-score.json"), "utf8"));
+      assert.deepEqual(modelScoreJson(store, msc), mw, "model-score.json");
+      assert.equal(store.model.length, readFileSync(join(dir, "model.jsonl"), "utf8").split("\n").filter(Boolean).length, "every model verdict");
+    }
     new app.Scoreboard(board, store).render(sc, cs, msc);
     new app.HealthPanel(health, store).render();
     const cp = new app.ControlPanel(control, store);
@@ -122,7 +154,48 @@ for (const name of bin && existsSync(join(assets, "app.js")) ? runs : []) {
     if (cp.selected >= 0) assert.match(control.innerHTML, /Receipt<\/dt><dd>#\d+ · gate (defer|deny)/);
     console.log(`${name}: ${store.recordsCold.filter(Boolean).length} records with cold bits; sensor ${sc.hazards.map((h) => `${h.hazard} ${h.detected}/${h.injections} (hot ${h.byHot}, cold ${h.byCold})`).join(", ")}; ` +
       `control ${cs.hazards.map((h) => `${h.hazard} ${h.detected}/${h.injections}`).join(", ") || "no injections"}; decisions ${JSON.stringify(cs.decisions)}; flagged clean ${cs.flaggedClean}/${cs.cleanVerdicts}`);
-    if (store.hasModel()) assert.doesNotMatch(model.innerHTML, /No model verdicts/);
-    else assert.match(model.innerHTML, /No model verdicts/);
+    if (store.hasModel()) {
+      assert.doesNotMatch(model.innerHTML, /No model verdicts/);
+      assert.match(board.innerHTML, /Model filter/);
+      for (const h of msc.hazards) assert.ok(board.innerHTML.includes(`<td>${h.hazard}</td>`), `model row ${h.hazard}`);
+      assert.match(health.innerHTML, new RegExp(`${store.model.length} verdicts`));
+      console.log(`${name}: model ${msc.hazards.map((h) => `${h.hazard} ${h.detected}/${h.injections}`).join(", ") || "no injections"}; flagged clean ${msc.flaggedClean}/${msc.cleanVerdicts}`);
+    } else assert.match(model.innerHTML, /No model verdicts/);
   });
 }
+
+test("wrong-bottleneck with every layer: the model panel shows the mismatch", (t) => {
+  const dir = join(outDir, "wrong-bottleneck-1");
+  if (!ready || !runs.includes("wrong-bottleneck-1") || !existsSync(join(dir, "model.jsonl"))) {
+    t.skip("no out/wrong-bottleneck-1 with every layer (viz/README.md)");
+    return;
+  }
+  const { store } = replay(dir);
+  assert.deepEqual(store.layers, { cold: true, control: true, model: true });
+  const mm = store.model.find((r) => r.flags & 1);
+  assert.ok(mm, "a model_mismatch verdict");
+  assert.equal(mm.target, store.injections.find((i) => i.hazard === "wrong_bottleneck").params.target);
+  assert.equal(mm.expected.origin, "call");
+  const ms = app.modelScore(store.series.map((s) => s.meta), store.injections, store.model, Infinity);
+  assert.deepEqual(ms.hazards.map((h) => [h.hazard, h.detected, h.injections]), [["wrong_bottleneck", 1, 1]]);
+  assert.ok(ms.detectedAt.size === 1);
+
+  const model = fakeRoot();
+  new app.ModelPanel(model, store).render();
+  const html = model.innerHTML;
+  // The mismatched effect: its row is marked, with expected against observed and its origin.
+  const row = html.split("<tr").find((r) => r.startsWith(' class="mismatch"'));
+  assert.ok(row, "a mismatch row");
+  const pct = (x) => { const a = Math.abs(x) * 100; return `${a < 10 ? Math.round(a * 10) / 10 : Math.round(a)} %`; };
+  assert.ok(row.includes(`${mm.expected.signal} <span class="muted">${mm.expected.zone}</span> ↓ ${Math.round(mm.expected.magnitude * 100)} % within 120 s`), row);
+  assert.ok(row.includes(`↓ ${pct(mm.achieved)}`), `observed: ${row}`);
+  assert.ok(row.includes("declared (call)"), row);
+  assert.ok(row.includes(`${Math.round((mm.achieved / mm.expected.magnitude) * 100)} %`), row);
+  assert.ok(row.includes("✕ model_mismatch"), row);
+  // The contract's own expectation on the same action was met, and is shown as declared by the contract.
+  const met = html.split("<tr").filter((r) => r.includes("✓ met"));
+  assert.ok(met.some((r) => r.includes("declared (contract)")), "the met contract effect");
+  // Per controller: one mismatched effect, with its contradiction and CUSUM.
+  assert.match(html, new RegExp(`<td>${mm.controller}</td><td class="n">\\d+</td><td class="n">1</td><td class="n">2</td><td class="n">✕ 1</td>`));
+  assert.ok(html.includes(mm.cusum.toFixed(2)), "CUSUM");
+});

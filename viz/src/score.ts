@@ -6,9 +6,10 @@
 // whose detection window is still open and not yet detected is "pending".
 //
 // `controlScore` ports `score_control` (docs/spec/control-filter.md,
-// "Scoring"); `modelScore` is provisional until the model filter (M8) lands.
+// "Scoring"); `modelScore` ports `score_model` (docs/spec/model-filter.md,
+// "Scoring").
 
-import { CONTROL_HAZARDS, HAZARD_MASK, UNCHECKED, flagBit, hazardPath } from "./flags";
+import { CONTROL_HAZARDS, HAZARD_MASK, UNCHECKED, flagBit, hazardPath, modelFlagFor, modelFlagList } from "./flags";
 import type { ControlVerdict, InjectionEvent, ModelVerdict, RecTuple, SeriesMeta } from "./types";
 
 export interface HazardRow {
@@ -25,11 +26,11 @@ export interface Score {
   perInjection: Map<number, InjectionStatus>;
 }
 
-function settleNs(h: string, start: number, end: number, e: number, params: Record<string, unknown>): number {
+/** Settling extension of the interval EWMA (score.rs `settle_ns`; `missing` needs none since hot-path.md revision 2). */
+function settleNs(h: string, e: number, params: Record<string, unknown>): number {
   if (e <= 0) return 0;
   let excess: number;
-  if (h === "missing") excess = (end - start) / e / 8;
-  else if (h === "infrequent") excess = typeof params?.factor === "number" ? (params.factor as number) - 1 : 1.5;
+  if (h === "infrequent") excess = typeof params?.factor === "number" ? (params.factor as number) - 1 : 1.5;
   else if (h === "degradation") excess = 1.5;
   else return 0;
   let n = 1;
@@ -54,7 +55,7 @@ export function score(series: SeriesMeta[], injections: InjectionEvent[], record
   const injs = injections.filter((i) => i.start_ns <= now).map((i) => {
     const e = i.series.length ? Math.max(...i.series.map(interval)) : 0;
     const windowEnd = i.end_ns + 3 * e;
-    return { i, windowEnd, fpEnd: windowEnd + settleNs(i.hazard, i.start_ns, i.end_ns, e, i.params) };
+    return { i, windowEnd, fpEnd: windowEnd + settleNs(i.hazard, e, i.params) };
   });
   const windows = new Map<number, Array<[number, number]>>();
   for (const x of injs) for (const s of x.i.series) {
@@ -191,29 +192,83 @@ export function controlScore(injections: InjectionEvent[], verdicts: ControlVerd
   };
 }
 
-export interface ModelRow { hazard: string; injections: number; byModel: number; byControl: number; pending: number }
+export type ModelRow = ControlRow;
+export interface ModelScore {
+  /** Model-path injections with a target, per injection hazard. */
+  hazards: ModelRow[];
+  verdicts: number;
+  /** Verdicts on targets with no injection active (any path; sensor injections by component and zone). */
+  cleanVerdicts: number;
+  flaggedClean: number;
+  flaggedCleanByHazard: Record<string, number>;
+  /** Flagged clean verdicts by `controller/action`. */
+  flaggedCleanByAction: Record<string, number>;
+  /** Control-path injections whose target received any model flag in their window. */
+  otherPaths: Array<{ hazard: string; flagged: number; injections: number }>;
+  /** Injection id to the time of its first detecting verdict. */
+  detectedAt: Map<number, number>;
+}
 
 /**
- * PROVISIONAL (M8): model-path injections (stale_runbook, wrong_bottleneck)
- * and whether a model record with any hazard on the injection's target
- * (or, lacking a target, from the injection's `params.controller`) falls in
- * start .. end + 30 s, the control filter's window. The control column
- * repeats `controlScore`'s other-path count.
+ * Port of `score_model` (crates/plausibility-sim/src/score.rs), as of `now`.
+ * An injection is detected when a verdict for its `params.target` carries
+ * its model flag between its start and its end + 30 s. A verdict is clean
+ * when no injection is active on its target, counting a sensor injection on
+ * any series of the target's component and zone.
  */
-export function modelScore(injections: InjectionEvent[], records: ModelVerdict[], verdicts: ControlVerdict[], now: number): ModelRow[] {
-  const per = new Map<string, ModelRow>();
-  for (const i of injections) {
-    if (i.start_ns > now || hazardPath(i.hazard) !== "model") continue;
-    let row = per.get(i.hazard); if (!row) per.set(i.hazard, (row = { hazard: i.hazard, injections: 0, byModel: 0, byControl: 0, pending: 0 }));
-    row.injections++;
-    const target = injTarget(i), ctl = typeof i.params?.controller === "string" ? i.params.controller : null;
-    const end = i.end_ns + CONTROL_GRACE_NS;
-    const inWin = (t: number) => t >= i.start_ns && t <= end;
-    const model = records.some((r) => inWin(r.at_ns) && ((r.hazards?.length ?? 0) > 0 || !!r.flags) &&
-      (target ? r.target === target : ctl !== null && r.controller === ctl));
-    if (model) row.byModel++;
-    else if (now <= end) row.pending++;
-    if (target && verdicts.some((v) => v.target === target && v.flags & 0x3ff && inWin(v.at_ns))) row.byControl++;
+export function modelScore(series: SeriesMeta[], injections: InjectionEvent[], verdicts: ModelVerdict[], now: number): ModelScore {
+  const place = (idx: number) => { const m = series[idx]; return m ? `${m.component}.${m.zone}` : null; };
+  const injs = injections.filter((i) => i.start_ns <= now).map((i) => {
+    const path = hazardPath(i.hazard);
+    const sensor = path !== "control" && path !== "model";
+    const places = sensor ? [...new Set(i.series.map(place).filter((p): p is string => p !== null))] : [];
+    return { i, path, target: injTarget(i), places, start: i.start_ns, end: i.end_ns + CONTROL_GRACE_NS };
+  });
+  let clean = 0, flaggedClean = 0;
+  const byHazard: Record<string, number> = {}, byAction: Record<string, number> = {};
+  for (const v of verdicts) {
+    if (injs.some((x) => v.at_ns >= x.start && v.at_ns <= x.end && (x.target === v.target || x.places.includes(v.target)))) continue;
+    clean++;
+    if (v.flags & 0xff) {
+      flaggedClean++;
+      for (const h of modelFlagList(v.flags)) byHazard[h] = (byHazard[h] ?? 0) + 1;
+      const k = `${v.controller}/${v.action}`; byAction[k] = (byAction[k] ?? 0) + 1;
+    }
   }
-  return [...per.values()].sort((a, b) => (a.hazard < b.hazard ? -1 : 1));
+  const first = (x: (typeof injs)[number], bits: number): number | null => {
+    let f: number | null = null;
+    for (const v of verdicts) if (v.target === x.target && v.flags & bits && v.at_ns >= x.start && v.at_ns <= x.end) f = f === null ? v.at_ns : Math.min(f, v.at_ns);
+    return f;
+  };
+  const per = new Map<string, { n: number; d: number; p: number; m: number; ttd: number[] }>();
+  const other = new Map<string, { flagged: number; injections: number }>();
+  const detectedAt = new Map<number, number>();
+  for (const x of injs) {
+    if (x.target === null) continue;
+    if (x.path === "model") {
+      let e = per.get(x.i.hazard); if (!e) per.set(x.i.hazard, (e = { n: 0, d: 0, p: 0, m: 0, ttd: [] }));
+      e.n++;
+      const bit = modelFlagFor(x.i.hazard);
+      const t = bit === null ? null : first(x, bit);
+      if (t !== null) { e.d++; e.ttd.push(Math.trunc(Math.max(0, t - x.start) / 1e6)); detectedAt.set(x.i.id, t); }
+      else if (now <= x.end) e.p++;
+      else e.m++;
+    } else if (x.path === "control") {
+      let o = other.get(x.i.hazard); if (!o) other.set(x.i.hazard, (o = { flagged: 0, injections: 0 }));
+      o.injections++;
+      if (first(x, 0xff) !== null) o.flagged++;
+    }
+  }
+  const hazards = [...per.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([h, e]) => {
+    e.ttd.sort((a, b) => a - b);
+    return {
+      hazard: h, injections: e.n, detected: e.d, pending: e.p, missed: e.m,
+      ttdP50: e.ttd.length ? e.ttd[Math.floor((e.ttd.length - 1) / 2)] : null,
+      ttdMax: e.ttd.length ? e.ttd[e.ttd.length - 1] : null,
+    };
+  });
+  return {
+    hazards, verdicts: verdicts.length, cleanVerdicts: clean, flaggedClean, flaggedCleanByHazard: byHazard, flaggedCleanByAction: byAction,
+    otherPaths: [...other.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([hazard, o]) => ({ hazard, ...o })), detectedAt,
+  };
 }

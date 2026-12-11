@@ -51,24 +51,29 @@ export const CONTROL_HAZARDS = [
   "stopped_too_soon", "applied_too_long", "conflicting_action", "control_coordination", "control_degradation",
 ] as const;
 
-/**
- * PROVISIONAL (M8): model hazards of DESIGN.md's model filter table, in that
- * order; bit i of a model record's `flags` is MODEL_HAZARDS[i]. The model
- * panel shows a record's `hazards` names when present, so a different naming
- * in M8 still renders.
- */
+/** Model-hazard flag bits of `model.jsonl` (`model_flags::NAMES` in plausibility-corpus), indexed by bit. */
 export const MODEL_HAZARDS = [
-  "model_mismatch", "missing_inputs", "missing_updates", "updates_too_rapid",
-  "updates_infrequent", "updates_delayed", "model_coordination", "model_degradation",
+  "model_mismatch", "model_missing_inputs", "model_missing_updates", "model_updates_too_rapid",
+  "model_updates_infrequent", "model_updates_delayed", "model_coordination", "model_degradation",
 ] as const;
 
-/** Model-path scenario hazards in the truth (scored against model records). */
-export const MODEL_SCENARIO_HAZARDS = ["stale_runbook", "wrong_bottleneck"];
+/** Model-path scenario hazards in the truth that predate the flags, and the flag each is scored against. */
+export const MODEL_SCENARIO_HAZARDS: Record<string, string> = { wrong_bottleneck: "model_mismatch", stale_runbook: "model_missing_updates" };
+
+/** Model flag bit for a truth hazard (`model_flags::for_hazard`), or null. */
+export function modelFlagFor(h: string): number | null {
+  const b = MODEL_HAZARDS.indexOf((Object.hasOwn(MODEL_SCENARIO_HAZARDS, h) ? MODEL_SCENARIO_HAZARDS[h] : h) as never);
+  return b >= 0 ? 1 << b : null;
+}
+
+export function modelFlagList(flags: number): string[] {
+  return MODEL_HAZARDS.filter((_, b) => flags & (1 << b));
+}
 
 export function hazardPath(h: string): string {
   if (h === "zeroed" || h === "coordination" || h === "degradation") return "cold";
   if ((CONTROL_HAZARDS as readonly string[]).includes(h)) return "control";
-  if (MODEL_SCENARIO_HAZARDS.includes(h) || (MODEL_HAZARDS as readonly string[]).includes(h)) return "model";
+  if (Object.hasOwn(MODEL_SCENARIO_HAZARDS, h) || (MODEL_HAZARDS as readonly string[]).includes(h)) return "model";
   return "hot";
 }
 

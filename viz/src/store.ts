@@ -77,7 +77,7 @@ export class Store {
   controllers: ControllerMeta[] = [];
   injections: InjectionEvent[] = [];
   actions: ActionEvent[] = [];
-  /** Control verdicts and model records (provisional) received so far, in time order. */
+  /** Control and model verdicts received so far, in time order. */
   control: ControlVerdict[] = [];
   model: ModelVerdict[] = [];
   canaries: CanaryEvent[] = [];
