@@ -68,3 +68,9 @@ campaign: 10000000 streams, 10000000 match, 0 diverge, 4859295534 records, 4180.
 campaign go vs lean: 10000000 streams, 0 diverge
 memcap: peak 174 MB of 4000 MB
 campaign end 2026-12-11T00:54:47Z exit 0
+campaign start 2026-12-11T00:55:04Z: 10000000 streams, chunk 2000, seed 11000001, jobs 4, three-way at 88d1209 (current Go, bounded timer heap)
+[ 5633.3s] 5000/5000 chunks, 10000000 streams, 0 diverge, 4858818980 records, go: 10000000 streams, 0 diverge
+campaign: 10000000 streams, 10000000 match, 0 diverge, 4858818980 records, 5633.3s wall, 4 jobs, seed 11000001
+campaign go vs lean: 10000000 streams, 0 diverge
+memcap: peak 120 MB of 4000 MB
+campaign end 2026-12-11T02:28:58Z exit 0

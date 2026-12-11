@@ -10,9 +10,9 @@ Everything below is committed and pushed. `main` and `mission/plausibility` poin
 | --- | --- |
 | M0 Product definition | Done: PRFAQ, acceptance criteria, ADRs 1 to 16, hot-path spec (revision 6), formats spec |
 | M1 Simulator | Done: 23 scenarios; golden corpus as a hash manifest (`corpus/golden.tsv`, `scripts/golden.sh`, ADR 4 amendment), verified in CI on Linux |
-| M2 Rust reference core | Done except complete Kani whole-filter proofs (in progress, under an 8 GB cap) |
+| M2 Rust reference core | Done: 69 Kani harnesses (capacity 1), loom, 41 ns mean / 83 ns p99 at 100k series, 0 allocations |
 | M2 Lean model and proofs | Done to revision 6, proofs audited and extended for epochs, retire and classes. 10-million-stream three-way campaign complete (Lean = Rust = Go, 0 divergences, 4.86 billion records, 11 December 2026) |
-| M3 Go port and Collector processor | Done: matches Lean on the golden corpus and 10 million random streams; ocb Collector smoke test; 0 allocations per sample; p99 not yet shown under 1 µs on a quiet machine |
+| M3 Go port and Collector processor | Done: matches Lean on the golden corpus and 10 million random streams; ocb Collector smoke test; 0 allocations per sample; 128 to 139 ns p99 at 100k series on a quiet machine |
 | M4 Visualisation | Done for all four layers (hot, cold, control, model), live, replay and export (criterion 27). Demo live at https://adrianco.github.io/plausibility/zone-failure-demo.html |
 | M5 Cold path on ruVector | Done: `plausibility-memory`; hazards 2 (80%), 4 cross-signal (100%), 9 (100%) over 5 seeds; cold-path-down fail-open tested; restart gaps explained (`docs/spec/cold-path.md`) |
 | M6 State memory, canaries | Done: canaries, CUSUM drift (`ruvector-cusum`), proof-gated thresholds, state memory (off by default: adds no detection), operator feedback; hazard 10 detected 15/15 slow-leak, 20/20 single-degradation, 5/5 pipeline-degradation |
@@ -23,27 +23,39 @@ Everything below is committed and pushed. `main` and `mission/plausibility` poin
 
 ## Verified results
 
-All measured on the original machine (macOS arm64), at the commits noted.
+Measured on the new machine (M5 Pro, 18 cores, 64 GB, macOS arm64) on 10 and 11 December 2026 unless noted.
 
-**Conformance (criteria 10, 34).**
+**Conformance (criteria 8, 10, 34).**
 
-- Rust and Lean produce identical output on all 19 scenarios at revision 6 (about 2.2 million records), on 3 000 random revision-6 streams (1.48 million records), and on 400 000 random revision-6 streams (194 million records) in the interrupted campaign (`spec/lean/campaign.log`). Zero divergences.
-- Go matches Lean on all 19 scenarios at revision 6, but diverges on 1 077 of 3 000 random revision-6 streams: Go sets `OVERFLOW` on a counter decrease across a counter-epoch change where Lean does not (spec section 6.1a, 6.2). The Go agent was fixing this when the host crashed; its last changes (`go/core/config.go`, `go/processor/plausibilityprocessor/factory.go`) are committed as WIP in 55aeeb8 and unverified.
+- Golden corpus: 23 scenarios, seed 1, as a hash manifest (`corpus/golden.tsv`); `scripts/golden.sh verify` regenerates every input, checks the simulator is deterministic, and checks Lean, Rust and Go byte for byte. Passes locally and in CI on Linux (`.github/workflows/conformance.yml`).
+- Random streams: two complete 10-million-stream three-way campaigns, 0 divergences each (`spec/lean/campaign.log`): seed 8000001 (4.86 billion records, Go before the bounded timer heap) and seed 11000001 (4.86 billion records, current Go). Plus 100 000 to 200 000-stream checks after each merge that touched the hot path.
+- The Collector processor, replayed through OTLP, matches Lean on every sample verdict of all 19 original scenarios; the Prometheus per-flag counts equal the reference on 9 scenarios (`deploy/check.sh`).
 
-**Detection (criteria 12, 16).** With the spec's own model (Lean) and the Rust core:
+**Detection (criteria 12, 16, 19, 23, 26).** Best-case numbers: injectors and most scenarios were written from the checks' own definitions. Held-out seeds were run for M7 and M8.
 
-- Hot-path hazards: 320 of 320 injections detected over 10 seeds of the seven single-hazard scenarios (revision 4), and 100 percent in every scenario at revision 6. Worst time to detect: corrupt 4.9 s, overflow 9.3 s, too rapid 10.1 s, out of order 12.3 s, delayed 20.1 s, missing 29.6 s, infrequent 122.7 s.
-- False positives: 0 in 6.6 million clean samples (clean-run, 10 seeds). On `messy-clean` (deploy restarts, pod churn, scaling, network blips, clock skew, jitter), 2.3e-4 at revision 6, all of them `MISSING` across the few seconds of a process restart: an honest flag that the cold path is meant to explain from deploy events.
-- Caveat: injectors were written from the spec's definitions, so these are best-case numbers. `messy-clean` is the first realism check; more is needed.
-- Cold-path hazards (zeroed, coordination, degradation) and control and model hazards score 0: not implemented yet.
+- Hot path: 100 percent of hot-path injections. False positives 0 on clean-run; 2.3e-4 on `messy-clean` (restart `MISSING`), all explained by deploy events once the cold path runs.
+- Cold path (M5, 5 seeds): zeroed 20/25 (the 5 misses are one injection on a queue the model holds at 0), coordination 20/20 and 15/15, cross-signal corrupt 25/25.
+- Hazard 10 (M6, 5 seeds): slow-leak 15/15, single-degradation 20/20, pipeline-degradation 5/5. False-positive samples: clean-run 2.0e-5, messy-clean 2.7e-4, zone-failure 8.9e-4.
+- Control (M7): 60/60 control-hazard injections on tuning seeds and on held-out seeds 6 to 10; false positives on clean actions 0/90 tuning, 1/90 held-out (zone-failure).
+- Model (M8): wrong-bottleneck 10/10 seeds; model hazards 5/5 on tuning seeds and 5/5 held-out except degradation 4/5. False positives (flagged/clean verdicts, held-out): messy-clean 0/60, zone-failure 5/89, control-hazards 10/95.
+- `infrequent` worst case of 2 minutes is inherent: about 10 samples for the averaged interval to cross a factor-2 threshold at 2.4 times a 5 s interval. A faster rule would be a spec change (not made).
 
-**Performance (criterion 11).** Rust `observe` at 100 000 active series: 77 ns mean, 156 ns p99 (batches of 64), zero allocations per sample across all rungs, staleness, flush and the cap path. Measured at revision 4; re-measure at revision 6. Go benchmarks were not reported before the crash.
+**Performance (criterion 11).** Quiet machine, 11 December 2026, 100 000 active series:
+
+| | Mean | p99 | Allocations per sample |
+| --- | --- | --- | --- |
+| Rust `observe` (batches of 64) | 41 ns | 83 ns | 0 |
+| Rust `observe` (batches of 8) | 41 ns | 94 ns | 0 |
+| Go `observe` | 104 ns | 128 to 139 ns | 0 |
+| Go staleness, flush, cap path, retire churn | 22 to 75 ns | 28 to 103 ns | 0 |
+
+Under heavy load (other builds running) Go `observe` p99 reached 1.7 to 3.6 µs, so measure on a quiet machine. The gate kernel in WASM under wazero: 317 ns per decision (busy machine; native 115 ns).
 
 **Proofs (criteria 33, 35, 36).**
 
-- Lean: accounting, fail-open, determinism, flag soundness and completeness for the seven hot-path flags, no hidden hazards (including samples dropped at the sample rung), summary exactness, and the `held_suppressed` bound, all proved with no `sorry`; axioms are only `propext`, `Classical.choice`, `Quot.sound`. Proved through revision 4 by report; revision 6 builds clean and passes tests, but check `spec/lean/README.md`'s proof table covers retire and counter epochs. Open properties are listed there (main one: the staleness index fires in exactly the reference order is tested, not proved).
+- Lean: all properties in `spec/lean/README.md` proved with no `sorry`, audited at revision 6 and extended for counter epochs, retire and classes (`Proofs/Revision6.lean`); 42 theorems axiom-checked (`propext`, `Classical.choice`, `Quot.sound`). Open: staleness firing order (tested), member conservation, a few arithmetic helpers and the JSON codec (tested), held state zero outside the sample rung, series count bound, valid-table installation.
+- Kani: 69 harnesses verify, each alone under 8 GB and 10 minutes, covering `observe` (glue and each phase), `tick`, `flush`, `retire`, `publish` and the components, from a checked invariant at capacity 1 over ten state shapes (`src/filter_kani.rs` header). Not covered: capacity 2 or more (collisions, multi-timer sweeps, multi-series flush sort), lookup with two or more table entries (killed at 8 GB), sketch sortedness (checked by differential testing). NaN from `+inf + -inf` in summary sums is spec-defined IEEE behaviour, not a panic.
 - loom: threshold-table swap passes; it found a use-after-free in the first version.
-- Kani: `sketch_insert_full`, `timer_heap_symbolic` and `verdict_round_trip` verify. The whole-filter harnesses (`observe`/`tick`/`flush`) timed out at 25 minutes; restructuring them was in progress at the crash. `crates/plausibility-core/kani.sh setup` installs a private toolchain under `~/.local/share/plausibility-kani` without touching the shell profile.
 
 ## What the spec revisions changed, and why
 
@@ -142,16 +154,17 @@ Rules:
 - Wrap any long or unfamiliar heavy command in `scripts/memcap.sh <MB> ...`.
 - Budget for concurrent work on a 64 GB machine: at most 32 GB committed across all jobs, leaving the rest for the OS and apps.
 
-## Next steps, in order
+## Next steps
 
-1. **Go revision 6 divergence.** Reproduce with the random streams above, compare `go/core` against `crates/plausibility-core/src/filter.rs` on the epoch rules, fix until zero divergences on at least 100 000 random streams. Then Go benchmarks (p99, zero allocations), the processor's `start_ns`, `class` and `retire` handling, and the `ocb` Collector build in `go/collector/` with a smoke run.
-2. **Finish the 10-million-stream campaign** (Lean vs Rust, then add Go).
-3. **Kani whole-filter proofs**: fixed-size storage under `cfg(kani)` or per-path harnesses, each under 10 minutes.
-4. **Golden corpus** (criterion 8): inputs are 9 to 54 MB per scenario, too large for git. Proposed: check in a manifest of scenario, seed and SHA-256 of `input.jsonl` and of the Lean `expected.jsonl`, and regenerate in CI (the simulator is deterministic). Record this as an amendment to ADR 4.
-5. **Grafana validation** (criterion 28): Collector with the processor, Prometheus exporter, provisioned dashboard, check script against the simulator scoreboard, using `plausibility-sim run --otlp-grpc` playback.
-6. **M5 cold path** on ruVector (ADR 8, 10): topology graph, hazards 2, 4 and 9, restart-gap explanation from deploy events, near-duplicate clustering. Then M6 to M8 per ADRs 13 to 15.
-7. **ruVector fork and draft PRs** (ADR 16), each confirmed before opening.
-8. Re-measure Rust latency at revision 6; investigate the 2-minute worst case for `infrequent`.
+Milestones 1 to 8 are done to the acceptance criteria with the caveats above. Remaining work, in rough priority:
+
+1. **Realism.** Detection numbers are best case. Write scenarios from incident reports rather than from the checks, and extend held-out evaluation to M5 and M6.
+2. **False positives** of the cold and model paths under zone failure (8.9e-4 sample rate; 5/89 model verdicts), and messy-clean clock-skew `DEGRADATION`.
+3. **Processor retention** shorter than a gap loses the `MISSING` flag (8 against 10 on single-missing in Prometheus): retain retired-by-timeout series until their staleness fires.
+4. **Kani** beyond capacity 1, and lookup with two or more table entries under the 8 GB cap.
+5. **Lean** open properties, starting with staleness firing order.
+6. **Go cold-path client** (gRPC) for the Collector processor; cluster ids in the hot path (a spec change across Lean, Rust and Go).
+7. **ruVector**: shepherd the eight draft PRs (#1574 to #1581) and the follow-ups listed in ADR 16; move `plausibility-memory`, `-control` and `-model` from the pinned commit to merged upstream versions as they land.
 
 ## Repository map
 
@@ -166,7 +179,13 @@ Rules:
 | `spec/lean` | Lean 4 executable model, proofs, tests, campaign log |
 | `go/` | Go core, `plausibility-run-go`, `plausibility-compare`, Collector processor (separate module), `ocb` config |
 | `viz/` | Web app (TypeScript, esbuild) |
-| `scenarios/` | 19 scenario files |
+| `crates/plausibility-memory` | Cold path (M5, M6): `plausibility-cold` |
+| `crates/plausibility-control` | Control filter (M7): MCP proxy on `mcp-gate` |
+| `crates/plausibility-model` | Model filter (M8) |
+| `schemas/`, `contracts/` | Control contract schema and simulated controllers' contracts |
+| `corpus/`, `scripts/` | Golden manifest; `golden.sh`, `memcap.sh` |
+| `deploy/` | Prometheus and Grafana validation |
+| `scenarios/` | 23 scenario files |
 
 ## Branches
 

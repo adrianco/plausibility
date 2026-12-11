@@ -28,3 +28,11 @@ Opened 10 December 2026: ruvnet/RuVector#1576, a one-line fix for a deadlock in 
 Opened 10 December 2026: ruvnet/RuVector#1577, `ruvector-sona` builds with `--no-default-features` (serde imports, derives and the coordinator's JSON state methods gated on `serde-support`; 12 compile errors before, none after; default-feature behaviour unchanged). It also notes a flaky upstream test, `trajectory::tests::test_builder`, which asserts a nonzero microsecond latency.
 
 Opened 10 December 2026: ruvnet/RuVector#1578, a bound on `ruvector-sona`'s learned-pattern store. `ReasoningBank::extract_patterns` added up to `k_clusters` new patterns on every background cycle and nothing pruned them (`loops/background.rs:136`), so a long-running engine grew linearly: 8 000 patterns, 7 992 of them near-duplicates, after 1 000 `force_learn` cycles. A new `PatternConfig::max_patterns` (default 1 000) evicts the least recently accessed; behaviour below the bound is unchanged.
+
+Opened 10 December 2026:
+
+- ruvnet/RuVector#1579: optional caller-supplied decision reasons (`DecisionReason {code, detail}`) on TileZero decisions and receipts and in `mcp-gate`, so a control filter can say which STPA control hazard caused a hold or deny. Reasons never change the decision (ruVector ADR-067); on `control-hazards`, seeds 1 to 5, allow/hold/deny stay 97/43/15 and every hold and deny carries `stpa.*` reasons.
+- ruvnet/RuVector#1580: injectable signing key and clock for reproducible receipts. Two runs became byte-identical, as ruVector ADR-067's replay claim requires.
+- ruvnet/RuVector#1581: `NgramHashEmbedding` in `ruvector-core`, a deterministic lexical `EmbeddingProvider` beside the `HashEmbedding` placeholder. On 16 templates, pair F1 0.914 against 0.818, and 18 clusters against 36 (16 true).
+
+Follow-ups not yet opened: per-action evidence in TileZero `decide`, recomputing decisions on replay, online template mining (Drain), OTLP ingestion for `ruvector-server`, Go bindings, and the simulator as a ruVector benchmark example.
