@@ -22,3 +22,5 @@ Work useful to others lands where others can use it. Upstream review may change 
 Status: accepted. The fork exists at `adrianco/RuVector` (remote `fork` in the local ruVector checkout). Until the first released build there are no users to coordinate with, so the owner has given standing approval to push branches and open draft PRs as soon as each contribution is ready, without per-PR confirmation. The evidence requirement (scenario, seed, scores in the description) is unchanged. Per-PR confirmation returns at the first release. This also relaxes acceptance criteria 31 and 32 for the same period.
 
 Opened as drafts on 10 December 2026: ruvnet/RuVector#1574 (`ruvector-cusum`; a new crate rather than an extraction, since `neural-trader-coherence` holds no CUSUM code) and ruvnet/RuVector#1575 (`ruvector-quantile-sketch`). Both were branched from upstream `main` at `36563ff`.
+
+Opened 10 December 2026: ruvnet/RuVector#1576, a one-line fix for a deadlock in `prime-radiant`'s `CoherenceEngine::update_node` (a DashMap write guard held across a read of the same key), found by M5. Until it merges, `plausibility-memory` removes and re-adds nodes instead of updating them.
