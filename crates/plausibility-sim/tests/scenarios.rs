@@ -63,7 +63,7 @@ fn every_scenario_scores_as_expected_under_oracle() {
         .filter(|p| p.extension().is_some_and(|x| x == "toml"))
         .collect();
     files.sort();
-    assert_eq!(files.len(), 22, "expected 22 scenarios");
+    assert_eq!(files.len(), 23, "expected 23 scenarios");
     for f in files {
         let sc = Scenario::load(&f).unwrap();
         let (input, truth) = generate(&sc, 1);

@@ -23,7 +23,7 @@
 //! duration_s = 300
 //!
 //! [[control]]               # control and model hazards
-//! kind = "conflicting_action"   # conflicting_action | stale_runbook | wrong_bottleneck
+//! kind = "conflicting_action"   # conflicting_action | stale_runbook | wrong_bottleneck | model_* (see CONTROL_KINDS)
 //! zone = "b"
 //! component = "payment"
 //! at_s = 900
@@ -46,7 +46,7 @@ pub const SENSOR_HAZARDS: [&str; 10] = [
 ];
 
 /// Control and model hazard kinds a scenario may script (`[[control]]`).
-pub const CONTROL_KINDS: [&str; 13] = [
+pub const CONTROL_KINDS: [&str; 19] = [
     "conflicting_action",
     "stale_runbook",
     "wrong_bottleneck",
@@ -60,6 +60,12 @@ pub const CONTROL_KINDS: [&str; 13] = [
     "control_coordination",
     "control_degradation",
     "not_provided",
+    "model_missing_inputs",
+    "model_updates_delayed",
+    "model_coordination",
+    "model_updates_too_rapid",
+    "model_updates_infrequent",
+    "model_degradation",
 ];
 
 fn d_base_rps() -> f64 {

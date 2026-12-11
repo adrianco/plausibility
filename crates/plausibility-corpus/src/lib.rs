@@ -15,6 +15,7 @@ pub mod control;
 pub mod encoding;
 pub mod input;
 pub mod io;
+pub mod model;
 pub mod output;
 pub mod truth;
 
@@ -24,6 +25,7 @@ pub use encoding::{SeriesId, f64_bits_eq, format_f64};
 pub use input::{
     ClassId, InputRecord, InputSample, MetricKind, SeriesConfig, SeriesOverride, ThresholdTable,
 };
+pub use model::{EffectOrigin, Expected, ModelVerdict, model_flags};
 pub use io::{CorpusError, JsonlWriter, parse_line, read_file, read_records, to_line};
 pub use output::{Action, OutputRecord, Rung, Sketch, Verdict, flags};
 pub use truth::{EventScore, FalsePositive, HazardScore, ScoreReport, TruthRecord};

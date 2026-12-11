@@ -83,3 +83,15 @@ New dependencies of `plausibility-control`, pinned to `36563ff`. Findings with s
 | `Evidence` | `cognitum-gate-kernel` | One `TileState` per controller, witness observations per call | Accepted. Natively it needs its default `std` feature: without it the crate installs a 64 KB bump global allocator and a panic handler. Without `std` it compiles unchanged to WASM (ADR 13) |
 
 Nothing is replaced. `mcp-gate` is an MCP server exposing the gate's own tools, not a proxy, so the MCP proxy in front of an agent's tools (`plausibility-control proxy`) is ours and calls `mcp-gate` in-process. Detection: control-hazards 50/50 and conflicting-action 10/10 over 5 seeds, no flagged verdicts on clean targets in any scenario (docs/spec/control-filter.md).
+
+## Amendment, 10 December 2026 (M8, model filter)
+
+`plausibility-model` adds one direct dependency, `ruvector-sona`, pinned to `36563ff` with its default features (the M6 finding still holds). `prime-radiant` and `ruvector-cusum` are reached through `plausibility-memory`'s wrappers, so the `update_node` workaround and the fork pin are shared. Two new traits in `plausibility-model/src/traits.rs`. Findings with source line references are in docs/spec/model-filter.md.
+
+| Trait | Crate | Used as | Result |
+| --- | --- | --- | --- |
+| `Contradiction` | `prime-radiant` (`SheafCoherence`) | One expectation node (state 1) and one observation node (state `x`, the achieved change over the expected magnitude) per judged expectation, identity restriction maps; edge energy `(1 − x)²` decides mismatch (at least 0.25, or 0.5625 when learned); a controller's mean energy over the last hour is its contradiction score | Accepted: wrong-bottleneck detected on all ten seeds |
+| (degradation) | `ruvector-cusum` (`CusumDrift`) | Per controller, upward CUSUM of prediction error against a declared prior (mean 0.25, sigma 0.25), `k = 1`, `h = 10`, winsorised at 3 sigma | Accepted on the scenario written for it (best case) |
+| `EffectLearner` | `ruvector-sona` | One trajectory per action outcome (query: hashed code of controller, action and component; step: relative change of three candidate signals); `find_patterns` gives which signal moves and which way | Accepted for direction only. A pattern centroid is an L2-normalised blend of query and step, so it carries no magnitude; the magnitude is ours (half the median recorded change). Each `force_learn` re-clusters every stored trajectory and appends new patterns without removing old ones (`reasoning_bank.rs` `extract_patterns`), so patterns grow with learning cycles: candidate upstream fix (ADR 16). In the scored scenarios no undeclared action kind reaches three outcomes within one run, so learned effects are exercised only in `tests/learned.rs` |
+
+Nothing is replaced.

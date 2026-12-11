@@ -45,9 +45,11 @@
               "description": "System versions the plan was written for, per component (glob with *). A target component deployed at another version is a coordination problem.",
               "type": "object",
               "additionalProperties": { "type": "string" }
-            }
+            },
+            "max_changes": { "type": "integer", "minimum": 0, "description": "System changes (deploys and rollbacks to a new version) the plan tolerates before it must be revised. More is the model hazard 'updates infrequent' (docs/spec/model-filter.md)." }
           }
-        }
+        },
+        "time_constant_s": { "type": "number", "exclusiveMinimum": 0, "description": "How fresh the controller's view must be: when the newest sample of a signal it reads is older than this, it acts on a delayed view (model filter). Default: a quarter of its shortest expected-effect deadline, else 30 s." }
       }
     },
     "signals": {

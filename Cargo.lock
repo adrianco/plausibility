@@ -2179,6 +2179,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "plausibility-model"
+version = "0.1.0"
+dependencies = [
+ "plausibility-control",
+ "plausibility-corpus",
+ "plausibility-difftest",
+ "plausibility-memory",
+ "plausibility-sim",
+ "ruvector-sona",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "plausibility-sim"
 version = "0.1.0"
 dependencies = [
