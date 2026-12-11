@@ -1,6 +1,6 @@
 # Status and handoff
 
-10 December 2026 · written for moving development to a new machine after two host crashes
+10 December 2026 · written for moving development to a new machine after two host crashes; updated 11 December 2026 after milestones 5 to 8
 
 Everything below is committed and pushed. `main` and `mission/plausibility` point at the same commit. Nothing was lost in the crashes: uncommitted agent work was recovered and committed, marked WIP where it was not verified.
 
@@ -9,17 +9,17 @@ Everything below is committed and pushed. `main` and `mission/plausibility` poin
 | Milestone | State |
 | --- | --- |
 | M0 Product definition | Done: PRFAQ, acceptance criteria, ADRs 1 to 16, hot-path spec (revision 6), formats spec |
-| M1 Simulator | Done except the checked-in golden corpus |
-| M2 Rust reference core | Done except complete Kani proofs |
+| M1 Simulator | Done: 23 scenarios; golden corpus as a hash manifest (`corpus/golden.tsv`, `scripts/golden.sh`, ADR 4 amendment), verified in CI on Linux |
+| M2 Rust reference core | Done except complete Kani whole-filter proofs (in progress, under an 8 GB cap) |
 | M2 Lean model and proofs | Done to revision 6, proofs audited and extended for epochs, retire and classes. 10-million-stream three-way campaign complete (Lean = Rust = Go, 0 divergences, 4.86 billion records, 11 December 2026) |
 | M3 Go port and Collector processor | Done: matches Lean on the golden corpus and 10 million random streams; ocb Collector smoke test; 0 allocations per sample; p99 not yet shown under 1 µs on a quiet machine |
-| M4 Visualisation | Done; demo live at https://adrianco.github.io/plausibility/zone-failure-demo.html |
-| M5 Cold path on ruVector | Not started (crate audit done, ADR 10) |
-| M6 State memory, canaries | Not started |
-| M7 Control filter | Not started |
-| M8 Model filter | Not started |
-| Grafana and Prometheus validation | Not started (needs the Go Collector build) |
-| ruVector fork and PRs | Not started |
+| M4 Visualisation | Done for hot path, cold path and control filter; model panel being wired to real M8 records. Demo live at https://adrianco.github.io/plausibility/zone-failure-demo.html |
+| M5 Cold path on ruVector | Done: `plausibility-memory`; hazards 2 (80%), 4 cross-signal (100%), 9 (100%) over 5 seeds; cold-path-down fail-open tested; restart gaps explained (`docs/spec/cold-path.md`) |
+| M6 State memory, canaries | Done: canaries, CUSUM drift (`ruvector-cusum`), proof-gated thresholds, state memory (off by default: adds no detection), operator feedback; hazard 10 detected 15/15 slow-leak, 20/20 single-degradation, 5/5 pipeline-degradation |
+| M7 Control filter | Done: contract schema and importers (HPA, OpenSLO), `plausibility-control` MCP proxy on `mcp-gate`; 60/60 control hazards on tuning and held-out seeds; gate kernel under wazero 317 ns per decision (`docs/spec/control-filter.md`) |
+| M8 Model filter | Done: `plausibility-model`; wrong-bottleneck detected on 10 of 10 seeds; model hazards 5/5 on tuning seeds, 5/5 held-out except degradation 4/5 (`docs/spec/model-filter.md`) |
+| Grafana and Prometheus validation | Done: `deploy/check.sh`, per-flag Prometheus counts equal the reference on 9 scenarios; provisioned dashboard |
+| ruVector fork and PRs | Fork `adrianco/RuVector`; draft PRs ruvnet/RuVector#1574 (CUSUM), #1575 (quantile sketch), #1576 (prime-radiant deadlock), #1577 (sona features) |
 
 ## Verified results
 
