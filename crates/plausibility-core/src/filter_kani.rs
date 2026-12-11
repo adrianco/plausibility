@@ -1,87 +1,108 @@
 //! Whole-filter Kani harnesses (ADR 9, acceptance criterion 35): `observe`,
-//! `tick`, `flush` and `retire` cannot panic, overflow or index out of bounds.
+//! `tick`, `flush` and `retire` cannot panic, overflow or index out of
+//! bounds. Run with `./kani.sh all` (one harness at a time, each under the
+//! 8 GB memory cap and 600 s limit).
 //!
 //! # Method: induction over a checked invariant, composed by stubs
 //!
-//! `Core::kani_inv` is a predicate over the whole filter state (series table,
+//! `Core::kani_inv` is a predicate over the whole filter state (series slots,
 //! hash index, free lists, summary pool, timer heap). Each harness:
 //!
-//! 1. builds a state with every field symbolic and *assumes* `kani_inv`
-//!    (`kani_any`), so it ranges over every state of that shape satisfying
-//!    the invariant, not only states some construction sequence reaches;
-//! 2. runs one operation with symbolic input; Kani checks every panic,
-//!    arithmetic overflow, out-of-bounds index and `debug_assert` on the way,
+//! 1. builds a filter of one concrete *shape* (`C1`) with every other field
+//!    symbolic and *assumes* `kani_inv` (`c1_state`), so it ranges over
+//!    every state of that shape satisfying the invariant, not only states
+//!    some call sequence reaches;
+//! 2. runs one operation or phase with symbolic input; Kani checks every
+//!    panic, arithmetic overflow, out-of-bounds index and `debug_assert`,
 //!    and `NullSink` checks every emitted verdict is well-formed;
 //! 3. *asserts* `kani_inv` (and the operation's postcondition) afterwards.
 //!
-//! The same predicate is assumed and asserted, and `fresh_filter_inv` shows a
-//! new filter satisfies it, so by induction no sequence of `observe`, `tick`,
-//! `flush`, `retire` and `publish` (which leaves `Core` untouched) panics.
+//! Float NaN is not a panic. `ladder_live_sum*` run with Kani's
+//! `--no-overflow-checks` (see `kani.sh`), which there removes only CBMC's
+//! "NaN on addition" check on a summary's `sum += v` (+inf + -inf, an IEEE
+//! left fold as hot-path.md specifies) and a CBMC division-by-zero check that
+//! duplicates rustc's remainder-by-zero panic check; rustc's own integer
+//! overflow and bounds panics are still checked.
 //!
-//! `observe` is `now = max(now, arrival); fire_stale; <rest>`. `fire_stale`
-//! is exactly `tick`'s body, so `tick_any_state` proves it from every
-//! invariant state, establishing `kani_inv` and "no armed timer is due"
-//! (`kani_none_due`). The observe harnesses stub `fire_stale` by
-//! `kani_fire_stale_post`, which assumes that postcondition: the rest of
-//! `observe` is then verified from every invariant state with nothing due,
-//! a superset of the states `fire_stale` can produce. This split, plus the
-//! component stubs below, is what brings each harness under 10 minutes.
+//! The same predicate is assumed and asserted, the ten shapes partition the
+//! invariant states, and `fresh_filter_inv` shows a new filter satisfies it,
+//! so by induction no sequence of `observe`, `tick`, `flush`, `retire` and
+//! `publish` (which never touches `Core`) panics — at capacity 1 (below).
 //!
-//! Component stubs (each verified separately in `kani_proofs.rs`):
+//! `observe` is verified in four pieces. `fire_stale` is `tick`'s body:
+//! `tick_*` proves it from every invariant state, establishing `kani_inv` and
+//! "no armed timer is due" (`kani_none_due`). The rest of `observe` calls
+//! three phases (`Core::window_step`, `Core::check_update`, `Core::ladder`;
+//! split out of `observe` for this, `#[inline(always)]`, no behaviour
+//! change). `window_*`, `check_*` and `ladder_*` verify each phase from every
+//! invariant state with a live series and any inputs the caller can pass
+//! (any valid configuration, sample, lag, window count, defined flags).
+//! `obs_glue_*` verifies `observe` itself (time, lookup, find-or-create,
+//! the cap/overflow path) with `fire_stale` replaced by its postcondition
+//! and each phase by a stub that *asserts* the phase's precondition (a live
+//! slot, an invariant state, `arrival == now`, defined flags) and returns
+//! any result the phase can return.
+//!
+//! Component stubs (each verified separately):
 //! - `Sketch::insert` by a no-op. The filter never reads a sketch: it
 //!   creates `Sketch::new()` (valid), passes it to `insert` and copies it
 //!   into a `Summary` record; no branch, index or arithmetic depends on its
-//!   contents. `sketch_insert_valid` proves `insert` cannot panic and
-//!   keeps a valid sketch valid, for every valid sketch and every value, so
-//!   by induction every real call meets its precondition and cannot panic.
-//!   (Using the contract itself as the stub havocs a 384-byte sketch at a
-//!   symbolic offset in the summary pool, which alone took CBMC past 8 GB.)
-//! - `config::mix` by the identity: index code uses keys only through
-//!   equality, `hash & mask` and key order; symbolic keys under the identity
-//!   still reach every combination of these (justified at `mix_identity`).
-//!   `mix_total` proves `mix` itself cannot panic.
-//! - `ThresholdTable::lookup` / `resolve` by "any entry of the table"
-//!   (`lookup_any`, `resolve_any`); `lookup_resolve_total` proves the real
-//!   functions never panic and return one of those entries.
-//! - `<[u32]>::sort_unstable_by_key` in `flush` by an insertion sort with the
-//!   same key function (`sort_by_key_small`, selected by `cfg(kani)` at the
-//!   call site). The real sort is the standard
-//!   library's; only its symbolic unrolling was intractable. The key
-//!   closure (which indexes `series`) is still executed on every element.
+//!   contents. `sketch_insert_total` proves `insert` cannot panic and keeps
+//!   `len <= 64`, for every sketch with `len <= 64` (any bins, sorted or
+//!   not) and every value; `sketch_insert_full` checks the merge path.
+//! - `config::mix` by the constant 0 (`mix_zero`): at capacity 1 the index
+//!   has two slots and at most one key, and probing is cyclic, so both
+//!   ideal slots are equivalent up to rotation. `mix_total` proves `mix`
+//!   total.
+//! - `ThresholdTable::lookup` / `resolve` by a fresh arbitrary entry or
+//!   valid configuration (`lookup_any`, `resolve_any`);
+//!   `lookup_resolve_{0,1}` prove the real functions never panic and
+//!   return an entry of the table (all validated by the builder), for tables
+//!   with 0 or 1 per-series entries and classes.
+//! - The pure helpers `floor_to` (asserting its precondition `w > 0`),
+//!   `sat_mul`, `abs` and `lag_ms` by unconstrained results;
+//!   `arith_helpers_total` proves them total. No index, allocation or
+//!   panic in the filter depends on their exact values.
+//! - `<[u32]>::sort_unstable_by_key` in `flush` by an insertion sort with
+//!   the same key function (`sort_by_key_small`, selected by `cfg(kani)` at
+//!   the call site; Kani's stub attribute cannot match the method).
+//! - Tables are built directly (`config::kani_stubs::any_table`): what
+//!   `TableBuilder::build` returns with no per-series or class entries.
+//!
+//! What made the harnesses fit in 8 GB (for the record): concrete vector
+//! lengths and slot values (symbolic ones send CBMC down reallocation paths
+//! and turn every `series[i]` access into a byte-level multiplexer), a
+//! constant hash, not executing the table builder symbolically, and
+//! splitting `observe` into phases. MiniSat uses far less memory than the
+//! default CaDiCaL on these problems.
 //!
 //! # Input space covered
 //!
-//! - Filter capacity `CAP = 2` series, hence 4 index slots. Every invariant
-//!   state of that size: 0 to 2 series slots, each live or retired, any
-//!   order of the free list, any valid hash-index layout (including
-//!   collisions and wrap-around), 0 to 2 summary-pool slots with any free
-//!   list, any timer heap whose keys are at or below the true deadlines.
-//!   Every per-series field (counts, timestamps, EWMAs, window counters,
-//!   `sample_counter`, `held_suppressed`, run and summary accumulators,
-//!   rung, pending kind, floats including NaN and infinities) is arbitrary.
-//! - Tables: any valid default configuration, one per-series entry and one
-//!   class entry with any valid configurations and cold-path settings, any
-//!   `max_series` (including below the capacity), global budget, version.
-//! - Samples: every field arbitrary (`i64`/`u64` extremes, NaN, infinities,
-//!   decreasing arrival, future events, `start_ns`, `seq`, `class`).
-//! - `observe` is split by the sampled series: existing series at each of
-//!   the four rungs (`observe_existing_{pass,dedup,summarise,sample}`) and a
-//!   series not in the table (`observe_new_series`: creation, slot reuse and
-//!   the cap/overflow path). Together these cover every sample.
+//! - Capacity 1 (index of 2 slots): every invariant state, as ten shapes
+//!   (`C1`): no slot, a retired slot, or a live series; summary pool empty,
+//!   one free slot, or one slot holding the live series' pending summary;
+//!   the live series armed or not. Every other field is arbitrary:
+//!   counters, timestamps, EWMAs, window counters, `sample_counter`,
+//!   `held_suppressed`, run and summary accumulators, rung, pending kind,
+//!   flags, floats (including NaN and infinities), `now`, global window,
+//!   `overflow_series`, `rejected_tables`.
+//! - Any valid configuration per sample, any default configuration (global
+//!   window), any cold-path settings, `max_series`, global budget, version.
+//! - Samples with every field arbitrary; series ids existing, new, or
+//!   rejected at the cap.
 //!
 //! # Not covered
 //!
-//! - Capacities above 2. The code has no capacity-dependent arithmetic
-//!   beyond index masks and `Vec` bounds checked here; the argument that 2
-//!   suffices (every operation touches one series plus heap/index neighbours)
-//!   is informal. The timer heap alone is verified at 3 (`timer_heap_symbolic`).
-//! - Summary sketches in generated states are empty. A sketch is only
-//!   passed to `Sketch::insert` (contract: any valid sketch in, valid sketch
-//!   out) or copied into a record, so its contents cannot cause a panic.
-//! - The standard library sort and `Vec` growth (pushes stay within the
-//!   capacity reserved at construction but are not checked to avoid
-//!   reallocation; that is a performance property, not a safety one).
-//! - `sync` (an atomic load then `publish`) and `Shared` concurrency (loom).
+//! - Capacities above 1: two or more series interacting through hash
+//!   collisions and probe chains, the heap order of several timers firing
+//!   in one sweep, `flush`'s sort over several series, backward-shift
+//!   deletion past a neighbour, a summary pool of several slots. The
+//!   arithmetic and the per-series logic do not depend on the capacity, and
+//!   the timer heap alone is verified at 3 entries (`timer_heap_symbolic`),
+//!   but these interactions are not model-checked.
+//! - Sketch contents in generated states (empty; see above).
+//! - The standard library sort and `Vec` growth.
+//! - `sync` and `SharedTable` concurrency (loom covers the swap).
 //! - Functional correctness: these harnesses prove absence of panics and
 //!   preservation of the invariant; behaviour is checked against Lean by
 //!   `difftest`.
@@ -90,7 +111,7 @@ use super::*;
 use crate::sketch::Sketch;
 use crate::timer::NO_POS;
 
-
+/// Verdict sink that checks every emitted verdict is well-formed.
 struct NullSink;
 
 impl Sink for NullSink {

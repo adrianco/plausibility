@@ -384,7 +384,7 @@ pub(crate) mod kani_stubs {
     /// Over-approximates `ThresholdTable::lookup`: a fresh, arbitrary entry
     /// (cold flags within `COLD_MASK`, as the builder guarantees). The real
     /// function returns an entry of the table, which is one such entry
-    /// (`lookup_resolve_total`). The filter reads only an entry's cold-path
+    /// (`lookup_resolve_0, lookup_resolve_1`). The filter reads only an entry's cold-path
     /// fields, so its configuration is left at the default. One fresh object
     /// per call keeps every `entry.field` read a single-object access for
     /// CBMC; pointing into the table instead made each read split three ways
@@ -400,7 +400,7 @@ pub(crate) mod kani_stubs {
 
     /// Over-approximates `ThresholdTable::resolve`: a fresh, arbitrary valid
     /// configuration (the real function returns a validated configuration of
-    /// the table: `lookup_resolve_total`).
+    /// the table: `lookup_resolve_0, lookup_resolve_1`).
     pub(crate) fn resolve_any(_t: &ThresholdTable, _id: u64, _class: u32) -> &SeriesConfig {
         alloc::boxed::Box::leak(alloc::boxed::Box::new(any_valid_config()))
     }
