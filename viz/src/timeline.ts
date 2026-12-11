@@ -4,7 +4,7 @@
 // (or the Follow button) to follow the live edge.
 
 import { ACTIONS, DECISION_GLYPH, FLAGS, KINDS, RUNGS, confColor, cssVar, flagList, flagPath, fmtNum, fmtTime } from "./flags";
-import { controlDetail, modelHazards } from "./panels";
+import { controlDetail, effectMeter, expectedText, modelHazards, observedText, originTag } from "./panels";
 import type { Score } from "./score";
 import { type Store, targetMatches } from "./store";
 import { type ControlVerdict, type ModelVerdict, num } from "./types";
@@ -237,8 +237,9 @@ export class Timeline {
   /**
    * Control lane: one marker per verdict, shaped and labelled by decision
    * (✓ allow, ‖ hold, ✕ deny); verdicts on the selected series' target are
-   * drawn full, others faded. Model lane: one marker per model record, or an
-   * empty-state note until the model filter (M8) writes records.
+   * drawn full, others faded. Model lane: one marker per model verdict, a
+   * circle for an effect judged and a diamond for other verdicts, red when
+   * it carries a model hazard; or a note that the run has none.
    */
   private drawLanes(g: CanvasRenderingContext2D, X: (t: number) => number, t0: number, t1: number, pw: number,
     ctlTop: number, ctlH: number, modelTop: number, modelH: number, sel: import("./types").SeriesMeta | null): void {
@@ -266,16 +267,19 @@ export class Timeline {
       g.strokeStyle = grid; g.strokeRect(LEFT, modelTop, pw, modelH);
       if (!st.model.length) {
         g.fillStyle = muted; g.font = "10px system-ui, sans-serif";
-        g.fillText("no model verdicts (model filter, M8)", LEFT + 6, modelTop + modelH / 2 + 3.5);
+        g.fillText("no model verdicts (no model.jsonl)", LEFT + 6, modelTop + modelH / 2 + 3.5);
         g.font = "11px system-ui, sans-serif";
       }
       st.model.forEach((r, i) => {
         if (r.at_ns < t0 || r.at_ns > t1) return;
         const x = X(r.at_ns);
-        const flagged = modelHazards(r).length > 0;
+        const flagged = r.flags !== 0;
         g.globalAlpha = !sel || targetMatches(r.target, sel) ? 1 : 0.35;
         g.fillStyle = flagged ? cssVar("--deny") : muted;
-        g.beginPath(); g.moveTo(x, modelTop + 2); g.lineTo(x + 5, modelTop + modelH / 2); g.lineTo(x, modelTop + modelH - 2); g.lineTo(x - 5, modelTop + modelH / 2); g.fill();
+        g.beginPath();
+        if (r.expected) g.arc(x, modelTop + modelH / 2, 4.5, 0, 2 * Math.PI);
+        else { g.moveTo(x, modelTop + 2); g.lineTo(x + 5, modelTop + modelH / 2); g.lineTo(x, modelTop + modelH - 2); g.lineTo(x - 5, modelTop + modelH / 2); }
+        g.fill();
         this.lanes.model.push([x, i]);
       });
       g.globalAlpha = 1;
@@ -330,12 +334,13 @@ export class Timeline {
 }
 
 function modelTip(r: ModelVerdict): string {
-  const e = r.expected, o = r.observed;
-  return `<b>model record</b> <span class="provisional">provisional</span><br>${fmtTime(r.at_ns)} · ${r.controller}${r.action ? ` ${r.action}` : ""}${r.target ? ` on ${r.target}` : ""}` +
-    (e ? `<br>expected ${e.signal} ${e.direction}${e.magnitude !== undefined ? ` ${e.magnitude}` : ""}${e.learned ? " (learned)" : ""}` : "") +
-    (o ? `<br>observed ${o.change ?? "?"}${o.status ? ` (${o.status})` : ""}` : "") +
-    (typeof r.prediction_error === "number" ? `<br>prediction error ${fmtNum(r.prediction_error)}` : "") +
-    `<br>hazards: ${modelHazards(r).join(", ") || "none"}`;
+  const e = r.expected;
+  return `<b>model verdict</b> (${r.source})<br>${fmtTime(r.at_ns)} · ${r.controller}${r.action ? ` ${r.action}` : ""}${r.target ? ` on ${r.target}` : ""}` +
+    (e ? `<br>expected ${expectedText(e)} · ${originTag(e)}<br>observed ${observedText(r)} · ${effectMeter(r)} of expected` : "") +
+    (typeof r.prediction_error === "number" ? `<br>prediction error ${r.prediction_error.toFixed(2)}${typeof r.energy === "number" ? ` · energy ${r.energy.toFixed(2)}` : ""}` : "") +
+    (typeof r.cusum === "number" ? `<br>controller contradiction ${(r.contradiction ?? 0).toFixed(2)} · CUSUM ${r.cusum.toFixed(2)}` : "") +
+    `<br>hazards: ${modelHazards(r).join(", ") || "none"}` +
+    (r.reasons?.length ? `<br><span class="muted">${r.reasons.map((x) => x.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!)).join("<br>")}</span>` : "");
 }
 
 function niceStep(raw: number): number {

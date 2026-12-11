@@ -2,10 +2,11 @@
 
 import {
   ACTIONS, CONTROL_HAZARDS, DECISION_GLYPH, FLAGS, MODEL_HAZARDS, RUNGS, RUNG_GLYPH, flagPath, fmtNs, fmtNum, fmtTime, hazardPath,
+  modelFlagList,
 } from "./flags";
-import type { ControlScore, ModelRow, Score } from "./score";
+import type { ControlScore, ModelScore, Score } from "./score";
 import type { Store } from "./store";
-import type { ControlVerdict, Health, ModelVerdict } from "./types";
+import type { ControlVerdict, Expected, Health, ModelVerdict } from "./types";
 
 function esc(s: string): string { return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!); }
 const pct = (x: number) => `${(x * 100).toFixed(x > 0 && x < 0.01 ? 2 : 1)}%`;
@@ -46,13 +47,13 @@ function decisionTag(d: string): string { return `<span class="dec ${esc(d)}">${
 export class Scoreboard {
   truth = true;
   constructor(private root: HTMLElement, private store: Store) {}
-  render(sc: Score | null, csc: ControlScore | null, msc: ModelRow[] | null): void {
+  render(sc: Score | null, csc: ControlScore | null, msc: ModelScore | null): void {
     const st = this.store;
     const cold = st.layers.cold;
     if (!this.truth) {
       // Operational view: no ground truth, only what the filters report.
       const total = st.records.reduce((a, r) => a + (r[1] === 3 ? 0 : 1 + r[8]), 0);
-      const ctl = st.hasControl() ? this.controlOperational() : "";
+      const ctl = (st.hasControl() ? this.controlOperational() : "") + (st.hasModel() ? this.modelOperational() : "");
       this.root.innerHTML = `<p class="legend">Ground truth is off: operational view. Samples carrying each flag (no detection scoring)${cold ? "; “from cold” counts those whose flag came from the cold path" : ""}.</p>
         <div class="scroll"><table class="grid"><thead><tr><th>flag</th><th>set by</th><th class="n">samples flagged</th>${cold ? `<th class="n">from cold</th>` : ""}<th class="n">share</th></tr></thead><tbody>
         ${FLAGS.map((f) => `<tr><td>${f.name}</td><td>${f.bit < 10 ? flagPath(f.bit) : "hot"}</td><td class="n">${fmtNum(st.flaggedByBit[f.bit])}</td>${cold ? `<td class="n">${fmtNum(st.coldByBit[f.bit])}</td>` : ""}<td class="n">${total ? pct(st.flaggedByBit[f.bit] / total) : "–"}</td></tr>`).join("")}
@@ -102,13 +103,33 @@ export class Scoreboard {
       </dl>`;
   }
 
-  private modelSection(rows: ModelRow[] | null): string {
+  private modelSection(m: ModelScore | null): string {
     const st = this.store;
-    if (!rows || !rows.length) return st.hasModel() ? `<h3>Model filter <span class="provisional">provisional</span></h3><p class="legend">${st.model.length} model records; no model-path injections in this run.</p>` : "";
-    return `<h3>Model filter <span class="provisional">provisional</span></h3>
-      <p class="legend">${st.hasModel() ? "Detected = a model record with any hazard on the injection's target within start…end + 30 s." : "No model.jsonl in this run: the model filter (M8) has not produced records. The control filter's flags on these targets are shown for reference."}</p>
-      <div class="scroll"><table class="grid"><thead><tr><th>model hazard</th><th class="n">injections</th><th class="n">by model</th><th class="n">pending</th><th class="n">control flagged</th></tr></thead>
-      <tbody>${rows.map((r) => `<tr><td>${esc(r.hazard)}</td><td class="n">${r.injections}</td><td class="n">${st.hasModel() ? tick(r.byModel, "✔") : "–"}</td><td class="n">${st.hasModel() && r.pending ? `… ${r.pending}` : "0"}</td><td class="n">${r.byControl}</td></tr>`).join("")}</tbody></table></div>`;
+    if (!st.hasModel()) {
+      return st.injections.some((i) => hazardPath(i.hazard) === "model")
+        ? `<h3>Model filter</h3><p class="legend">This run has model-hazard injections but no model.jsonl: run plausibility-model (viz/README.md).</p>` : "";
+    }
+    if (!m) return "";
+    const by = Object.entries(m.flaggedCleanByHazard).map(([h, n]) => `${h} ${n}`).join(", ");
+    return `<h3>Model filter <span class="muted">model.jsonl</span></h3>
+      <p class="legend">Detected = a verdict for the injection's target carries the hazard's model flag between its start and its end + 30 s (model-filter.md; wrong_bottleneck is scored as model_mismatch, stale_runbook as model_missing_updates).</p>
+      <div class="scroll"><table class="grid">
+      <thead><tr><th>model hazard</th><th class="n">injections</th><th class="n">detected</th><th class="n">pending</th><th class="n">missed</th><th class="n">TTD p50</th><th class="n">TTD max</th></tr></thead>
+      <tbody>${m.hazards.length ? m.hazards.map((h) => `<tr><td>${esc(h.hazard)}</td><td class="n">${h.injections}</td><td class="n">${tick(h.detected, "✔")}</td>
+        <td class="n">${h.pending ? `… ${h.pending}` : "0"}</td><td class="n">${tick(h.missed, "✖")}</td><td class="n">${ms(h.ttdP50)}</td><td class="n">${ms(h.ttdMax)}</td></tr>`).join("")
+        : `<tr><td colspan="7" class="muted">No model-hazard injections${st.done ? " in this run" : " yet"}</td></tr>`}
+      </tbody></table></div>
+      <dl class="kv">
+        <dt>Flagged clean verdicts</dt><dd>${m.flaggedClean} of ${m.cleanVerdicts} on targets with no injection active${by ? ` (${esc(by)})` : ""}</dd>
+        ${m.otherPaths.length ? `<dt>Control injections</dt><dd>with a model flag on their target: ${m.otherPaths.map((o) => `${esc(o.hazard)} ${o.flagged}/${o.injections}`).join(", ")}</dd>` : ""}
+      </dl>`;
+  }
+
+  private modelOperational(): string {
+    const by = new Map<string, number>();
+    for (const v of this.store.model) for (const h of modelFlagList(v.flags)) by.set(h, (by.get(h) ?? 0) + 1);
+    return `<h3>Model filter</h3><div class="scroll"><table class="grid"><thead><tr><th>model hazard</th><th class="n">verdicts flagged</th></tr></thead><tbody>
+      ${MODEL_HAZARDS.map((h) => `<tr><td>${h}</td><td class="n">${by.get(h) ?? 0}</td></tr>`).join("")}</tbody></table></div>`;
   }
 
   private controlOperational(): string {
@@ -153,7 +174,7 @@ export class HealthPanel {
         <dt>Simulated rate</dt><dd>${h.sim_rate ? `${fmtNum(h.sim_rate)}× real time` : "–"}</dd>
         <dt>Cold path</dt><dd>${coldStatus(h)}</dd>
         <dt>Control filter</dt><dd>${st.hasControl() ? `${st.control.length} verdicts: ${decisionTag("allow")} ${count(st, "allow")} · ${decisionTag("hold")} ${count(st, "hold")} · ${decisionTag("deny")} ${count(st, "deny")}` : `<span class="muted">not in this run (no control.jsonl)</span>`}</dd>
-        <dt>Model filter</dt><dd>${st.hasModel() ? `${st.model.length} records <span class="provisional">provisional</span>` : `<span class="muted">no records (model filter, M8)</span>`}</dd>
+        <dt>Model filter</dt><dd>${st.hasModel() ? `${st.model.length} verdicts, ${st.model.filter((r) => r.flags).length} flagged, ${st.model.filter((r) => r.expected).length} effects judged` : `<span class="muted">not in this run (no model.jsonl)</span>`}</dd>
       </dl>
       ${hist}
       <h3>Records by action</h3>${actions}
@@ -218,10 +239,44 @@ export function controlDetail(v: ControlVerdict): string {
   </dl>`;
 }
 
+/** Arrow for a direction of change. */
+const ARROW: Record<string, string> = { up: "↑", down: "↓" };
+/** A relative change as a percentage: one decimal below 10 %, else whole. */
+const pctOf = (x: number) => { const a = Math.abs(x) * 100; return `${a < 10 ? Math.round(a * 10) / 10 : Math.round(a)} %`; };
+
+/** "declared (call)", "declared (contract)" or "learned": where an expected effect came from. */
+export function originTag(e: Expected): string {
+  return e.origin === "learned"
+    ? `<span class="origin learned" title="learned from earlier action and outcome pairs: lower confidence, mismatch below 25 % of the effect">learned</span>`
+    : `<span class="origin declared" title="declared ${e.origin === "call" ? "by the call itself" : "in the controller's contract"}">declared (${esc(e.origin)})</span>`;
+}
+
+/** Expected effect: signal, zone, direction, magnitude and deadline. */
+export function expectedText(e: Expected): string {
+  return `${esc(e.signal)} <span class="muted">${esc(e.zone)}</span> ${ARROW[e.direction] ?? "?"} ${pctOf(e.magnitude)} within ${fmtNum(e.deadline_s)} s`;
+}
+
+/** Observed change in the expected signal, signed by direction (achieved is along the expected direction). */
+export function observedText(r: ModelVerdict): string {
+  const e = r.expected;
+  if (!e || typeof r.achieved !== "number") return "–";
+  const dir = r.achieved >= 0 ? e.direction : e.direction === "up" ? "down" : "up";
+  return `${ARROW[dir]} ${pctOf(r.achieved)}`;
+}
+
+/** Share of the expected effect that appeared, as a meter (0 to 100 %, or "against" when it moved the other way). */
+export function effectMeter(r: ModelVerdict): string {
+  const e = r.expected;
+  if (!e || typeof r.achieved !== "number" || !(e.magnitude > 0)) return "–";
+  const x = Math.max(-1, Math.min(1, r.achieved / e.magnitude));
+  const bad = (r.flags & 1) !== 0;
+  return `<span class="meter${bad ? " bad" : ""}" role="img" aria-label="${Math.round(x * 100)} % of the expected effect"><span style="width:${Math.max(0, x) * 100}%"></span></span> ${x < 0 ? "against" : `${Math.round(x * 100)} %`}`;
+}
+
 /**
- * Model panel (M8 hook). Empty state until records of the provisional
- * `ModelVerdict` kind arrive; then expected versus observed effect and model
- * hazards per controller.
+ * Model panel: per controller, verdicts, model hazards, contradiction and
+ * CUSUM; each judged effect, expected against observed, and whether it was
+ * declared or learned; and the other findings with their reasons.
  */
 export class ModelPanel {
   constructor(private root: HTMLElement, private store: Store) {}
@@ -229,38 +284,45 @@ export class ModelPanel {
     const st = this.store;
     const modelInj = st.injections.filter((i) => hazardPath(i.hazard) === "model");
     if (!st.hasModel()) {
-      this.root.innerHTML = `<p class="muted">No model verdicts. The model filter (M8, ADR 15) will write <code>model.jsonl</code> beside <code>control.jsonl</code>: for each allowed action, the effect its controller expected (signal, direction, magnitude, deadline) against the observed change, prediction error per controller, and model hazards (mismatch, missing inputs, missing or too rapid updates, delayed, coordination, degradation). This panel shows them when present.</p>
+      this.root.innerHTML = `<p class="muted">No model verdicts in this run. Replay a run directory with <code>model.jsonl</code> written by <code>plausibility-model run</code> (see viz/README.md) to see, for each allowed controller action, the effect its controller expected against the observed change, and the model hazards (mismatch, missing inputs, missing or too rapid or infrequent or delayed updates, coordination, degradation).</p>
         ${modelInj.length ? `<p class="legend">${modelInj.length} model-path injection${modelInj.length > 1 ? "s" : ""} so far in this run (${esc([...new Set(modelInj.map((i) => i.hazard))].join(", "))}).</p>` : ""}`;
       return;
     }
-    const per = new Map<string, { n: number; flagged: number; last: ModelVerdict; hazards: Map<string, number> }>();
+    const per = new Map<string, { n: number; flagged: number; effects: number; mismatched: number; hazards: Map<string, number>; contradiction?: number; cusum?: number }>();
     for (const r of st.model) {
       let e = per.get(r.controller);
-      if (!e) per.set(r.controller, (e = { n: 0, flagged: 0, last: r, hazards: new Map() }));
-      e.n++; e.last = r;
-      const hz = modelHazards(r);
-      if (hz.length) e.flagged++;
-      for (const h of hz) e.hazards.set(h, (e.hazards.get(h) ?? 0) + 1);
+      if (!e) per.set(r.controller, (e = { n: 0, flagged: 0, effects: 0, mismatched: 0, hazards: new Map() }));
+      e.n++;
+      if (r.flags) e.flagged++;
+      if (r.expected) { e.effects++; if (r.flags & 1) e.mismatched++; }
+      for (const h of modelHazards(r)) e.hazards.set(h, (e.hazards.get(h) ?? 0) + 1);
+      if (typeof r.contradiction === "number") e.contradiction = r.contradiction;
+      if (typeof r.cusum === "number") e.cusum = r.cusum;
     }
-    const recent = st.model.slice(-10).reverse();
-    this.root.innerHTML = `<p class="legend"><span class="provisional">provisional</span> record format defined ahead of M8 (viz/src/types.ts, ModelVerdict).</p>
-      <div class="scroll"><table class="grid"><thead><tr><th>controller</th><th class="n">records</th><th class="n">flagged</th><th>hazards</th><th class="n">last error</th><th class="n">CUSUM</th></tr></thead>
-      <tbody>${[...per.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([c, e]) => `<tr><td>${esc(c)}</td><td class="n">${e.n}</td><td class="n">${e.flagged}</td>
-        <td>${esc([...e.hazards.entries()].map(([h, n]) => `${h} ${n}`).join(", ") || "–")}</td><td class="n">${numOr(e.last.prediction_error)}</td><td class="n">${numOr(e.last.cusum)}</td></tr>`).join("")}</tbody></table></div>
-      <h3>Latest: expected versus observed</h3>
-      <div class="scroll"><table class="grid"><thead><tr><th>time</th><th>controller</th><th>action / target</th><th>expected</th><th>observed</th><th>hazards</th></tr></thead>
-      <tbody>${recent.map((r) => `<tr><td>${fmtTime(r.at_ns)}</td><td>${esc(r.controller)}</td><td>${esc([r.action, r.target].filter(Boolean).join(" "))}</td>
-        <td>${r.expected ? esc(`${r.expected.signal} ${r.expected.direction}${r.expected.magnitude !== undefined ? ` ${r.expected.magnitude}` : ""}${r.expected.learned ? " (learned)" : ""}`) : "–"}</td>
-        <td>${r.observed ? esc(`${r.observed.change ?? "?"}${r.observed.status ? ` (${r.observed.status})` : ""}`) : "–"}</td>
-        <td>${esc(modelHazards(r).join(", ") || "–")}</td></tr>`).join("")}</tbody></table></div>`;
+    const effects = st.model.filter((r) => r.expected).slice(-12).reverse();
+    const findings = st.model.filter((r) => !r.expected && (r.flags || r.reasons?.length)).slice(-10).reverse();
+    this.root.innerHTML = `
+      <div class="scroll"><table class="grid"><thead><tr><th>controller</th><th class="n">verdicts</th><th class="n">flagged</th><th class="n">effects judged</th><th class="n">mismatched</th><th>model hazards</th><th class="n">contradiction</th><th class="n">CUSUM</th></tr></thead>
+      <tbody>${[...per.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([c, e]) => `<tr><td>${esc(c)}</td><td class="n">${e.n}</td><td class="n">${e.flagged}</td><td class="n">${e.effects}</td><td class="n">${e.mismatched ? `✕ ${e.mismatched}` : "0"}</td>
+        <td>${esc([...e.hazards.entries()].map(([h, n]) => `${h} ${n}`).join(", ") || "–")}</td><td class="n">${numOr(e.contradiction)}</td><td class="n">${numOr(e.cusum)}</td></tr>`).join("")}</tbody></table></div>
+      <h3>Expected versus observed effect <span class="hint">each effect judged at its deadline, latest first</span></h3>
+      <div class="scroll"><table class="grid model-effects"><thead><tr><th>time</th><th>controller</th><th>action on target</th><th>expected</th><th>origin</th><th>observed</th><th>of expected</th><th class="n">error</th><th class="n">energy</th><th>verdict</th></tr></thead>
+      <tbody>${effects.map((r) => `<tr class="${r.flags & 1 ? "mismatch" : ""}"><td>${fmtTime(r.at_ns)}</td><td>${esc(r.controller)}</td><td>${esc(r.action)} on ${esc(r.target)}</td>
+        <td>${expectedText(r.expected!)}</td><td>${originTag(r.expected!)}</td><td>${observedText(r)}</td><td>${effectMeter(r)}</td>
+        <td class="n">${numOr(r.prediction_error)}</td><td class="n">${numOr(r.energy)}</td>
+        <td>${r.flags ? `<span class="dec deny">✕ ${esc(modelHazards(r).join(", "))}</span>` : `<span class="dec">✓ met</span>`}</td></tr>`).join("")
+        || `<tr><td colspan="10" class="muted">No effects judged yet</td></tr>`}</tbody></table></div>
+      <h3>Other findings <span class="hint">checks at calls and timers, and effects dropped unjudged</span></h3>
+      <div class="scroll"><table class="grid"><thead><tr><th>time</th><th>controller</th><th>action / target</th><th>hazards</th><th>reason</th></tr></thead>
+      <tbody>${findings.map((r) => `<tr><td>${fmtTime(r.at_ns)}</td><td>${esc(r.controller)}</td><td>${esc([r.action, r.target].filter(Boolean).join(" on "))}${r.source === "timer" ? ` <span class="muted">(timer)</span>` : ""}</td>
+        <td>${r.flags ? `<span class="dec deny">${esc(modelHazards(r).join(", "))}</span>` : "–"}</td><td>${esc((r.reasons ?? []).join("; ") || "–")}</td></tr>`).join("")
+        || `<tr><td colspan="5" class="muted">None yet</td></tr>`}</tbody></table></div>`;
   }
 }
 
-/** A model record's hazard names: its `hazards`, else its flag bits read against MODEL_HAZARDS. */
+/** A model verdict's hazard names: its `hazards`, else its flag bits read against MODEL_HAZARDS. */
 export function modelHazards(r: ModelVerdict): string[] {
-  if (Array.isArray(r.hazards)) return r.hazards.map(String);
-  const f = typeof r.flags === "number" ? r.flags : 0;
-  return MODEL_HAZARDS.filter((_, b) => f & (1 << b));
+  return r.hazards?.length ? r.hazards : modelFlagList(r.flags ?? 0);
 }
 
-function numOr(x: unknown): string { return typeof x === "number" && isFinite(x) ? fmtNum(x) : "–"; }
+function numOr(x: unknown): string { return typeof x === "number" && isFinite(x) ? (Math.abs(x) < 10 ? x.toFixed(2) : fmtNum(x)) : "–"; }

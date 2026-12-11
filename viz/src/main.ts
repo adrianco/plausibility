@@ -2,7 +2,7 @@
 
 import { fmtTime } from "./flags";
 import { ControlPanel, HealthPanel, Ladder, ModelPanel, Scoreboard } from "./panels";
-import { type ControlScore, type ModelRow, type Score, controlScore, modelScore, score } from "./score";
+import { type ControlScore, type ModelScore, type Score, controlScore, modelScore, score } from "./score";
 import { LocalSource, type Source, WsSource, decodeEmbedded } from "./source";
 import { Store } from "./store";
 import { Timeline } from "./timeline";
@@ -43,7 +43,7 @@ let userPicked = false;
 let seeking = false;
 let sc: Score | null = null;
 let csc: ControlScore | null = null;
-let msc: ModelRow[] | null = null;
+let msc: ModelScore | null = null;
 let scoreAt = 0;
 let drawn = -1;
 const params = new URLSearchParams(location.search);
@@ -213,7 +213,7 @@ function slowPanels(): void {
   if (ui.truth.checked && scoreVersion !== v && now - scoreAt > 1000) {
     sc = score(store.series.map((s) => s.meta), store.injections, store.records, store.t, store.recordsCold);
     csc = controlScore(store.injections, store.control, store.t);
-    msc = modelScore(store.injections, store.model, store.control, store.t);
+    msc = modelScore(store.series.map((s) => s.meta), store.injections, store.model, store.t);
     timeline.score = sc;
     scoreAt = now; scoreVersion = v;
     drawn = -1; panelsVersion = -1;

@@ -140,7 +140,13 @@ html, body { overflow-x: hidden; }
 .dec { white-space: nowrap; font-weight: 600; }
 .dec.hold { color: var(--hold); }
 .dec.deny { color: var(--deny); }
-.provisional { font-size: 11px; font-weight: 600; border: 1px dashed var(--muted); border-radius: 4px; padding: 0 4px; color: var(--muted); }
+.origin { font-size: 11px; font-weight: 600; border-radius: 4px; padding: 0 4px; white-space: nowrap; }
+.origin.declared { border: 1px solid var(--muted); }
+.origin.learned { border: 1px dashed var(--hold); color: var(--hold); }
+.meter { display: inline-block; vertical-align: middle; width: 48px; height: 8px; border: 1px solid var(--muted); border-radius: 2px; }
+.meter > span { display: block; height: 100%; background: var(--allow); }
+.meter.bad > span { background: var(--deny); }
+tr.mismatch td { background: color-mix(in srgb, var(--deny) 8%, transparent); }
 .grid tr[data-cv] { cursor: pointer; }
 .panel.wide2 { grid-column: span 2; }
 @media (max-width: 720px) { .panel.wide2 { grid-column: auto; } }

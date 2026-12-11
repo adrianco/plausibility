@@ -270,7 +270,7 @@ impl Engine {
             self.ctl_cursor += 1;
         }
         while let Some(v) = l.model.get(self.model_cursor) {
-            if v["at_ns"].as_i64().unwrap_or(0) > t {
+            if v.at_ns > t {
                 break;
             }
             b.mv.push(v.clone());
