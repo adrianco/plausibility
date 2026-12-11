@@ -5,11 +5,13 @@
 //! - [`OutputRecord`] for `output.jsonl` / `expected.jsonl` (sample, run, summary, missing)
 //! - [`TruthRecord`] for `truth.jsonl` (series, edge, injection, action, plus extensions)
 //! - [`ScoreReport`] for `score.json`
+//! - [`ControlVerdict`] for `control.jsonl` (control filter, docs/spec/control-filter.md)
 //!
 //! [`compare_outputs`] implements the conformance comparison: parsed records,
 //! field by field, f64 by bit pattern with all NaNs equal.
 
 pub mod compare;
+pub mod control;
 pub mod encoding;
 pub mod input;
 pub mod io;
@@ -17,6 +19,7 @@ pub mod output;
 pub mod truth;
 
 pub use compare::{Divergence, compare_outputs, diff_output_record, input_records_equal};
+pub use control::{ControlDecision, ControlVerdict, GateReceipt, VerdictSource, control_flags};
 pub use encoding::{SeriesId, f64_bits_eq, format_f64};
 pub use input::{
     ClassId, InputRecord, InputSample, MetricKind, SeriesConfig, SeriesOverride, ThresholdTable,

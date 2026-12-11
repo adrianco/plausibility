@@ -63,7 +63,7 @@ fn every_scenario_scores_as_expected_under_oracle() {
         .filter(|p| p.extension().is_some_and(|x| x == "toml"))
         .collect();
     files.sort();
-    assert_eq!(files.len(), 21, "expected 21 scenarios");
+    assert_eq!(files.len(), 22, "expected 22 scenarios");
     for f in files {
         let sc = Scenario::load(&f).unwrap();
         let (input, truth) = generate(&sc, 1);
@@ -128,7 +128,10 @@ fn every_scenario_scores_as_expected_under_oracle() {
             }
         }
         if sc.name.starts_with("single-") {
-            let h = sc.name.trim_start_matches("single-").trim_end_matches("-redundant");
+            let h = sc
+                .name
+                .trim_start_matches("single-")
+                .trim_end_matches("-redundant");
             assert!(
                 rep.hazards.get(h).is_some_and(|v| v.injections >= 4),
                 "{}: needs several injections",

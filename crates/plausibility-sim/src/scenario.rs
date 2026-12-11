@@ -45,7 +45,22 @@ pub const SENSOR_HAZARDS: [&str; 10] = [
     "degradation",
 ];
 
-pub const CONTROL_KINDS: [&str; 3] = ["conflicting_action", "stale_runbook", "wrong_bottleneck"];
+/// Control and model hazard kinds a scenario may script (`[[control]]`).
+pub const CONTROL_KINDS: [&str; 13] = [
+    "conflicting_action",
+    "stale_runbook",
+    "wrong_bottleneck",
+    "unsafe_action",
+    "unsafe_low_confidence",
+    "action_too_early",
+    "action_too_late",
+    "wrong_sequence",
+    "stopped_too_soon",
+    "applied_too_long",
+    "control_coordination",
+    "control_degradation",
+    "not_provided",
+];
 
 fn d_base_rps() -> f64 {
     200.0

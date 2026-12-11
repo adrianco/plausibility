@@ -23,18 +23,31 @@
 //!   covers it on that series (an event with no series covers every series,
 //!   or every series in `params.zone`), so each sample counts once. Clean
 //!   samples no event covers are reported under `none`.
-//! - Hazards without a verdict flag (control and model hazards) are listed
-//!   with their injection count and zero detections until those filters exist.
+//! - Hazards without a sensor verdict flag (control and model hazards) are
+//!   listed here with their injection count and zero detections; control
+//!   hazards are scored against the control filter's verdicts by
+//!   [`score_control`].
 
 use plausibility_corpus::{
-    EventScore, FalsePositive, HazardScore, OutputRecord, ScoreReport, SeriesId, TruthRecord, flags,
+    ControlVerdict, EventScore, FalsePositive, HazardScore, OutputRecord, ScoreReport, SeriesId,
+    TruthRecord, control_flags, flags,
 };
+use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 
 pub fn hazard_path(h: &str) -> &'static str {
     match h {
         "zeroed" | "coordination" | "degradation" => "cold",
-        "conflicting_action" => "control",
+        "conflicting_action"
+        | "not_provided"
+        | "unsafe_action"
+        | "action_too_early"
+        | "action_too_late"
+        | "wrong_sequence"
+        | "stopped_too_soon"
+        | "applied_too_long"
+        | "control_coordination"
+        | "control_degradation" => "control",
         "stale_runbook" | "wrong_bottleneck" => "model",
         _ => "hot",
     }
@@ -360,4 +373,142 @@ pub fn score_with(
         unchecked_samples: unchecked,
         events,
     }
+}
+
+/// Grace after a control injection's end in which a verdict still counts
+/// (docs/spec/control-filter.md, "Scoring").
+pub const CONTROL_GRACE_NS: i64 = 30_000_000_000;
+
+/// Score of the control filter's verdicts (`control.jsonl`) against truth.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ControlScore {
+    pub scenario: String,
+    pub seed: u64,
+    /// Control-path injections only.
+    pub hazards: BTreeMap<String, HazardScore>,
+    pub verdicts: u64,
+    /// Verdicts whose target has no injection (any path) active.
+    pub clean_verdicts: u64,
+    /// Of those, verdicts carrying any control flag.
+    pub flagged_clean: u64,
+    pub flagged_clean_by_hazard: BTreeMap<String, u64>,
+    /// Flagged clean verdicts by `controller/action`.
+    pub flagged_clean_by_action: BTreeMap<String, u64>,
+    pub decisions: BTreeMap<String, u64>,
+    /// Injections of other paths (model scenarios) whose target received
+    /// any control flag in their window: (flagged, injections).
+    pub other_paths_flagged: BTreeMap<String, (u64, u64)>,
+}
+
+/// Score control verdicts. An injection is detected when a verdict for its
+/// target (`params.target`) carries the hazard's flag between its start and
+/// its end plus [`CONTROL_GRACE_NS`]. False positives: flagged verdicts on
+/// targets with no injection of any kind active, over all such verdicts.
+pub fn score_control(truth: &[TruthRecord], verdicts: &[ControlVerdict]) -> ControlScore {
+    struct Inj<'a> {
+        hazard: &'a str,
+        target: &'a str,
+        start: i64,
+        end: i64,
+    }
+    let mut out = ControlScore::default();
+    let mut injs = Vec::new();
+    for r in truth {
+        match r {
+            TruthRecord::Meta { scenario, seed, .. } => {
+                out.scenario = scenario.clone();
+                out.seed = *seed;
+            }
+            TruthRecord::Injection {
+                hazard,
+                start_ns,
+                end_ns,
+                params,
+                ..
+            } => {
+                if let Some(t) = params.get("target").and_then(|t| t.as_str()) {
+                    injs.push(Inj {
+                        hazard,
+                        target: t,
+                        start: *start_ns,
+                        end: end_ns.saturating_add(CONTROL_GRACE_NS),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    for v in verdicts {
+        out.verdicts += 1;
+        let d = serde_json::to_value(v.decision).unwrap_or_default();
+        *out.decisions
+            .entry(d.as_str().unwrap_or("?").to_string())
+            .or_default() += 1;
+        let covered = injs
+            .iter()
+            .any(|i| i.target == v.target && v.at_ns >= i.start && v.at_ns <= i.end);
+        if covered {
+            continue;
+        }
+        out.clean_verdicts += 1;
+        if v.flags & control_flags::MASK != 0 {
+            out.flagged_clean += 1;
+            for n in control_flags::names(v.flags) {
+                *out.flagged_clean_by_hazard.entry(n).or_default() += 1;
+            }
+            *out.flagged_clean_by_action
+                .entry(format!("{}/{}", v.controller, v.action))
+                .or_default() += 1;
+        }
+    }
+    let mut per: BTreeMap<String, (u64, u64, Vec<i64>)> = BTreeMap::new();
+    for i in &injs {
+        let first = |bit: u16| {
+            verdicts
+                .iter()
+                .filter(|v| {
+                    v.target == i.target
+                        && v.flags & bit != 0
+                        && v.at_ns >= i.start
+                        && v.at_ns <= i.end
+                })
+                .map(|v| v.at_ns)
+                .min()
+        };
+        if hazard_path(i.hazard) != "control" {
+            let e = out
+                .other_paths_flagged
+                .entry(i.hazard.to_string())
+                .or_default();
+            e.1 += 1;
+            if first(control_flags::MASK).is_some() {
+                e.0 += 1;
+            }
+            continue;
+        }
+        let e = per.entry(i.hazard.to_string()).or_default();
+        e.0 += 1;
+        if let Some(t) = control_flags::for_hazard(i.hazard).and_then(first) {
+            e.1 += 1;
+            e.2.push((t - i.start) / 1_000_000);
+        }
+    }
+    out.hazards = per
+        .into_iter()
+        .map(|(h, (n, d, mut ttd))| {
+            ttd.sort_unstable();
+            (
+                h,
+                HazardScore {
+                    injections: n,
+                    detected: d,
+                    detection_rate: if n > 0 { d as f64 / n as f64 } else { 0.0 },
+                    ttd_ms_p50: (!ttd.is_empty()).then(|| ttd[(ttd.len() - 1) / 2]),
+                    ttd_ms_max: ttd.last().copied(),
+                    path: Some("control".into()),
+                },
+            )
+        })
+        .collect();
+    out
 }

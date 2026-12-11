@@ -1,0 +1,81 @@
+name = "control-hazards"
+description = "Control hazards (STPA control-action checklist), one of each besides conflicts: the AI SRE agent scales in beyond its blast radius, scales out right after a deploy, shifts traffic half an hour after its alert, repeats a scale-out, acts from an old prompt, scales out on a delayed signal, and ends a scale-out before its effect; the operator restarts without draining and runs a rollback not exercised for 200 days; and the agent does not act on a zone failure."
+duration_s = 3600
+
+[[control]]
+kind = "unsafe_action"
+zone = "a"
+component = "payment"
+at_s = 300
+
+[[control]]
+kind = "action_too_early"
+zone = "b"
+component = "api"
+at_s = 600
+
+[[control]]
+kind = "action_too_late"
+zone = "a"
+component = "api"
+at_s = 900
+
+[[control]]
+kind = "wrong_sequence"
+zone = "c"
+component = "api"
+at_s = 1200
+
+[[control]]
+kind = "stopped_too_soon"
+zone = "b"
+component = "fraud"
+at_s = 1500
+
+[[control]]
+kind = "applied_too_long"
+zone = "c"
+component = "payment"
+at_s = 1800
+
+[[control]]
+kind = "control_coordination"
+zone = "a"
+component = "fraud"
+at_s = 2100
+
+# The agent scales api.c out while the latency it reads arrives 30 s late.
+[[injection]]
+hazard = "delayed"
+select = { name = "api.latency_ms", zone = "c" }
+start_s = 2280
+duration_s = 240
+params = { delay_s = 30.0 }
+
+[[control]]
+kind = "unsafe_low_confidence"
+zone = "c"
+component = "api"
+at_s = 2400
+
+[[control]]
+kind = "control_degradation"
+zone = "b"
+component = "payment"
+at_s = 2700
+
+# Zone c's payment service fails and the agent, which should shift traffic
+# away within two minutes of the error-ratio trigger, does nothing.
+[[fault]]
+kind = "zone_failure"
+zone = "c"
+component = "payment"
+start_s = 3000
+duration_s = 300
+
+[[control]]
+kind = "not_provided"
+zone = "c"
+component = "payment"
+at_s = 3000
+duration_s = 300
