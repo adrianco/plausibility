@@ -474,7 +474,17 @@ impl Core {
                 return;
             }
         };
+        let wc = self.window_step(i, t, entry, cfg, arrival, out);
+        let (f, lms) = self.check_update(i, t, s, cfg, arrival, lag, wc);
+        self.ladder(i, t, entry, cfg, s, f, lms, arrival, now, out);
+    }
 
+    /// Sections 7.1 and 7.2 for series `i`: window roll (flushing the pending
+    /// record and, on leaving the sample rung, the held run), global window,
+    /// window count and escalation. Returns the series' window count.
+    /// (Split from `observe` so that Kani can verify each phase separately.)
+    #[inline(always)]
+    fn window_step<S: Sink + ?Sized>(&mut self, i: usize, t: &ThresholdTable, entry: &SeriesEntry, cfg: &SeriesConfig, arrival: i64, out: &mut S) -> u32 {
         // Section 7.1: window roll, before checks.
         let w = cfg.window_ns;
         let ws = self.series[i].window_start_ns;
@@ -515,7 +525,15 @@ impl Core {
             self.flush_pending(i, t, entry, out);
             self.set_rung(i, tg);
         }
+        wc
+    }
 
+    /// Steps 3 and 4 for series `i`: flags against the state before the
+    /// sample, state update, staleness timer. Returns the hot-path flags and
+    /// the lag in milliseconds.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn check_update(&mut self, i: usize, t: &ThresholdTable, s: &Sample, cfg: &SeriesConfig, arrival: i64, lag: i64, wc: u32) -> (u16, u32) {
         // Step 3: flags against the state before this sample.
         let sr = &mut self.series[i];
         let v = s.value;
@@ -600,7 +618,6 @@ impl Core {
             f |= flags::INFREQUENT;
         }
         let lms = lag_ms(lag);
-        let rung = sr.rung;
         let id = sr.id;
 
         // Staleness timer: arm, or move earlier; later deadlines are applied lazily.
@@ -609,8 +626,17 @@ impl Core {
             Some(d) if deadline < d => self.timers.decrease(i as u32, deadline),
             Some(_) => {}
         }
+        (f, lms)
+    }
 
-        // Step 5: spike ladder (7.3). Cold bits are applied at emission (`verdict`).
+    /// Step 5 for series `i`: the spike ladder (7.3) at the series' rung.
+    /// Cold bits are applied at emission (`verdict`).
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn ladder<S: Sink + ?Sized>(&mut self, i: usize, t: &ThresholdTable, entry: &SeriesEntry, cfg: &SeriesConfig, s: &Sample, f: u16, lms: u32, arrival: i64, now: i64, out: &mut S) {
+        let v = s.value;
+        let rung = self.series[i].rung;
+        let id = self.series[i].id;
         match rung {
             Rung::Pass => {
                 out.trace(&Trace { series: id, value: v, flags: f, disposition: Disposition::Emitted });

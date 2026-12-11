@@ -185,6 +185,10 @@ impl TimerHeap {
         &self.heap
     }
 
+    pub fn kani_pos(&self, i: usize) -> u32 {
+        self.pos[i]
+    }
+
     pub fn kani_pos_len(&self) -> usize {
         self.pos.len()
     }

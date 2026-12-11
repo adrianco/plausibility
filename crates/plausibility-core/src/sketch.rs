@@ -83,9 +83,6 @@ impl Sketch {
     }
 
     /// Insert one value.
-    #[cfg_attr(kani, kani::requires(self.is_valid()))]
-    #[cfg_attr(kani, kani::ensures(|_| self.is_valid()))]
-    #[cfg_attr(kani, kani::modifies(self))]
     pub fn insert(&mut self, v: f64) {
         if !v.is_finite() {
             self.nonfinite = self.nonfinite.saturating_add(1);

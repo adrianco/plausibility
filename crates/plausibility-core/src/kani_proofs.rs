@@ -2,6 +2,7 @@
 //! `observe`, `tick`, `flush`, `retire` and `publish` are in
 //! `filter_kani.rs`, which explains the method and coverage; they stub the
 //! components verified here.
+
 //!
 //! Run from the crate directory: `./kani.sh all`, or
 //! `./kani.sh -Z function-contracts -Z stubbing --harness <name>`.
@@ -19,7 +20,8 @@ fn mix_total() {
 /// Real `lookup` and `resolve` on a table with up to two per-series entries
 /// and two classes (symbolic ids, classes and configurations, real `mix`):
 /// they never panic and return an entry of the table, which is what the
-/// stubs `lookup_any` / `resolve_any` allow.
+/// stubs `lookup_any` / `resolve_any` allow (they return any entry with
+/// cold flags in `COLD_MASK`, and any configuration passing validation).
 #[kani::proof]
 #[kani::unwind(5)]
 fn lookup_resolve_total() {
@@ -46,18 +48,21 @@ fn lookup_resolve_total() {
             || t.kani_entries().iter().any(|x| core::ptr::eq(&x.1.config, c))
             || t.kani_classes().iter().any(|x| core::ptr::eq(&x.1, c))
     );
-    // The stubs can return the same entries.
-    let _ = lookup_any(&t, id);
-    let _ = resolve_any(&t, id, class);
+    assert_eq!(e.cold_flags & !flags::COLD_MASK, 0);
+    let _ = (lookup_any, resolve_any);
 }
 
-/// Sketch::insert meets its contract for every valid sketch and value.
-#[kani::proof_for_contract(Sketch::insert)]
+/// `Sketch::insert` cannot panic and keeps a valid sketch valid, for every
+/// valid sketch (any bins, counts and counters) and every value. (Formerly a
+/// function contract; the whole-filter harnesses now stub `insert` by a
+/// no-op, which Kani does not allow on a function that has a contract.)
+#[kani::proof]
 #[kani::unwind(66)]
-fn sketch_insert_contract() {
+fn sketch_insert_valid() {
     let mut s: Sketch = kani::any();
     kani::assume(s.is_valid());
     s.insert(kani::any());
+    assert!(s.is_valid());
 }
 
 /// Sketch insertion into a full sketch keeps the count exact.

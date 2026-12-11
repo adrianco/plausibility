@@ -349,27 +349,85 @@ pub(crate) mod kani_stubs {
         x
     }
 
-    /// Over-approximates `ThresholdTable::lookup`: any entry of the table
-    /// or the default. `lookup_resolve_total` proves the real function never
-    /// panics and always returns one of these.
-    pub(crate) fn lookup_any(t: &ThresholdTable, _id: u64) -> &SeriesEntry {
-        let n = t.entries.len();
-        let k: usize = kani::any();
-        if k < n { &t.entries[k].1 } else { &t.default }
+    /// An arbitrary configuration that passes table validation (`check`).
+    pub(crate) fn any_valid_config() -> SeriesConfig {
+        let c = SeriesConfig {
+            kind: kani::any(),
+            min: kani::any(),
+            max: kani::any(),
+            max_step: kani::any(),
+            expected_interval_ns: kani::any(),
+            stale_factor: kani::any(),
+            infrequent_factor: kani::any(),
+            lag_floor_ns: kani::any(),
+            lag_factor: kani::any(),
+            future_tolerance_ns: kani::any(),
+            budget: kani::any(),
+            window_ns: kani::any(),
+            sample_keep: kani::any(),
+            warmup: kani::any(),
+        };
+        kani::assume(super::check(&c, None).is_ok());
+        c
     }
 
-    /// Over-approximates `ThresholdTable::resolve`: any series, class or
-    /// default configuration of the table.
-    pub(crate) fn resolve_any(t: &ThresholdTable, _id: u64, _class: u32) -> &SeriesConfig {
-        let n = t.entries.len();
-        let m = t.classes.len();
-        let k: usize = kani::any();
-        if k < n {
-            &t.entries[k].1.config
-        } else if k - n < m {
-            &t.classes[k - n].1
-        } else {
-            &t.default.config
+    /// Replaces `mix` by the constant 0 in the capacity-1 harnesses. With
+    /// capacity 1 the filter's index has two slots and holds at most one
+    /// key, and probing is cyclic, so the two choices of ideal slot are
+    /// symmetric (rotate the slots); hash 0 explores every control path up
+    /// to that renaming, and keeps the probe slot a constant for CBMC.
+    #[allow(dead_code)] // used only through `kani::stub`
+    pub(crate) fn mix_zero(_x: u64) -> u64 {
+        0
+    }
+
+    /// Over-approximates `ThresholdTable::lookup`: a fresh, arbitrary entry
+    /// (cold flags within `COLD_MASK`, as the builder guarantees). The real
+    /// function returns an entry of the table, which is one such entry
+    /// (`lookup_resolve_total`). The filter reads only an entry's cold-path
+    /// fields, so its configuration is left at the default. One fresh object
+    /// per call keeps every `entry.field` read a single-object access for
+    /// CBMC; pointing into the table instead made each read split three ways
+    /// and, with the other stubs, cost more than 8 GB.
+    pub(crate) fn lookup_any(_t: &ThresholdTable, _id: u64) -> &SeriesEntry {
+        let flags: u16 = kani::any();
+        alloc::boxed::Box::leak(alloc::boxed::Box::new(SeriesEntry {
+            config: SeriesConfig::default(),
+            cold_flags: flags & crate::types::flags::COLD_MASK,
+            cold_valid_until_ns: kani::any(),
+        }))
+    }
+
+    /// Over-approximates `ThresholdTable::resolve`: a fresh, arbitrary valid
+    /// configuration (the real function returns a validated configuration of
+    /// the table: `lookup_resolve_total`).
+    pub(crate) fn resolve_any(_t: &ThresholdTable, _id: u64, _class: u32) -> &SeriesConfig {
+        alloc::boxed::Box::leak(alloc::boxed::Box::new(any_valid_config()))
+    }
+
+    /// What `TableBuilder::build` returns for a table without per-series or
+    /// class entries, with every scalar symbolic (version, `max_series > 0`,
+    /// global budget, cold-path switch and default cold settings) and a
+    /// valid default configuration; built directly, because symbolically
+    /// executing the builder's sorts and allocations dominated the harnesses.
+    pub(crate) fn any_table() -> ThresholdTable {
+        let max_series: usize = kani::any();
+        kani::assume(max_series > 0);
+        let cold: u16 = kani::any();
+        ThresholdTable {
+            version: kani::any(),
+            max_series,
+            global_budget: kani::any(),
+            cold_enabled: kani::any(),
+            default: SeriesEntry {
+                config: any_valid_config(),
+                cold_flags: cold & crate::types::flags::COLD_MASK,
+                cold_valid_until_ns: kani::any(),
+            },
+            entries: alloc::vec::Vec::new(),
+            classes: alloc::vec::Vec::new(),
+            slots: alloc::vec![0; 2],
+            mask: 1,
         }
     }
 

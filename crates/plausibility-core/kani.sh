@@ -37,7 +37,9 @@ mkdir -p "$TARGET"
 if [ "$1" = all ]; then
     shift
     # Harnesses: every `fn` whose attribute block contains `kani::proof`.
-    for h in $(awk '/^#\[kani::proof/{p=1} p&&/^fn /{sub(/^fn /,""); sub(/\(.*/,""); print; p=0}' src/kani_proofs.rs src/filter_kani.rs); do
+    # plus every `name => op::<..> [shape];` line of the harness macros.
+    for h in $( (awk '/^#\[kani::proof/{p=1} p&&/^fn /{sub(/^fn /,""); sub(/\(.*/,""); print; p=0}' src/kani_proofs.rs src/filter_kani.rs;
+                 sed -n 's/^    \([a-z0-9_]*\) => op_.*/\1/p' src/filter_kani.rs) ); do
         start=$(date +%s)
         if $MEMCAP timeout "${KANI_TIMEOUT:-600}" cargo kani --target-dir "$TARGET" $FLAGS --harness "$h" "$@" > "$TARGET/$h.log" 2>&1; then r=VERIFIED; else r="FAILED/TIMEOUT (log $TARGET/$h.log)"; fi
         echo "$h: $r in $(( $(date +%s) - start ))s"
