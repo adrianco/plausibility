@@ -1,0 +1,44 @@
+name = "model-hazards"
+description = "Model hazards (STPA model checklist) besides mismatch and missing updates, one of each: the AI SRE agent's error counter stops arriving (missing inputs); it scales out on latency that arrives a minute late (updates delayed); two of its replicas on different versions act on one target (coordination); the autoscaler's scale-outs stop taking effect one after another (degradation); its prompt is revised three times in two and a half minutes (updates too rapid); four releases go out while the operator's runbook, which tolerates three, is never revised (updates infrequent). Written from the model filter's check definitions (docs/spec/model-filter.md), so detection here is a best case."
+duration_s = 3600
+
+[[control]]
+kind = "model_missing_inputs"
+zone = "a"
+component = "api"
+at_s = 300
+duration_s = 300
+
+[[control]]
+kind = "model_updates_delayed"
+zone = "b"
+component = "payment"
+at_s = 300
+duration_s = 300
+
+[[control]]
+kind = "model_coordination"
+zone = "c"
+component = "fraud"
+at_s = 700
+duration_s = 300
+
+[[control]]
+kind = "model_degradation"
+zone = "a"
+component = "payment"
+at_s = 1100
+
+[[control]]
+kind = "model_updates_too_rapid"
+zone = "b"
+component = "api"
+at_s = 1200
+duration_s = 300
+
+[[control]]
+kind = "model_updates_infrequent"
+zone = "c"
+component = "api"
+at_s = 2800
+duration_s = 300

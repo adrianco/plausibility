@@ -411,6 +411,145 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
         });
     }
 
+    /// Model hazards (DESIGN.md "Model filter" table) besides mismatch
+    /// (`wrong_bottleneck`) and missing updates (`stale_runbook`). Each
+    /// scripts what a controller or the system does and records a
+    /// truth-only injection naming the target the model filter should flag
+    /// (docs/spec/model-filter.md). Written from the model filter's own check
+    /// definitions, so detection on them is a best case.
+    fn model_hazard(&mut self, kind: &str, zone: usize, comp: usize, at: i64, dur: i64) {
+        let z = ZONES[zone];
+        let cn = COMPONENTS[comp];
+        let target = format!("{cn}.{z}");
+        let comp_series = vec![self.find(&format!("{cn}.instances"), zone)];
+        // (injection start, end, target, series, STPA name)
+        let (start, end, tgt, sel, stpa) = match kind {
+            "model_missing_inputs" => {
+                // The AI SRE agent's error counter for the zone stops arriving.
+                let s = vec![self.find("api.errors_total", zone)];
+                self.add_injection(
+                    "missing",
+                    Kind::Missing,
+                    at,
+                    at + dur,
+                    at + dur,
+                    s.clone(),
+                    json!({"cause": "model_missing_inputs"}),
+                );
+                (at, at + dur, format!("api.{z}"), s, "model.missing_inputs")
+            }
+            "model_updates_delayed" => {
+                // The latency the agent reads arrives a minute late, and it
+                // scales out on that view.
+                let s = vec![self.find(&format!("{cn}.latency_ms"), zone)];
+                let delay_ns = 60 * SEC;
+                self.add_injection(
+                    "delayed",
+                    Kind::Delayed { delay_ns },
+                    at,
+                    at + dur,
+                    at + dur + delay_ns + SEC,
+                    s.clone(),
+                    json!({"delay_s": 60.0, "cause": "model_updates_delayed"}),
+                );
+                self.attempt(
+                    at + 120 * SEC,
+                    "ai_sre",
+                    "scale_out",
+                    &target,
+                    json!({"by": 1, "reason": "latency above objective"}),
+                );
+                (at, at + dur, target, s, "model.updates_delayed")
+            }
+            "model_coordination" => {
+                // Two replicas of the agent on different versions act on one
+                // target.
+                self.attempt(at, "ai_sre", "scale_out", &target,
+                    json!({"by": 1, "controller_version": "sre-agent-0.9", "prompt_version": "prompt-12", "reason": "latency above objective"}));
+                self.attempt(at + 150 * SEC, "ai_sre", "scale_out", &target,
+                    json!({"by": 1, "controller_version": "sre-agent-1.0", "prompt_version": "prompt-13", "reason": "latency above objective"}));
+                (at, at + dur, target, comp_series, "model.coordination")
+            }
+            "model_updates_too_rapid" => {
+                // The agent's prompt is revised three times within two and a
+                // half minutes; its scale-outs take two minutes to show.
+                for (k, v) in [(0, "prompt-13"), (60, "prompt-14"), (150, "prompt-15")] {
+                    self.attempt(
+                        at + k * SEC,
+                        "deployer",
+                        "configure",
+                        "controller.ai_sre",
+                        json!({"revision": v, "change": "prompt revision"}),
+                    );
+                }
+                (
+                    at,
+                    at + dur,
+                    "controller.ai_sre".to_string(),
+                    comp_series,
+                    "model.updates_too_rapid",
+                )
+            }
+            "model_updates_infrequent" => {
+                // Four releases go out and the operator's runbook is never
+                // revised (it tolerates three).
+                for (k, c, v) in [
+                    (0, "api", "3.6.0"),
+                    (60, "fraud", "3.6.0"),
+                    (120, "payment", "3.6.0"),
+                    (180, "api", "3.7.0"),
+                ] {
+                    self.attempt(
+                        at + k * SEC,
+                        "deployer",
+                        "deploy",
+                        c,
+                        json!({"version": v, "from": catalog::SERVICE_VERSION, "rolling": true}),
+                    );
+                }
+                (
+                    at + 180 * SEC,
+                    at + 180 * SEC + dur,
+                    "controller.operator".to_string(),
+                    comp_series,
+                    "model.updates_infrequent",
+                )
+            }
+            // model_degradation: the autoscaler scales the target out every
+            // two minutes; the first four scale-outs take effect, then new
+            // pods stop becoming ready and the next twelve change nothing.
+            _ => {
+                for k in 0..16 {
+                    let d = if k < 4 { 2 } else { 0 };
+                    self.scripted.push(ScriptedAction {
+                        at: at + k * 120 * SEC,
+                        controller: "autoscaler",
+                        action: "scale_out",
+                        target: target.clone(),
+                        scale: Some((zone, comp, d)),
+                        params: json!({"by": 2, "reason": "utilization above target", "pods_ready": d}),
+                    });
+                }
+                (
+                    at + 4 * 120 * SEC,
+                    at + 15 * 120 * SEC + 180 * SEC,
+                    target,
+                    comp_series,
+                    "model.degradation",
+                )
+            }
+        };
+        self.add_injection(
+            kind,
+            Kind::Recorded,
+            start,
+            end,
+            end,
+            sel,
+            json!({"stpa": stpa, "target": tgt, "kind": kind}),
+        );
+    }
+
     /// Control-action hazards (DESIGN.md "Control filter" table) other than
     /// `conflicting_action`: each scripts the hazardous action(s) and records
     /// a truth-only injection naming the target, scored against the control
@@ -866,6 +1005,7 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
                         json!({"stpa": "model.mismatch", "controller": "ai_sre", "assumed": an, "actual": cn, "target": format!("{an}.{z}")}),
                     );
                 }
+                k if k.starts_with("model_") => self.model_hazard(k, zone, comp, at, dur),
                 _ => self.control_hazard(&c.kind, zone, comp, at, dur),
             }
         }
