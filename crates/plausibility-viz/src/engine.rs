@@ -6,7 +6,7 @@
 //! from a recorded output interleaved by its emission clock (replay).
 
 use crate::convert;
-use crate::protocol::{Batch, F, Health, InTuple, Latency, RecTuple, RungTuple, SeriesMeta};
+use crate::protocol::{Batch, CanaryEvent, ColdHealth, ColdTuple, F, Health, InTuple, Latency, RecTuple, RungTuple, SeriesMeta};
 use crate::run::{Run, unknown_series};
 use plausibility_core as pc;
 use plausibility_corpus::InputRecord;
@@ -16,6 +16,21 @@ use std::time::Instant;
 
 const LAT_BUCKETS: usize = 40;
 const NO_RUNG: u8 = u8::MAX;
+/// `UNCHECKED` flag bit (hot-path.md section 8).
+const UNCHECKED: u16 = 1 << 10;
+
+/// Cold-path state seen from the published tables in the input stream.
+#[derive(Default)]
+struct ColdState {
+    /// Cold flags in force per series index (absent = 0).
+    flags: HashMap<u32, u16>,
+    tables: u64,
+    last_table_ns: Option<i64>,
+    valid_until_ns: Option<i64>,
+    down_since_ns: Option<i64>,
+    unchecked_records: u64,
+    canary_failures: u64,
+}
 
 pub struct Engine {
     run: Arc<Run>,
@@ -29,6 +44,12 @@ pub struct Engine {
     scratch: Vec<pc::Record>,
     last_rung: Vec<u8>,
     clock: i64,
+    /// Time of the latest input sample or tick processed.
+    in_clock: i64,
+    ctl_cursor: usize,
+    model_cursor: usize,
+    canary_cursor: usize,
+    cold: ColdState,
     // Health counters.
     samples_in: u64,
     records_out: u64,
@@ -54,6 +75,11 @@ impl Engine {
             scratch: Vec::with_capacity(64),
             last_rung: vec![NO_RUNG; n],
             clock: i64::MIN,
+            in_clock: 0,
+            ctl_cursor: 0,
+            model_cursor: 0,
+            canary_cursor: 0,
+            cold: ColdState::default(),
             samples_in: 0,
             records_out: 0,
             by_action: [0; 6],
@@ -87,6 +113,9 @@ impl Engine {
         self.t_cursor >= r.truth_events.len()
             && self.in_cursor >= r.data.input.len()
             && r.data.output.as_ref().is_none_or(|o| self.out_cursor >= o.len())
+            && self.ctl_cursor >= r.data.layers.control.len()
+            && self.model_cursor >= r.data.layers.model.len()
+            && self.canary_cursor >= r.data.layers.canaries.len()
     }
 
     fn idx(&mut self, id: u64, b: &mut Batch) -> u32 {
@@ -110,6 +139,9 @@ impl Engine {
         self.by_action[(t.action() as usize).min(5)] += 1;
         self.by_kind[(t.kind() as usize).min(3)] += 1;
         self.suppressed += t.suppressed() as u64;
+        if t.7 & UNCHECKED != 0 {
+            self.cold.unchecked_records += 1;
+        }
         let s = t.series() as usize;
         if let Some(lr) = self.last_rung.get_mut(s)
             && *lr != t.rung()
@@ -149,6 +181,9 @@ impl Engine {
         while let Some(rec) = run.data.input.get(self.in_cursor) {
             match rec {
                 InputRecord::Config(tab) => {
+                    if tab.cold_enabled {
+                        self.cold_table(tab, b);
+                    }
                     if computed {
                         match convert::table(tab) {
                             Ok(tab) => {
@@ -168,6 +203,7 @@ impl Engine {
                     if s.arrival_ns > t {
                         break;
                     }
+                    self.in_clock = self.in_clock.max(s.arrival_ns);
                     let i = self.idx(s.series.0, b);
                     b.s.push(InTuple(i, s.event_ns, s.arrival_ns, F(s.value)));
                     self.samples_in += 1;
@@ -187,6 +223,7 @@ impl Engine {
                     if *now_ns > t {
                         break;
                     }
+                    self.in_clock = self.in_clock.max(*now_ns);
                     if let Some(f) = self.filter.as_mut() {
                         f.tick(*now_ns, &mut self.scratch);
                         self.drain_scratch(b);
@@ -215,6 +252,81 @@ impl Engine {
                 let i = self.idx(r.series().0, b);
                 self.push_record(convert::output_record(i, r), b);
                 self.out_cursor += 1;
+            }
+        }
+        self.advance_layers(t, b);
+    }
+
+    /// Layers recorded beside the output: control verdicts, model records and
+    /// canary failures up to `t`, and the cold path's up/down state.
+    fn advance_layers(&mut self, t: i64, b: &mut Batch) {
+        let run = self.run.clone();
+        let l = &run.data.layers;
+        while let Some(v) = l.control.get(self.ctl_cursor) {
+            if v.at_ns > t {
+                break;
+            }
+            b.cv.push(v.clone());
+            self.ctl_cursor += 1;
+        }
+        while let Some(v) = l.model.get(self.model_cursor) {
+            if v["at_ns"].as_i64().unwrap_or(0) > t {
+                break;
+            }
+            b.mv.push(v.clone());
+            self.model_cursor += 1;
+        }
+        while let Some(c) = l.canaries.get(self.canary_cursor) {
+            if c.at_ns > t {
+                break;
+            }
+            let s = self.idx(c.series, b);
+            b.cn.push(CanaryEvent { s, at_ns: c.at_ns, failure: c.failure.clone(), path: c.path.clone() });
+            self.cold.canary_failures += 1;
+            self.canary_cursor += 1;
+        }
+        if let Some(v) = self.cold.valid_until_ns
+            && self.clock >= v
+            && self.cold.down_since_ns.is_none()
+        {
+            self.cold.down_since_ns = Some(v);
+        }
+    }
+
+    /// A published table with the cold path enabled: emit the series whose
+    /// cold flags changed, at the time of the latest input before it.
+    fn cold_table(&mut self, tab: &plausibility_corpus::ThresholdTable, b: &mut Batch) {
+        let at = self.in_clock;
+        let mut seen = std::collections::HashSet::new();
+        let mut valid = None::<i64>;
+        for (id, o) in &tab.series {
+            let i = self.idx(id.0, b);
+            seen.insert(i);
+            let f = o.cold_flags.unwrap_or(0);
+            if let Some(v) = o.cold_valid_until_ns {
+                valid = Some(valid.map_or(v, |x| x.max(v)));
+            }
+            let old = self.cold.flags.get(&i).copied().unwrap_or(0);
+            if f != old {
+                b.c.push(ColdTuple(i, at, f));
+                if f == 0 {
+                    self.cold.flags.remove(&i);
+                } else {
+                    self.cold.flags.insert(i, f);
+                }
+            }
+        }
+        let gone: Vec<u32> = self.cold.flags.keys().filter(|i| !seen.contains(i)).copied().collect();
+        for i in gone {
+            self.cold.flags.remove(&i);
+            b.c.push(ColdTuple(i, at, 0));
+        }
+        self.cold.tables += 1;
+        self.cold.last_table_ns = Some(at);
+        if valid.is_some() {
+            self.cold.valid_until_ns = valid;
+            if valid.is_some_and(|v| v > at) {
+                self.cold.down_since_ns = None;
             }
         }
     }
@@ -259,7 +371,22 @@ impl Engine {
             by_kind: self.by_kind,
             suppressed: self.suppressed,
             latency,
-            cold_lag_ms: None,
+            cold_lag_ms: self
+                .run
+                .layers
+                .cold
+                .then(|| self.cold.last_table_ns.map(|l| (self.clock - l).max(0) as u64 / 1_000_000))
+                .flatten(),
+            cold: self.run.layers.cold.then(|| ColdHealth {
+                up: self.cold.valid_until_ns.is_some_and(|v| self.clock < v),
+                tables: self.cold.tables,
+                last_table_ns: self.cold.last_table_ns,
+                valid_until_ns: self.cold.valid_until_ns,
+                down_since_ns: self.cold.down_since_ns,
+                flagged_series: self.cold.flags.len() as u64,
+                unchecked_records: self.cold.unchecked_records,
+                canary_failures: self.cold.canary_failures,
+            }),
             overflow_series: stats.map(|s| s.overflow_series).unwrap_or(0),
             sim_rate,
         }

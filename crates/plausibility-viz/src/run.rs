@@ -1,8 +1,8 @@
 //! A run to visualise: input stream, ground truth and (optionally) a
 //! recorded filter output, plus the derived series index and truth schedule.
 
-use crate::protocol::{ControllerMeta, EdgeMeta, Meta, SeriesMeta, TruthEvent};
-use plausibility_corpus::{InputRecord, OutputRecord, TruthRecord, read_file, read_records};
+use crate::protocol::{ControllerMeta, EdgeMeta, Layers, Meta, SeriesMeta, TruthEvent};
+use plausibility_corpus::{ControlVerdict, InputRecord, OutputRecord, TruthRecord, read_file, read_records};
 use plausibility_sim::Scenario;
 use std::collections::HashMap;
 use std::io::BufReader;
@@ -10,6 +10,71 @@ use std::path::{Path, PathBuf};
 
 /// Output file names looked for in a run directory, in order of preference.
 pub const OUTPUT_NAMES: [&str; 3] = ["output.jsonl", "lean.jsonl", "expected.jsonl"];
+
+/// Input file names looked for in a run directory, in order of preference:
+/// `plausibility-cold run` writes `input-cold.jsonl`, the simulator's input
+/// with the cold path's published tables interleaved.
+pub const INPUT_NAMES: [&str; 2] = ["input-cold.jsonl", "input.jsonl"];
+
+/// Control filter verdicts (`plausibility-control run`).
+pub const CONTROL_NAME: &str = "control.jsonl";
+/// Model filter records (M8). Provisional: any JSON object with a numeric
+/// `at_ns` is passed to the browser unchanged.
+pub const MODEL_NAME: &str = "model.jsonl";
+/// Canary failures (`plausibility-cold run`).
+pub const CANARY_NAME: &str = "canaries.jsonl";
+
+/// A canary failure line of `canaries.jsonl`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CanaryLine {
+    pub series: u64,
+    pub at_ns: i64,
+    pub failure: String,
+    pub path: String,
+}
+
+fn read_values(p: &Path) -> Result<Vec<serde_json::Value>, String> {
+    read_file(p).map_err(|e| format!("{}: {e}", p.display()))
+}
+
+fn canary_line(v: &serde_json::Value) -> Option<CanaryLine> {
+    let series = match &v["series"] {
+        serde_json::Value::String(s) => s.parse().ok()?,
+        n => n.as_u64()?,
+    };
+    Some(CanaryLine {
+        series,
+        at_ns: v["at_ns"].as_i64()?,
+        failure: v["failure"].as_str().unwrap_or("?").to_string(),
+        path: v["path"].as_str().unwrap_or("").to_string(),
+    })
+}
+
+/// The optional layers of a run directory.
+#[derive(Default)]
+pub struct LayerFiles {
+    pub control: Vec<ControlVerdict>,
+    pub model: Vec<serde_json::Value>,
+    pub canaries: Vec<CanaryLine>,
+}
+
+/// Read the optional layer files of a run directory: control verdicts,
+/// model records and canary failures, each sorted by time (stable).
+pub fn load_layers(dir: &Path) -> Result<LayerFiles, String> {
+    let p = dir.join(CONTROL_NAME);
+    let mut control: Vec<ControlVerdict> =
+        if p.is_file() { read_file(&p).map_err(|e| format!("{}: {e}", p.display()))? } else { Vec::new() };
+    control.sort_by_key(|v| v.at_ns);
+    let p = dir.join(MODEL_NAME);
+    let mut model: Vec<serde_json::Value> = if p.is_file() { read_values(&p)? } else { Vec::new() };
+    model.retain(|v| v.is_object() && v["at_ns"].is_number());
+    model.sort_by_key(|v| v["at_ns"].as_i64().unwrap_or(0));
+    let p = dir.join(CANARY_NAME);
+    let mut canaries: Vec<CanaryLine> =
+        if p.is_file() { read_values(&p)?.iter().filter_map(canary_line).collect() } else { Vec::new() };
+    canaries.sort_by_key(|c| c.at_ns);
+    Ok(LayerFiles { control, model, canaries })
+}
 
 pub struct RunData {
     pub scenario: String,
@@ -22,6 +87,9 @@ pub struct RunData {
     pub truth: Vec<TruthRecord>,
     /// Recorded filter output; `None` means compute verdicts in-process.
     pub output: Option<Vec<OutputRecord>>,
+    /// Control verdicts, model records and canary failures, in time order
+    /// (each empty when not recorded).
+    pub layers: LayerFiles,
 }
 
 fn duration(truth: &[TruthRecord], input: &[InputRecord]) -> i64 {
@@ -51,25 +119,38 @@ fn meta_of(truth: &[TruthRecord]) -> (String, u64) {
 }
 
 impl RunData {
-    /// Load a run directory (`input.jsonl`, `truth.jsonl` and, when
-    /// `use_output`, the first of [`OUTPUT_NAMES`] present).
+    /// Load a run directory: the first of [`INPUT_NAMES`] present,
+    /// `truth.jsonl`, when `use_output` the first of [`OUTPUT_NAMES`]
+    /// present, and the optional layers ([`load_layers`]).
     pub fn load_dir(dir: &Path, use_output: bool) -> Result<RunData, String> {
+        let in_name = INPUT_NAMES.into_iter().find(|n| dir.join(n).is_file()).unwrap_or("input.jsonl");
         let input: Vec<InputRecord> =
-            read_file(dir.join("input.jsonl")).map_err(|e| format!("{}/input.jsonl: {e}", dir.display()))?;
+            read_file(dir.join(in_name)).map_err(|e| format!("{}/{in_name}: {e}", dir.display()))?;
         let truth: Vec<TruthRecord> =
             read_file(dir.join("truth.jsonl")).map_err(|e| format!("{}/truth.jsonl: {e}", dir.display()))?;
         let mut output = None;
-        let mut source = dir.display().to_string();
+        let mut files = vec![in_name];
         if use_output {
             for n in OUTPUT_NAMES {
                 let p = dir.join(n);
                 if p.is_file() {
                     output = Some(read_file(&p).map_err(|e| format!("{}: {e}", p.display()))?);
-                    source = format!("{} ({n})", dir.display());
+                    files.push(n);
                     break;
                 }
             }
         }
+        let layers = load_layers(dir)?;
+        for (n, present) in [
+            (CONTROL_NAME, !layers.control.is_empty()),
+            (MODEL_NAME, !layers.model.is_empty()),
+            (CANARY_NAME, !layers.canaries.is_empty()),
+        ] {
+            if present {
+                files.push(n);
+            }
+        }
+        let source = format!("{} ({})", dir.display(), files.join(", "));
         let (mut scenario, seed) = meta_of(&truth);
         if scenario.is_empty() {
             scenario = dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -83,6 +164,7 @@ impl RunData {
             input,
             truth,
             output,
+            layers,
         })
     }
 
@@ -109,6 +191,7 @@ impl RunData {
             input,
             truth,
             output: None,
+            layers: LayerFiles::default(),
         })
     }
 }
@@ -130,6 +213,7 @@ pub struct Run {
     /// Latest time of any event in the run (at least the declared duration);
     /// the streaming clock never runs past it.
     pub end_ns: i64,
+    pub layers: Layers,
 }
 
 pub fn unknown_series(idx: u32, id: u64) -> SeriesMeta {
@@ -246,8 +330,16 @@ impl Run {
             .duration_ns
             .max(last_input)
             .max(out_clock.last().copied().unwrap_or(0))
-            .max(truth_events.last().map(TruthEvent::time).unwrap_or(0));
-        Run { data, meta: Meta { series, edges, controllers }, index, truth_events, out_clock, end_ns }
+            .max(truth_events.last().map(TruthEvent::time).unwrap_or(0))
+            .max(data.layers.control.last().map(|v| v.at_ns).unwrap_or(0))
+            .max(data.layers.model.last().and_then(|v| v["at_ns"].as_i64()).unwrap_or(0))
+            .max(data.layers.canaries.last().map(|c| c.at_ns).unwrap_or(0));
+        let layers = Layers {
+            cold: data.input.iter().any(|r| matches!(r, InputRecord::Config(t) if t.cold_enabled)),
+            control: !data.layers.control.is_empty(),
+            model: !data.layers.model.is_empty(),
+        };
+        Run { data, meta: Meta { series, edges, controllers }, index, truth_events, out_clock, end_ns, layers }
     }
 
     /// Whether verdicts are computed in-process.
