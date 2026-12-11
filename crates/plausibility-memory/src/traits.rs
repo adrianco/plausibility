@@ -99,3 +99,75 @@ pub trait Clusterer {
     fn assign(&mut self, template: &str) -> u32;
     fn cluster_count(&self) -> usize;
 }
+
+/// A baseline awaiting publication, and the evidence behind it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Evidence {
+    pub series: Sid,
+    /// Which baseline (`lag`, `interval`, `value`, `hazard_rate`).
+    pub metric: &'static str,
+    pub mean: f64,
+    pub sigma: f64,
+    /// Observations behind it.
+    pub n: u32,
+    /// Means of the first, middle and last thirds of the observations.
+    pub thirds: [f64; 3],
+    pub at_ns: i64,
+}
+
+/// What the gate returns for an admitted update: a tamper-evident receipt.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Admission {
+    pub sequence: u64,
+    pub commitment: [u8; 32],
+}
+
+/// Admission of threshold updates before they are published (ADR 14): a
+/// minimum-evidence rule, then a witness receipt.
+pub trait Gate {
+    /// Admit an update, or reject it (`None`) for lack of evidence.
+    fn admit(&mut self, e: &Evidence) -> Option<Admission>;
+    /// Check a receipt against the witness log.
+    fn verify(&self, a: &Admission) -> bool;
+    fn admitted(&self) -> u64;
+    fn rejected(&self) -> u64;
+}
+
+/// Shift detection on a stream of scalar observations against an admitted
+/// baseline.
+pub trait Drift {
+    /// Feed one observation. On an alarm, the direction (`1` up, `-1`
+    /// down) and the number of observations since the shift's estimated
+    /// onset.
+    fn update(&mut self, x: f64) -> Option<(i8, u64)>;
+}
+
+/// Labelled memory of multi-signal states (healthy or incident).
+pub trait StateMemory {
+    /// Store a labelled state observed at `t_ns`.
+    fn remember(&mut self, state: &[f32], label: &str, t_ns: i64);
+    /// The label of the best match for `state` as of `now_ns`, with its score.
+    fn recall(&self, state: &[f32], now_ns: i64) -> Option<(String, f32)>;
+    fn len(&self) -> usize;
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// An operator's judgement of a flag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Judgement {
+    Confirm,
+    Dismiss,
+}
+
+/// Operator feedback: recorded for learning, and turned into a bounded
+/// per-series penalty.
+pub trait Feedback {
+    /// Record a judgement of `flag` on `series`, made at `t_ns`, with the
+    /// context (a state vector) the flag was raised in.
+    fn record(&mut self, series: Sid, flag: u16, j: Judgement, context: &[f32], t_ns: i64);
+    /// Penalty for `series` in `[-1, 1]`: positive after dismissals (raise
+    /// thresholds), negative after confirmations (lower them).
+    fn penalty(&self, series: Sid) -> f32;
+}

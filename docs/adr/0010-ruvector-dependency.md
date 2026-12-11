@@ -58,3 +58,17 @@ The audit row for `neural-trader-coherence` was wrong: the crate holds no CUSUM 
 | | `ruvector-cluster`, `ruvector-cluster-rag` | | **Not used**: shard placement across nodes, and a batch k-means retrieval benchmark; neither clusters a template stream online. |
 
 Detection with these crates (hot path alone in brackets): zeroed 20/25 (0/25; the five misses are one injection per seed on `payment.queue_depth`, which is always zero in the model, so zeroing it changes nothing), coordination 20/20 and 15/15 (0), corrupt, redundant-measure scenario, 25/25 (0/25).
+
+## Amendment, 10 December 2026 (M6, hazard 10)
+
+New dependencies, pinned like the others to `36563ff` except `ruvector-cusum`, which comes from the fork (`adrianco/RuVector`, branch `plausibility/cusum`, rev `c4532c01`) until ruvnet/RuVector#1574 is merged. New traits: `Gate`, `Drift`, `StateMemory`, `Feedback`. Results over 5 seeds are in docs/spec/cold-path.md.
+
+| Trait | Crate | Used as | Result |
+| --- | --- | --- | --- |
+| `Drift` | `ruvector-cusum` | `Cusum::with_target` on gated baselines, `k = 1`, `h = 10`, winsorised input; `Alarm::onset` separates steps from drifts | Accepted: hazard 10 slow-leak 15/15, single-degradation 20/20 |
+| `Gate` | `ruvector-proof-gate` | `HashChainGate` receipts for admitted baselines | Accepted as a witness log; it holds no evidence rule, so that rule is ours and runs first |
+| `StateMemory` | `ruvector-core` (feature `hnsw`) and `ruvector-temporal-coherence` | `VectorDB` with `HnswConfig`; `DecayConfig::exponential` weighting of hits | Works, but adds no detection; off by default. Only the decay factor of `ruvector-temporal-coherence` is used: its searches are flat scans over its own store and its coherence graph is an O(n²) build. `ruvector-core`'s `hnsw` feature pulls `hnsw_rs` 0.3 from crates.io, because ruVector's workspace patch does not reach dependents |
+| `Feedback` | `ruvector-sona`, `ruvector-graph` | `SonaEngine` trajectories (reward ±1); `GraphDB` edges `operator -[confirmed or dismissed]-> series` | Accepted for recording. `ruvector-sona` needs its default `serde-support` feature (`loops/coordinator.rs` uses `serde_json` unconditionally): a fix to go upstream (ADR 16) |
+| (forecast) | `ruvector-timesfm` | | **Not used**: no TimesFM weights offline (ADR 14 amendment) |
+
+Nothing is replaced: canaries are plain contract checks in `plausibility-memory` with no ruVector counterpart.

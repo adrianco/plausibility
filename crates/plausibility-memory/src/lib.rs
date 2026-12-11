@@ -12,11 +12,17 @@
 //! ([`absence`]) and `ruvector-core` ([`cluster`]).
 
 pub mod absence;
+pub mod canary;
 pub mod closed_loop;
 pub mod cluster;
 pub mod coherence;
 pub mod cold;
 pub mod context;
+pub mod degradation;
+pub mod drift;
+pub mod feedback;
+pub mod gate;
+pub mod state;
 pub mod topology;
 pub mod traits;
 
