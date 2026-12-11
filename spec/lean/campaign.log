@@ -1,3 +1,70 @@
 campaign start 2026-12-10T21:09:05Z: 10000000 streams, chunk 2000, seed 6000001, jobs 6, lean 9af6be9
 [  297.1s] 100/5000 chunks, 200000 streams, 0 diverge, 96975298 records
 [  549.1s] 200/5000 chunks, 400000 streams, 0 diverge, 194099101 records
+campaign start 2026-12-10T22:07:00Z: 10000000 streams, chunk 2000, seed 8000001, jobs 6, three-way (Lean, Rust, Go) at af7a45d, new machine
+[  117.4s] 100/5000 chunks, 200000 streams, 0 diverge, 97229252 records, go: 200000 streams, 0 diverge
+[  248.3s] 200/5000 chunks, 400000 streams, 0 diverge, 194555319 records, go: 400000 streams, 0 diverge
+[  397.9s] 300/5000 chunks, 600000 streams, 0 diverge, 291471052 records, go: 600000 streams, 0 diverge
+[  542.6s] 400/5000 chunks, 800000 streams, 0 diverge, 388611362 records, go: 800000 streams, 0 diverge
+[  682.1s] 500/5000 chunks, 1000000 streams, 0 diverge, 485655392 records, go: 1000000 streams, 0 diverge
+[  805.0s] 600/5000 chunks, 1200000 streams, 0 diverge, 582733616 records, go: 1200000 streams, 0 diverge
+[  954.9s] 700/5000 chunks, 1400000 streams, 0 diverge, 679775680 records, go: 1400000 streams, 0 diverge
+[ 1115.5s] 800/5000 chunks, 1600000 streams, 0 diverge, 776884578 records, go: 1600000 streams, 0 diverge
+[ 1266.8s] 900/5000 chunks, 1800000 streams, 0 diverge, 874024897 records, go: 1800000 streams, 0 diverge
+[ 1424.0s] 1000/5000 chunks, 2000000 streams, 0 diverge, 971206004 records, go: 2000000 streams, 0 diverge
+campaign interrupted at 2000000 streams (0 diverge) by a host lockup at 14:33; restarted with the streaming driver
+campaign start 2026-12-10T23:45:06Z: 10000000 streams, chunk 2000, seed 8000001, jobs 6, three-way (Lean, Rust, Go) at 13498ca
+[   75.4s] 100/5000 chunks, 200000 streams, 0 diverge, 97229252 records, go: 200000 streams, 0 diverge
+[  156.6s] 200/5000 chunks, 400000 streams, 0 diverge, 194555319 records, go: 400000 streams, 0 diverge
+[  233.5s] 300/5000 chunks, 600000 streams, 0 diverge, 291471052 records, go: 600000 streams, 0 diverge
+[  317.3s] 400/5000 chunks, 800000 streams, 0 diverge, 388611362 records, go: 800000 streams, 0 diverge
+[  400.7s] 500/5000 chunks, 1000000 streams, 0 diverge, 485655392 records, go: 1000000 streams, 0 diverge
+[  487.1s] 600/5000 chunks, 1200000 streams, 0 diverge, 582733616 records, go: 1200000 streams, 0 diverge
+[  575.7s] 700/5000 chunks, 1400000 streams, 0 diverge, 679775680 records, go: 1400000 streams, 0 diverge
+[  665.0s] 800/5000 chunks, 1600000 streams, 0 diverge, 776884578 records, go: 1600000 streams, 0 diverge
+[  748.2s] 900/5000 chunks, 1800000 streams, 0 diverge, 874024897 records, go: 1800000 streams, 0 diverge
+[  838.6s] 1000/5000 chunks, 2000000 streams, 0 diverge, 971206004 records, go: 2000000 streams, 0 diverge
+[  935.0s] 1100/5000 chunks, 2200000 streams, 0 diverge, 1068338165 records, go: 2200000 streams, 0 diverge
+[ 1018.0s] 1200/5000 chunks, 2400000 streams, 0 diverge, 1165538974 records, go: 2400000 streams, 0 diverge
+[ 1107.1s] 1300/5000 chunks, 2600000 streams, 0 diverge, 1262682815 records, go: 2600000 streams, 0 diverge
+[ 1190.3s] 1400/5000 chunks, 2800000 streams, 0 diverge, 1359994298 records, go: 2800000 streams, 0 diverge
+[ 1273.2s] 1500/5000 chunks, 3000000 streams, 0 diverge, 1457258205 records, go: 3000000 streams, 0 diverge
+[ 1361.2s] 1600/5000 chunks, 3200000 streams, 0 diverge, 1554259578 records, go: 3200000 streams, 0 diverge
+[ 1442.0s] 1700/5000 chunks, 3400000 streams, 0 diverge, 1651172847 records, go: 3400000 streams, 0 diverge
+[ 1523.3s] 1800/5000 chunks, 3600000 streams, 0 diverge, 1748408319 records, go: 3600000 streams, 0 diverge
+[ 1605.8s] 1900/5000 chunks, 3800000 streams, 0 diverge, 1845584924 records, go: 3800000 streams, 0 diverge
+[ 1686.4s] 2000/5000 chunks, 4000000 streams, 0 diverge, 1942767397 records, go: 4000000 streams, 0 diverge
+[ 1772.3s] 2100/5000 chunks, 4200000 streams, 0 diverge, 2039894776 records, go: 4200000 streams, 0 diverge
+[ 1854.2s] 2200/5000 chunks, 4400000 streams, 0 diverge, 2137225977 records, go: 4400000 streams, 0 diverge
+[ 1934.3s] 2300/5000 chunks, 4600000 streams, 0 diverge, 2234634886 records, go: 4600000 streams, 0 diverge
+[ 2018.8s] 2400/5000 chunks, 4800000 streams, 0 diverge, 2331660977 records, go: 4800000 streams, 0 diverge
+[ 2104.0s] 2500/5000 chunks, 5000000 streams, 0 diverge, 2428779145 records, go: 5000000 streams, 0 diverge
+[ 2186.9s] 2600/5000 chunks, 5200000 streams, 0 diverge, 2525896284 records, go: 5200000 streams, 0 diverge
+[ 2271.8s] 2700/5000 chunks, 5400000 streams, 0 diverge, 2623196788 records, go: 5400000 streams, 0 diverge
+[ 2356.8s] 2800/5000 chunks, 5600000 streams, 0 diverge, 2720324049 records, go: 5600000 streams, 0 diverge
+[ 2440.1s] 2900/5000 chunks, 5800000 streams, 0 diverge, 2817460891 records, go: 5800000 streams, 0 diverge
+[ 2525.5s] 3000/5000 chunks, 6000000 streams, 0 diverge, 2914494149 records, go: 6000000 streams, 0 diverge
+[ 2607.4s] 3100/5000 chunks, 6200000 streams, 0 diverge, 3011454673 records, go: 6200000 streams, 0 diverge
+[ 2690.4s] 3200/5000 chunks, 6400000 streams, 0 diverge, 3108533193 records, go: 6400000 streams, 0 diverge
+[ 2774.4s] 3300/5000 chunks, 6600000 streams, 0 diverge, 3205702335 records, go: 6600000 streams, 0 diverge
+[ 2856.1s] 3400/5000 chunks, 6800000 streams, 0 diverge, 3303038596 records, go: 6800000 streams, 0 diverge
+[ 2940.5s] 3500/5000 chunks, 7000000 streams, 0 diverge, 3400294522 records, go: 7000000 streams, 0 diverge
+[ 3022.3s] 3600/5000 chunks, 7200000 streams, 0 diverge, 3497751131 records, go: 7200000 streams, 0 diverge
+[ 3111.4s] 3700/5000 chunks, 7400000 streams, 0 diverge, 3595116287 records, go: 7400000 streams, 0 diverge
+[ 3199.1s] 3800/5000 chunks, 7600000 streams, 0 diverge, 3692203656 records, go: 7600000 streams, 0 diverge
+[ 3281.2s] 3900/5000 chunks, 7800000 streams, 0 diverge, 3789604637 records, go: 7800000 streams, 0 diverge
+[ 3368.3s] 4000/5000 chunks, 8000000 streams, 0 diverge, 3886757772 records, go: 8000000 streams, 0 diverge
+[ 3452.1s] 4100/5000 chunks, 8200000 streams, 0 diverge, 3984293054 records, go: 8200000 streams, 0 diverge
+[ 3532.1s] 4200/5000 chunks, 8400000 streams, 0 diverge, 4081454275 records, go: 8400000 streams, 0 diverge
+[ 3614.6s] 4300/5000 chunks, 8600000 streams, 0 diverge, 4178706010 records, go: 8600000 streams, 0 diverge
+[ 3700.6s] 4400/5000 chunks, 8800000 streams, 0 diverge, 4275855869 records, go: 8800000 streams, 0 diverge
+[ 3776.6s] 4500/5000 chunks, 9000000 streams, 0 diverge, 4373097443 records, go: 9000000 streams, 0 diverge
+[ 3858.9s] 4600/5000 chunks, 9200000 streams, 0 diverge, 4470124629 records, go: 9200000 streams, 0 diverge
+[ 3944.0s] 4700/5000 chunks, 9400000 streams, 0 diverge, 4567354964 records, go: 9400000 streams, 0 diverge
+[ 4023.8s] 4800/5000 chunks, 9600000 streams, 0 diverge, 4664666904 records, go: 9600000 streams, 0 diverge
+[ 4102.3s] 4900/5000 chunks, 9800000 streams, 0 diverge, 4762147623 records, go: 9800000 streams, 0 diverge
+[ 4180.8s] 5000/5000 chunks, 10000000 streams, 0 diverge, 4859295534 records, go: 10000000 streams, 0 diverge
+campaign: 10000000 streams, 10000000 match, 0 diverge, 4859295534 records, 4180.8s wall, 6 jobs, seed 8000001
+campaign go vs lean: 10000000 streams, 0 diverge
+memcap: peak 174 MB of 4000 MB
+campaign end 2026-12-11T00:54:47Z exit 0

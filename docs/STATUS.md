@@ -11,8 +11,8 @@ Everything below is committed and pushed. `main` and `mission/plausibility` poin
 | M0 Product definition | Done: PRFAQ, acceptance criteria, ADRs 1 to 16, hot-path spec (revision 6), formats spec |
 | M1 Simulator | Done except the checked-in golden corpus |
 | M2 Rust reference core | Done except complete Kani proofs |
-| M2 Lean model and proofs | Done to revision 6; 10-million-stream campaign interrupted at 400 000 streams, 0 divergences |
-| M3 Go port and Collector processor | In progress: matches Lean on all scenarios, diverges on random revision-6 streams |
+| M2 Lean model and proofs | Done to revision 6, proofs audited and extended for epochs, retire and classes. 10-million-stream three-way campaign complete (Lean = Rust = Go, 0 divergences, 4.86 billion records, 11 December 2026) |
+| M3 Go port and Collector processor | Done: matches Lean on the golden corpus and 10 million random streams; ocb Collector smoke test; 0 allocations per sample; p99 not yet shown under 1 µs on a quiet machine |
 | M4 Visualisation | Done; demo live at https://adrianco.github.io/plausibility/zone-failure-demo.html |
 | M5 Cold path on ruVector | Not started (crate audit done, ADR 10) |
 | M6 State memory, canaries | Not started |
