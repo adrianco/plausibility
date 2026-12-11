@@ -1,0 +1,26 @@
+# cognitum-gate-kernel compiled to WebAssembly for the wazero benchmark
+# (ADR 13, criterion 24). Standalone: not a member of the plausibility
+# workspace, and built only for wasm32-unknown-unknown by ../build.sh.
+[package]
+name = "gate-kernel-wasm"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[dependencies]
+# no_std: the kernel brings its own 64 KB bump allocator and panic handler,
+# and its WASM exports (init_tile, ingest_delta, tick, ...; src/lib.rs
+# lines 510 to 662 at 36563ff).
+cognitum-gate-kernel = { git = "https://github.com/ruvnet/ruvector", rev = "36563ffdc72bccdfcc7560093b5bf740e5bcc9fe", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[workspace]
