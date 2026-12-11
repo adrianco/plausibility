@@ -1,0 +1,28 @@
+[package]
+name = "plausibility-model"
+description = "Model filter of the plausibility project: expected-effect tracking, prediction error and the eight STPA model hazards per controller (ADR 15)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "plausibility-model"
+path = "src/main.rs"
+
+[dependencies]
+plausibility-corpus = { path = "../plausibility-corpus" }
+plausibility-sim = { path = "../plausibility-sim" }
+plausibility-control = { path = "../plausibility-control" }
+plausibility-difftest = { path = "../plausibility-difftest" }
+# prime-radiant (through `SheafCoherence`, which works around the
+# `update_node` deadlock) and ruvector-cusum (through `CusumDrift`).
+plausibility-memory = { path = "../plausibility-memory" }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = { version = "1.0.150", features = ["float_roundtrip"] }
+
+# Learned expected effects (ADR 15), pinned like the others (ADR 10). Default
+# features are needed: `loops/coordinator.rs` uses `serde_json` unconditionally.
+ruvector-sona = { git = "https://github.com/ruvnet/ruvector", rev = "36563ffdc72bccdfcc7560093b5bf740e5bcc9fe" }
