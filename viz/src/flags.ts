@@ -34,12 +34,50 @@ export const RUNGS = ["pass", "dedup", "summarise", "sample"];
 export const RUNG_GLYPH = ["▁", "▃", "▅", "▇"];
 export const KINDS = ["sample", "run", "summary", "missing"];
 
+/** Bits the cold path may set (hot-path.md section 8): ZEROED, CORRUPT, COORDINATION, DEGRADATION. */
+export const COLD_MASK = (1 << 1) | (1 << 3) | (1 << 8) | (1 << 9);
+/** Of those, the bits only the cold path sets; CORRUPT is set by both paths. */
+export const COLD_ONLY = (1 << 1) | (1 << 8) | (1 << 9);
+
+/** Which path can set each flag bit: "hot", "cold" or "hot+cold". */
+export function flagPath(bit: number): string {
+  const m = 1 << bit;
+  return COLD_ONLY & m ? "cold" : COLD_MASK & m ? "hot+cold" : "hot";
+}
+
+/** Control-hazard flag bits of `control.jsonl` (docs/spec/control-filter.md), indexed by bit. */
+export const CONTROL_HAZARDS = [
+  "not_provided", "unsafe_action", "action_too_early", "action_too_late", "wrong_sequence",
+  "stopped_too_soon", "applied_too_long", "conflicting_action", "control_coordination", "control_degradation",
+] as const;
+
+/**
+ * PROVISIONAL (M8): model hazards of DESIGN.md's model filter table, in that
+ * order; bit i of a model record's `flags` is MODEL_HAZARDS[i]. The model
+ * panel shows a record's `hazards` names when present, so a different naming
+ * in M8 still renders.
+ */
+export const MODEL_HAZARDS = [
+  "model_mismatch", "missing_inputs", "missing_updates", "updates_too_rapid",
+  "updates_infrequent", "updates_delayed", "model_coordination", "model_degradation",
+] as const;
+
+/** Model-path scenario hazards in the truth (scored against model records). */
+export const MODEL_SCENARIO_HAZARDS = ["stale_runbook", "wrong_bottleneck"];
+
 export function hazardPath(h: string): string {
   if (h === "zeroed" || h === "coordination" || h === "degradation") return "cold";
-  if (h === "conflicting_action") return "control";
-  if (h === "stale_runbook" || h === "wrong_bottleneck") return "model";
+  if ((CONTROL_HAZARDS as readonly string[]).includes(h)) return "control";
+  if (MODEL_SCENARIO_HAZARDS.includes(h) || (MODEL_HAZARDS as readonly string[]).includes(h)) return "model";
   return "hot";
 }
+
+export function controlFlagList(flags: number): string[] {
+  return CONTROL_HAZARDS.filter((_, b) => flags & (1 << b));
+}
+
+/** Text glyph per control decision so the decision never depends on colour alone. */
+export const DECISION_GLYPH: Record<string, string> = { allow: "✓", hold: "‖", deny: "✕" };
 
 // ---- Confidence scale: diverging red (0) -> neutral grey (128) -> blue (255),
 // interpolated in OKLab. Red/blue poles stay distinguishable under the common
