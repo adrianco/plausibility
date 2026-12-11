@@ -20,6 +20,10 @@ USAGE:
 
 Defaults: --scenarios scenarios, --runs out, --assets viz/dist (relative to the
 current directory, else to the workspace root).
+
+A run directory may also hold input-cold.jsonl and canaries.jsonl
+(plausibility-cold run), control.jsonl (plausibility-control run) and
+model.jsonl (model filter); see viz/README.md for the commands.
 ";
 
 fn arg(args: &[String], name: &str) -> Option<String> {
