@@ -48,7 +48,7 @@ Each check runs at the call (or, for timers, at a deadline) and sets one flag. S
 | `action_too_early` (2) | An action listed in `readiness.after` happened on the same target less than `readiness.settle_s` ago. | hold |
 | `action_too_late` (3) | The call names its trigger time and it is more than `useful_window_s` ago. | hold |
 | `wrong_sequence` (4) | A `requires_prior` action on its target did not happen within `within_s` before the call. | hold |
-| `stopped_too_soon` (5) | The call `ends` an earlier action whose expected effect has not appeared and whose deadline has not passed. An effect has appeared when the mean of the signal's confident samples since the action has moved from the 60 s baseline before it by at least `magnitude` in `direction` (at least three samples). | hold |
+| `stopped_too_soon` (5) | The call `ends` an earlier action whose expected effect has not appeared and whose deadline has not passed. The effect is judged over the last 30 s of confident samples (confidence at least 192 of 255) against the 60 s baseline before the action: *appeared* when their mean has moved by at least `magnitude` in `direction`, *not yet* or *absent* when it has not (three samples needed), *unknown* when the window holds too few confident samples. Only not yet and absent flag. | hold |
 | `applied_too_long` (6) | More than `max_repeats.count` calls of the action on one target within `max_repeats.window_s`; or (timer) an action with `max_duration_s` not ended by then. | deny |
 | `conflicting_action` (7) | Another controller's action on the same target, listed in `conflicts_with` or with the opposite `direction`, within `conflict_window_s`. | deny |
 | `control_coordination` (8) | The call's controller or plan version differs from the contract's, or the target component's deployed version (from deploy calls the filter has seen) does not match the plan's `applies_to`. | hold |
@@ -72,3 +72,17 @@ Control-path injections in truth (`params.target` names the target) are scored a
 
 - The injectors were written from these check definitions, as with the hot path: detection numbers are best case; the false-positive scenarios are the realism check.
 - Several checks depend on what the call declares (trigger time, plan version). A controller that declares nothing is checked only on blast radius, readiness, order, repeats, conflicts, confidence and exercise.
+
+## Results (5 seeds, hot and cold path upstream)
+
+`plausibility-control assess --scenarios scenarios --names <all 22> --seeds 1-5 --contracts contracts/sim`:
+
+| Scenario | Hazard | Detected |
+| --- | --- | --- |
+| control-hazards | `unsafe_action` (blast radius and low confidence) | 10/10 |
+| control-hazards | `action_too_early`, `action_too_late`, `wrong_sequence`, `stopped_too_soon`, `applied_too_long`, `control_coordination`, `control_degradation`, `not_provided` | 5/5 each |
+| conflicting-action | `conflicting_action` | 10/10 |
+
+Flagged verdicts on targets with no injection active: control-hazards 0/90, messy-clean 0/50, zone-failure-retry-storm 0/90, stale-runbook 0/5; clean-run and the other 16 scenarios have no controller actions (0/0), so they do not test false positives. Model-path injections whose target the control filter flagged: stale_runbook 5/5 (plan `applies_to` 3.* against deployed 4.0.0, and restart before drain), wrong_bottleneck 0/5 (needs the model filter, M8).
+
+Tuning disclosure: the first full run flagged 8/90 clean verdicts in zone-failure-retry-storm (autoscaler `scale_in` as `stopped_too_soon`: after the zone's traffic was shifted, its CPU readings were zeroed or low-confidence and the whole-window mean hid the effect). The effect judgement was then changed to the three-valued one above (last 30 s, confident samples only, unknown does not flag). That change was made after seeing the result on a scenario that is also used for scoring, so 0/90 there is not an independent measurement.
