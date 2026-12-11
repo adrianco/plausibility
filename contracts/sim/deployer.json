@@ -1,0 +1,16 @@
+{
+  "$schema": "../../schemas/control-contract.schema.json",
+  "schema_version": "1.0",
+  "source": { "kind": "simulator", "document": "crates/plausibility-sim/src/sim.rs (Sim::deploy_zone)" },
+  "controller": {
+    "id": "deployer",
+    "kind": "automated",
+    "version": "cd-pipeline-5",
+    "plan": { "kind": "configuration", "name": "delivery pipeline", "version": "pipeline-2" }
+  },
+  "signals": [],
+  "actions": [
+    { "name": "deploy", "target": "*", "direction": "none" }
+  ],
+  "low_confidence": { "policy": "hold" }
+}

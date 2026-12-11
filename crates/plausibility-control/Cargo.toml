@@ -1,0 +1,34 @@
+[package]
+name = "plausibility-control"
+description = "Control filter of the plausibility project: control contracts, the ten STPA control-action hazard checks, and an MCP proxy built on ruVector's coherence gate (ADR 13)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "plausibility-control"
+path = "src/main.rs"
+
+[dependencies]
+plausibility-corpus = { path = "../plausibility-corpus" }
+plausibility-sim = { path = "../plausibility-sim" }
+plausibility-difftest = { path = "../plausibility-difftest" }
+plausibility-memory = { path = "../plausibility-memory" }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = { version = "1.0.150", features = ["float_roundtrip"] }
+serde_yaml = "0.9.34"
+tokio = { version = "1.54.1", features = ["rt", "macros", "io-util", "io-std", "process", "sync"] }
+
+# ruVector's coherence gate, pinned to one commit (ADR 10, ADR 13). Each sits
+# behind the `Gate` and `Evidence` traits in src/gate.rs.
+mcp-gate = { git = "https://github.com/ruvnet/ruvector", rev = "36563ffdc72bccdfcc7560093b5bf740e5bcc9fe" }
+cognitum-gate-tilezero = { git = "https://github.com/ruvnet/ruvector", rev = "36563ffdc72bccdfcc7560093b5bf740e5bcc9fe" }
+# Default feature `std` natively: without it the crate installs its own panic
+# handler and a 64 KB bump global allocator (src/lib.rs lines 56 to 112).
+cognitum-gate-kernel = { git = "https://github.com/ruvnet/ruvector", rev = "36563ffdc72bccdfcc7560093b5bf740e5bcc9fe" }
+
+[dev-dependencies]
+jsonschema = { version = "0.33", default-features = false }

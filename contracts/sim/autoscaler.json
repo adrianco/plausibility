@@ -1,0 +1,38 @@
+{
+  "$schema": "../../schemas/control-contract.schema.json",
+  "schema_version": "1.0",
+  "source": { "kind": "simulator", "document": "crates/plausibility-sim/src/sim.rs (Sim::autoscaler)" },
+  "controller": {
+    "id": "autoscaler",
+    "kind": "automated",
+    "version": "hpa-2.3",
+    "plan": { "kind": "configuration", "name": "scaling policy", "version": "policy-7" }
+  },
+  "signals": [
+    { "name": "{component}.cpu_pct", "scope": "target", "min_confidence": 0.6 },
+    { "name": "{component}.throughput_rps", "scope": "target", "min_confidence": 0.6 }
+  ],
+  "actions": [
+    {
+      "name": "scale_out",
+      "target": "*.*",
+      "direction": "up",
+      "blast_radius": { "max_amount": 20 },
+      "max_repeats": { "count": 10, "window_s": 600 },
+      "conflicts_with": ["scale_in"],
+      "conflict_window_s": 300,
+      "expected_effect": { "signal": "{component}.cpu_pct", "direction": "down", "magnitude": 0.1, "deadline_s": 180 }
+    },
+    {
+      "name": "scale_in",
+      "target": "*.*",
+      "direction": "down",
+      "blast_radius": { "max_amount": 3, "max_fraction": 0.5 },
+      "max_repeats": { "count": 10, "window_s": 600 },
+      "conflicts_with": ["scale_out"],
+      "conflict_window_s": 300,
+      "ends": "scale_out"
+    }
+  ],
+  "low_confidence": { "policy": "hold" }
+}

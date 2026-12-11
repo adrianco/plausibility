@@ -1,0 +1,22 @@
+{
+  "controller": "ai_sre",
+  "tools": {
+    "scale_service": {
+      "action": { "arg": "direction", "map": { "out": "scale_out", "in": "scale_in" } },
+      "target": "{service}.{zone}",
+      "amount": "replicas",
+      "plan_version": "prompt_version"
+    },
+    "shift_traffic": {
+      "action": "shift_traffic",
+      "target": "zone.{zone}",
+      "trigger_at": "alert_fired_at_ns",
+      "plan_version": "prompt_version"
+    },
+    "restart_service": {
+      "action": "restart",
+      "target": "{service}.{zone}"
+    },
+    "get_status": { "read_only": true }
+  }
+}

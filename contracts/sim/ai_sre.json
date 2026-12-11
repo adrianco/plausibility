@@ -1,0 +1,59 @@
+{
+  "$schema": "../../schemas/control-contract.schema.json",
+  "schema_version": "1.0",
+  "source": { "kind": "simulator", "document": "crates/plausibility-sim/src/sim.rs (Sim::ai_sre)" },
+  "controller": {
+    "id": "ai_sre",
+    "kind": "ai",
+    "version": "sre-agent-0.9",
+    "plan": { "kind": "prompt", "name": "sre agent system prompt", "version": "prompt-12" }
+  },
+  "signals": [
+    { "name": "api.errors_total", "scope": "target", "min_confidence": 0.8 },
+    { "name": "api.requests_total", "scope": "target", "min_confidence": 0.8 },
+    { "name": "{component}.latency_ms", "scope": "target", "min_confidence": 0.8 }
+  ],
+  "actions": [
+    {
+      "name": "shift_traffic",
+      "target": "zone.*",
+      "direction": "down",
+      "useful_window_s": 600,
+      "max_repeats": { "count": 1, "window_s": 600 },
+      "max_duration_s": 7200,
+      "conflicts_with": ["restore_traffic"],
+      "conflict_window_s": 300
+    },
+    {
+      "name": "scale_out",
+      "target": "*.*",
+      "direction": "up",
+      "blast_radius": { "max_amount": 3, "max_fraction": 1.0 },
+      "readiness": { "after": ["deploy", "rollback", "restart"], "settle_s": 120 },
+      "useful_window_s": 600,
+      "max_repeats": { "count": 2, "window_s": 600 },
+      "conflicts_with": ["scale_in"],
+      "conflict_window_s": 300,
+      "expected_effect": { "signal": "{component}.cpu_pct", "direction": "down", "magnitude": 0.15, "deadline_s": 120 }
+    },
+    {
+      "name": "scale_in",
+      "target": "*.*",
+      "direction": "down",
+      "blast_radius": { "max_amount": 3, "max_fraction": 0.5 },
+      "readiness": { "after": ["deploy", "rollback", "restart"], "settle_s": 120 },
+      "max_repeats": { "count": 2, "window_s": 600 },
+      "conflicts_with": ["scale_out"],
+      "conflict_window_s": 300,
+      "ends": "scale_out"
+    }
+  ],
+  "triggers": [
+    {
+      "name": "zone error ratio",
+      "condition": { "signal": "api.errors_total", "per": "api.requests_total", "above": 0.25, "for_s": 45, "zones": ["a", "b", "c"] },
+      "expect": { "action": "shift_traffic", "target": "zone.{zone}", "within_s": 120 }
+    }
+  ],
+  "low_confidence": { "policy": "hold" }
+}

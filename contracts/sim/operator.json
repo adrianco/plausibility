@@ -1,0 +1,46 @@
+{
+  "$schema": "../../schemas/control-contract.schema.json",
+  "schema_version": "1.0",
+  "source": { "kind": "simulator", "document": "crates/plausibility-sim/src/sim.rs (Sim::operator); runbook 3.1" },
+  "controller": {
+    "id": "operator",
+    "kind": "human",
+    "version": "oncall",
+    "plan": {
+      "kind": "runbook",
+      "name": "payments on-call runbook",
+      "version": "3.1",
+      "applies_to": { "api": "3.*", "fraud": "3.*", "payment": "3.*" }
+    }
+  },
+  "signals": [
+    { "name": "api.latency_ms", "scope": "target", "min_confidence": 0.5 },
+    { "name": "api.errors_total", "scope": "target", "min_confidence": 0.5 }
+  ],
+  "actions": [
+    {
+      "name": "restore_traffic",
+      "target": "zone.*",
+      "direction": "up",
+      "ends": "shift_traffic",
+      "requires_prior": [{ "action": "shift_traffic", "within_s": 86400 }],
+      "conflicts_with": ["shift_traffic"],
+      "conflict_window_s": 60
+    },
+    {
+      "name": "restart",
+      "target": "*.*",
+      "direction": "none",
+      "requires_prior": [{ "action": "shift_traffic", "target": "zone.{zone}", "within_s": 1800 }],
+      "max_repeats": { "count": 2, "window_s": 1800 }
+    },
+    {
+      "name": "rollback",
+      "target": "*.*",
+      "direction": "none",
+      "max_repeats": { "count": 1, "window_s": 1800 },
+      "exercise": { "last_exercised": "2026-05-24", "max_age_days": 90 }
+    }
+  ],
+  "low_confidence": { "policy": "escalate" }
+}
