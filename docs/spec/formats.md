@@ -75,6 +75,16 @@ Written by `plausibility-control` (`run`, `assess`, and the MCP proxy's `--log`)
 
 `control-score.json` beside it reports, per control hazard, injections, detected and time to detect, and the flagged and total verdicts on targets with no injection active.
 
+## Model verdicts (`model.jsonl`)
+
+Written by `plausibility-model` (`run`, `assess`): one line per controller call the control filter judged, per expected effect judged at its deadline (or dropped because a later action undid it), and per timer finding (missing inputs, plan revisions), in time order. Flags are eight bits, one per model hazard: `model_mismatch` (0), `model_missing_inputs` (1), `model_missing_updates` (2), `model_updates_too_rapid` (3), `model_updates_infrequent` (4), `model_updates_delayed` (5), `model_coordination` (6), `model_degradation` (7). Checks and fields are in docs/spec/model-filter.md; the type is `ModelVerdict` in `crates/plausibility-corpus/src/model.rs`.
+
+```json
+{"at_ns":1320000000000,"controller":"ai_sre","action":"scale_out","target":"fraud.b","source":"timer","flags":1,"hazards":["model_mismatch"],"reasons":["model_mismatch: expected api.latency_ms down 30 % within 120 s (Call), observed -0.6 % (energy 0.96)"],"expected":{"signal":"api.latency_ms","zone":"b","direction":"down","magnitude":0.3,"deadline_s":120.0,"origin":"call"},"achieved":0.0059,"prediction_error":0.98,"energy":0.96,"contradiction":0.96,"cusum":1.92}
+```
+
+Targets are `component.zone` or `zone.<zone>` as in `control.jsonl`, and `controller.<id>` for findings about a controller's plan (too rapid, infrequent). Model scenario injections use the hazard names above (`wrong_bottleneck` is scored as `model_mismatch`, `stale_runbook` as `model_missing_updates`) and carry `params.target`. A plan revision reaches the filters as a deployer `configure` action on `controller.<id>` with `params.revision` (the new prompt, runbook or configuration version). `model-score.json` beside `model.jsonl` reports, per model hazard, injections, detected and time to detect, and the flagged and total verdicts on targets with no injection active.
+
 ## Score report (`score.json`)
 
 ```json
