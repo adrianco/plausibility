@@ -1,0 +1,10 @@
+name = "pipeline-degradation"
+description = "Hazard 10 on the telemetry path itself: zone b's agent degrades over 15 minutes (batches held longer and longer, then dropped), so every series it carries, the zone's canary included, arrives later and less often. The sources are healthy; only the path is not. Canaries, checked against their contract alone, should catch it without any learned baseline."
+duration_s = 2400
+
+[[injection]]
+hazard = "degradation"
+select = { name = "*", zone = "b" }
+start_s = 900
+duration_s = 900
+params = { lag_drift_ms = 4000.0, drop_rate = 0.3 }
