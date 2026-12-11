@@ -16,7 +16,9 @@ USAGE:
   plausibility-cold run --input input.jsonl --truth truth.jsonl --out DIR [OPTIONS]
         Write DIR/output.jsonl (scored as DIR/score.json), DIR/input-cold.jsonl
         (the input with the published tables, replayable by any hot path),
-        DIR/explanations.jsonl (restart gaps) and DIR/cold-stats.json.
+        DIR/explanations.jsonl (restart gaps), DIR/canaries.jsonl (canary
+        failures), DIR/baselines.jsonl (admitted baselines with their witness
+        receipts) and DIR/cold-stats.json.
   plausibility-cold assess --scenarios DIR --names a,b,... [--seeds 1-5] [OPTIONS]
         Simulate each scenario and seed in memory, run the hot path alone and
         with the cold path, and print detection and false positives (JSON
@@ -25,7 +27,8 @@ USAGE:
 OPTIONS:
   --cold-down-at S      stop the cold path at stream time S seconds
   --no-deploy-policy    do not raise staleness tolerance for announced deploys
-  --checks LIST         subset of zeroed,coordination,metadata,redundant (default all)
+  --checks LIST         subset of zeroed,coordination,metadata,redundant,canary,drift,state
+                        (default all but state)
 ";
 
 fn arg(args: &[String], name: &str) -> Option<String> {
@@ -49,6 +52,9 @@ fn options(args: &[String]) -> Result<LoopOptions, String> {
         cold.check_coordination = has("coordination");
         cold.check_metadata = has("metadata");
         cold.check_redundant = has("redundant");
+        cold.h10.check_canary = has("canary");
+        cold.h10.check_drift = has("drift");
+        cold.h10.check_state = has("state");
     }
     let cold_down_at_ns = match arg(args, "--cold-down-at") {
         Some(s) => Some(
@@ -92,7 +98,11 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     write_jsonl(&out.join("output.jsonl"), &output)?;
     write_jsonl(&out.join("input-cold.jsonl"), &replay)?;
     write_jsonl(&out.join("explanations.jsonl"), &lp.cold.gaps)?;
-    let stats = serde_json::json!({"loop": lp.stats, "cold": lp.cold.stats});
+    write_jsonl(&out.join("canaries.jsonl"), &lp.cold.h10.canary_events)?;
+    write_jsonl(&out.join("baselines.jsonl"), &lp.cold.h10.baselines)?;
+    write_jsonl(&out.join("drift.jsonl"), &lp.cold.h10.drift_events)?;
+    let stats = serde_json::json!({"loop": lp.stats, "cold": lp.cold.stats, "hazard10": lp.cold.h10.stats,
+        "witness_root": lp.cold.h10.witness_root()});
     std::fs::write(
         out.join("cold-stats.json"),
         serde_json::to_string_pretty(&stats).unwrap() + "\n",
@@ -185,7 +195,8 @@ fn cmd_assess(args: &[String]) -> Result<(), String> {
                              "ttd_ms_max": rep.hazards.iter().map(|(h, v)| (h.clone(), serde_json::json!(v.ttd_ms_max))).collect::<serde_json::Map<_,_>>(),
                              "tables": lp.stats.tables_published, "gaps_explained": lp.cold.stats.gaps_explained,
                              "gaps_overdue": lp.cold.stats.gaps_overdue, "gaps_unexpected": lp.cold.stats.gaps_unexpected,
-                             "cold_wall_s": (lp.stats.cold_wall_s * 100.0).round() / 100.0}
+                             "cold_wall_s": (lp.stats.cold_wall_s * 100.0).round() / 100.0,
+                             "h10": lp.cold.h10.stats}
                 })
             );
         }

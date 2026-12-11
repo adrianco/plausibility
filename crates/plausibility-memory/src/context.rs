@@ -2,7 +2,8 @@
 //! released to the cold path in stream-time order.
 //!
 //! Only what a real system would know at the moment is released:
-//! `injection` records are never read; events are limited to the deploy
+//! `injection` records are never read, nor actions of the simulator's fault
+//! injector (`chaos`); events are limited to the deploy
 //! system's own (`rolling_deploy` with its planned window, and the start of
 //! `process_restart` and `pod_replace`); a restart's recorded end (when the
 //! process actually came back) is dropped.
@@ -38,6 +39,13 @@ pub enum Ctx {
     },
     SeriesEnd {
         series: Sid,
+    },
+    /// A control action by a real controller (autoscaler, AI agent,
+    /// operator) as its controller logs it: `target` is `component.zone` or
+    /// `zone.<zone>`.
+    Control {
+        action: String,
+        target: String,
     },
 }
 
@@ -139,6 +147,21 @@ impl Context {
                         )
                     }
                 }
+                // The simulator's own fault injector (`chaos`) is not a
+                // controller a real system would hear from.
+                TruthRecord::Action {
+                    controller,
+                    action,
+                    target,
+                    at_ns,
+                    ..
+                } if controller != "chaos" => push(
+                    *at_ns,
+                    Ctx::Control {
+                        action: action.clone(),
+                        target: target.clone(),
+                    },
+                ),
                 TruthRecord::SeriesEnd { series, at_ns, .. } => {
                     push(*at_ns, Ctx::SeriesEnd { series: series.0 })
                 }

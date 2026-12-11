@@ -47,6 +47,8 @@ pub struct ColdConfig {
     pub check_redundant: bool,
     /// Raise staleness tolerance for announced deploys.
     pub deploy_policy: bool,
+    /// Hazard 10 (degradation.rs).
+    pub h10: crate::degradation::H10Config,
 }
 
 impl Default for ColdConfig {
@@ -69,6 +71,7 @@ impl Default for ColdConfig {
             check_metadata: true,
             check_redundant: true,
             deploy_policy: true,
+            h10: crate::degradation::H10Config::default(),
         }
     }
 }
@@ -80,9 +83,9 @@ fn is_flow(s: &SeriesInfo) -> bool {
 
 /// A rolling EWMA baseline that learns only when told to.
 #[derive(Clone, Copy, Debug, Default)]
-struct Baseline {
-    v: f64,
-    n: u32,
+pub(crate) struct Baseline {
+    pub(crate) v: f64,
+    pub(crate) n: u32,
 }
 
 impl Baseline {
@@ -99,30 +102,32 @@ impl Baseline {
     }
 }
 
-struct St {
-    info: SeriesInfo,
-    class: Option<u32>,
-    last_v: f64,
-    last_t: i64,
-    has: bool,
+pub(crate) struct St {
+    pub(crate) info: SeriesInfo,
+    pub(crate) class: Option<u32>,
+    pub(crate) last_v: f64,
+    pub(crate) last_t: i64,
+    pub(crate) has: bool,
     /// Consecutive zero readings.
-    zero_run: u32,
-    samples: u32,
-    zeros: u32,
+    pub(crate) zero_run: u32,
+    pub(crate) samples: u32,
+    pub(crate) zeros: u32,
     /// Mean of non-zero readings (hazard 2).
-    zb: Baseline,
+    pub(crate) zb: Baseline,
     /// Mean of log10 of positive readings (hazard 9).
-    lb: Baseline,
+    pub(crate) lb: Baseline,
     /// Mean of log10 of the flow measure (hazard 4).
-    rb: Baseline,
+    pub(crate) rb: Baseline,
     /// Counter history for rates.
-    hist: VecDeque<(i64, f64)>,
-    flags: u16,
-    deploy_until: i64,
-    ended: bool,
-    last_gap: Option<i64>,
+    pub(crate) hist: VecDeque<(i64, f64)>,
+    pub(crate) flags: u16,
+    pub(crate) deploy_until: i64,
+    pub(crate) ended: bool,
+    pub(crate) last_gap: Option<i64>,
     /// Since when the flow check has flagged this series.
-    flow_flag_since: Option<i64>,
+    pub(crate) flow_flag_since: Option<i64>,
+    /// Hazard 10 state (degradation.rs).
+    pub(crate) h10: crate::degradation::H10Series,
 }
 
 impl St {
@@ -145,9 +150,10 @@ impl St {
             ended: false,
             last_gap: None,
             flow_flag_since: None,
+            h10: crate::degradation::H10Series::default(),
         }
     }
-    fn active(&self, now: i64) -> bool {
+    pub(crate) fn active(&self, now: i64) -> bool {
         self.has && !self.ended && now - self.last_t <= 3 * self.info.interval_ns + 2 * SEC
     }
     fn rate(&self, window: i64) -> Option<f64> {
@@ -190,14 +196,16 @@ pub struct ColdStats {
 
 pub struct ColdPath {
     pub cfg: ColdConfig,
+    /// Hazard 10: canaries, baselines and drift, state memory, feedback.
+    pub h10: crate::degradation::Hazard10,
     ctx: Context,
-    topo: GraphTopology,
+    pub(crate) topo: GraphTopology,
     zero_eng: SheafCoherence,
     coord_eng: SheafCoherence,
     flow_eng: SheafCoherence,
     absence: RestartAbsence,
     clusterer: VectorClusterer,
-    series: HashMap<Sid, St>,
+    pub(crate) series: HashMap<Sid, St>,
     /// Cached neighbour lists, cleared when the topology changes.
     zero_nbrs: HashMap<Sid, Vec<Sid>>,
     peers: HashMap<Sid, Vec<Sid>>,
@@ -217,6 +225,7 @@ impl ColdPath {
     pub fn new(cfg: ColdConfig, truth: &[TruthRecord]) -> Self {
         let threshold = cfg.cluster_threshold;
         ColdPath {
+            h10: crate::degradation::Hazard10::new(&cfg),
             cfg,
             ctx: Context::from_truth(truth),
             topo: GraphTopology::default(),
@@ -285,6 +294,7 @@ impl ColdPath {
     fn apply_ctx(&mut self, c: Ctx) {
         match c {
             Ctx::Series(info) => {
+                self.h10_series(&info);
                 self.topo.add_series(&info);
                 self.series.entry(info.id).or_insert_with(|| St::new(info));
                 self.topology_changed();
@@ -331,6 +341,7 @@ impl ColdPath {
                 self.clusters.insert(SeriesId(series), c);
             }
             Ctx::SeriesEnd { series } => self.end_series(series),
+            Ctx::Control { action, target } => self.h10_control(&action, &target),
         }
     }
 
@@ -375,11 +386,20 @@ impl ColdPath {
         match r {
             OutputRecord::Sample {
                 series,
+                event_ns,
                 arrival_ns,
+                seq,
                 value,
                 verdict,
-                ..
             } => {
+                self.h10_sample(
+                    series.0,
+                    *event_ns,
+                    *arrival_ns,
+                    *seq,
+                    *value,
+                    verdict.flags,
+                );
                 if verdict.flags & flags::MISSING != 0 {
                     let gap = self.series.get(&series.0).and_then(|s| s.last_gap);
                     self.pending_gaps.push((
@@ -395,14 +415,22 @@ impl ColdPath {
                 series,
                 value,
                 last_ns,
+                verdict,
                 ..
-            } => self.observe(series.0, *last_ns, *value),
+            } => {
+                self.h10_flags(series.0, verdict.flags);
+                self.observe(series.0, *last_ns, *value)
+            }
             OutputRecord::Summary {
                 series,
                 last,
                 last_ns,
+                verdict,
                 ..
-            } => self.observe(series.0, *last_ns, *last),
+            } => {
+                self.h10_flags(series.0, verdict.flags);
+                self.observe(series.0, *last_ns, *last)
+            }
             OutputRecord::Missing {
                 series,
                 deadline_ns,
@@ -441,6 +469,7 @@ impl ColdPath {
         if self.cfg.check_redundant {
             self.check_redundant(now, &mut new_flags);
         }
+        self.check_degradation(now, &mut new_flags);
         for (id, s) in self.series.iter_mut() {
             let f = new_flags.get(id).copied().unwrap_or(0);
             if f & !s.flags != 0 {
@@ -448,6 +477,7 @@ impl ColdPath {
                     (flags::ZEROED, "zeroed"),
                     (flags::CORRUPT, "corrupt"),
                     (flags::COORDINATION, "coordination"),
+                    (flags::DEGRADATION, "degradation"),
                 ] {
                     if f & bit != 0 && s.flags & bit == 0 {
                         *self.stats.series_flagged.entry(name.into()).or_default() += 1;
@@ -535,7 +565,7 @@ impl ColdPath {
         }
     }
 
-    fn peer_list(&mut self, id: Sid) -> Vec<Sid> {
+    pub(crate) fn peer_list(&mut self, id: Sid) -> Vec<Sid> {
         if let Some(p) = self.peers.get(&id) {
             return p.clone();
         }

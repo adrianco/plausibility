@@ -26,4 +26,10 @@ serde_json = { version = "1.0.150", features = ["float_roundtrip"] }
 ruvector-graph = { git = "https://github.com/ruvnet/ruvector", rev = "36563ffdc72bccdfcc7560093b5bf740e5bcc9fe", default-features = false }
 prime-radiant = { git = "https://github.com/ruvnet/ruvector", rev = "36563ffdc72bccdfcc7560093b5bf740e5bcc9fe", default-features = false }
 ruvector-perception = { git = "https://github.com/ruvnet/ruvector", rev = "36563ffdc72bccdfcc7560093b5bf740e5bcc9fe" }
-ruvector-core = { git = "https://github.com/ruvnet/ruvector", rev = "36563ffdc72bccdfcc7560093b5bf740e5bcc9fe", default-features = false, features = ["memory-only"] }
+ruvector-core = { git = "https://github.com/ruvnet/ruvector", rev = "36563ffdc72bccdfcc7560093b5bf740e5bcc9fe", default-features = false, features = ["memory-only", "hnsw"] }
+ruvector-proof-gate = { git = "https://github.com/ruvnet/ruvector", rev = "36563ffdc72bccdfcc7560093b5bf740e5bcc9fe" }
+ruvector-temporal-coherence = { git = "https://github.com/ruvnet/ruvector", rev = "36563ffdc72bccdfcc7560093b5bf740e5bcc9fe" }
+ruvector-sona = { git = "https://github.com/ruvnet/ruvector", rev = "36563ffdc72bccdfcc7560093b5bf740e5bcc9fe" }
+# Drift detection: ruvector-cusum from the fork branch plausibility/cusum
+# (draft PR ruvnet/RuVector#1574), pinned by commit until merged (ADR 16).
+ruvector-cusum = { git = "https://github.com/adrianco/RuVector", rev = "c4532c01feb6946bf3a7858e3321c1965de2c202" }
