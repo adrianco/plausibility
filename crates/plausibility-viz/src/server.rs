@@ -103,7 +103,7 @@ pub fn list_runs(dir: &std::path::Path) -> Vec<String> {
         .into_iter()
         .flatten()
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.join("input.jsonl").is_file() && p.join("truth.jsonl").is_file())
+        .filter(|p| crate::run::INPUT_NAMES.iter().any(|n| p.join(n).is_file()) && p.join("truth.jsonl").is_file())
         .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
         .collect();
     v.sort();
@@ -300,6 +300,7 @@ async fn session(mut sock: WebSocket, cfg: Arc<Config>, q: WsQuery) {
         computed: run.computed(),
         source: d.source.clone(),
         description: d.description.clone(),
+        layers: run.layers,
     });
     if !send(&mut sock, &hello).await || !send(&mut sock, &ServerMsg::Meta(run.meta.clone())).await {
         return;

@@ -1,8 +1,8 @@
 // Entry point: controls, source selection and the render loop.
 
 import { fmtTime } from "./flags";
-import { HealthPanel, Ladder, Scoreboard } from "./panels";
-import { type Score, score } from "./score";
+import { ControlPanel, HealthPanel, Ladder, ModelPanel, Scoreboard } from "./panels";
+import { type ControlScore, type ModelRow, type Score, controlScore, modelScore, score } from "./score";
 import { LocalSource, type Source, WsSource, decodeEmbedded } from "./source";
 import { Store } from "./store";
 import { Timeline } from "./timeline";
@@ -17,6 +17,8 @@ const timeline = new Timeline($("timeline-canvas"), store);
 const ladder = new Ladder($("ladder"), store);
 const board = new Scoreboard($("scoreboard"), store);
 const health = new HealthPanel($("health"), store);
+const control = new ControlPanel($("control"), store);
+const model = new ModelPanel($("model"), store);
 
 const ui = {
   mode: $<HTMLSelectElement>("mode"),
@@ -40,6 +42,8 @@ let source: Source | null = null;
 let userPicked = false;
 let seeking = false;
 let sc: Score | null = null;
+let csc: ControlScore | null = null;
+let msc: ModelRow[] | null = null;
 let scoreAt = 0;
 let drawn = -1;
 const params = new URLSearchParams(location.search);
@@ -50,6 +54,13 @@ function select(i: number, byUser: boolean): void {
   ui.series.value = String(i);
   store.version++;
 }
+/** Pin a control verdict (index into store.control) in the control panel and on the timeline. */
+function selectControl(i: number): void {
+  control.selected = i; timeline.selectedControl = i;
+  store.version++;
+}
+control.onSelect = selectControl;
+timeline.onControlSelect = selectControl;
 topo.onSelect = (i) => select(i, true);
 ladder.onSelect = (i) => select(i, true);
 ui.series.onchange = () => select(Number(ui.series.value), true);
@@ -69,11 +80,11 @@ function fillSeriesSelect(): void {
 function onMsg(m: ServerMsg): void {
   store.handle(m);
   if (m.type === "hello") {
-    userPicked = false;
+    userPicked = false; selectControl(-1);
     timeline.selected = -1;
     ui.seek.max = String(m.duration_ns / 1e9);
     ui.speed.value = closestSpeed(m.speed);
-    ui.status.textContent = `${m.mode}: ${m.scenario} seed ${m.seed} · ${m.computed ? "verdicts computed by plausibility-core in-process" : "verdicts from recorded output"} · ${m.source}${m.description ? " — " + m.description : ""}`;
+    ui.status.textContent = `${m.mode}: ${m.scenario} seed ${m.seed} · ${m.computed ? "verdicts computed by plausibility-core in-process" : "verdicts from recorded output"} · layers: ${["hot", m.layers?.cold ? "cold" : "", m.layers?.control ? "control" : "", m.layers?.model ? "model" : ""].filter(Boolean).join(" + ")} · ${m.source}${m.description ? " — " + m.description : ""}`;
     document.title = `plausibility · ${m.scenario}`;
   }
   if (m.type === "meta" || (m.type === "batch" && m.ns?.length)) {
@@ -88,7 +99,7 @@ function onMsg(m: ServerMsg): void {
     if (inj && inj.k === "injection" && inj.series.length) select(inj.series[0], false);
   }
   if (m.type === "state") ui.play.textContent = m.playing ? "❚❚ Pause" : "▶ Play";
-  if (m.type === "end" || m.type === "reset") { scoreAt = 0; if (m.type === "reset") sc = null; }
+  if (m.type === "end" || m.type === "reset") { scoreAt = 0; if (m.type === "reset") { sc = null; csc = null; msc = null; selectControl(-1); } }
   if (m.type === "error") ui.status.textContent = `Error: ${m.message}`;
 }
 
@@ -200,14 +211,16 @@ function slowPanels(): void {
   const now = performance.now();
   const v = store.version;
   if (ui.truth.checked && scoreVersion !== v && now - scoreAt > 1000) {
-    sc = score(store.series.map((s) => s.meta), store.injections, store.records, store.t);
+    sc = score(store.series.map((s) => s.meta), store.injections, store.records, store.t, store.recordsCold);
+    csc = controlScore(store.injections, store.control, store.t);
+    msc = modelScore(store.injections, store.model, store.control, store.t);
     timeline.score = sc;
     scoreAt = now; scoreVersion = v;
     drawn = -1; panelsVersion = -1;
   }
   if (panelsVersion !== v) {
     panelsVersion = v;
-    topo.render(); ladder.render(); board.render(sc); health.render();
+    topo.render(); ladder.render(); board.render(sc, csc, msc); health.render(); control.render(); model.render();
   }
 }
 setInterval(slowPanels, 200);

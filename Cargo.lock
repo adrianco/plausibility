@@ -2197,8 +2197,10 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "flate2",
+ "plausibility-control",
  "plausibility-core",
  "plausibility-corpus",
+ "plausibility-memory",
  "plausibility-sim",
  "serde",
  "serde_json",

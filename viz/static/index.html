@@ -30,18 +30,20 @@
     <h2>Topology <span class="hint">path colour = lowest current confidence of the signals it carries; click a node to inspect its worst signal</span></h2>
     <div id="topology"></div>
     <div class="scale" aria-hidden="true"><span>confidence 0</span><span class="ramp"></span><span>255</span>
-      <span class="key unchecked-key">? UNCHECKED</span><span class="key suppressed-key">▅ suppressed (rung &gt; pass)</span><span class="key truth-only inj-key">◆ injected fault (truth)</span><span class="key offline-key">hatched: zone offline / failed</span></div>
+      <span class="key unchecked-key">? UNCHECKED</span><span class="key suppressed-key">▅ suppressed (rung &gt; pass)</span><span class="key truth-only inj-key">◆ injected fault (truth)</span><span class="key offline-key">hatched: zone offline / failed</span><span class="key cold-key">ZERO° cold-path flag</span><span class="key">control arrow: ✓ allow ‖ hold ✕ deny</span></div>
   </section>
   <section class="panel wide">
     <h2>Signal timeline
       <select id="series" aria-label="Series"></select>
       <button id="follow" type="button" aria-pressed="true">Following live</button>
-      <span class="hint">wheel zoom · drag pan · double-click to follow</span></h2>
+      <span class="hint">wheel zoom · drag pan · double-click to follow · flags: solid = hot path, thin = cold path (° cold only, ± either) · control lane: ✓ allow ‖ hold ✕ deny, hover or click for details</span></h2>
     <div id="timeline-canvas" class="tlwrap"></div>
   </section>
   <section class="panel"><h2>Spike ladder</h2><div id="ladder"></div></section>
   <section class="panel"><h2 id="score-title">Scoreboard</h2><div id="scoreboard"></div></section>
   <section class="panel"><h2>Filter health</h2><div id="health"></div></section>
+  <section class="panel wide2"><h2>Control filter <span class="hint">each controller action judged allow, hold or deny, with its hazards and gate receipt</span></h2><div id="control"></div></section>
+  <section class="panel"><h2>Model filter <span class="hint">expected versus observed effect per controller (M8)</span></h2><div id="model"></div></section>
 </main>
 <footer class="muted">plausibility · MIT licence · ADR 11. Flags are always shown as text; colours follow a red–grey–blue confidence scale.</footer>
 <script src="app.js"></script>

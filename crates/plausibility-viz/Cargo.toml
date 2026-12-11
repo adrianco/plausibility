@@ -21,3 +21,9 @@ tokio = { version = "=1.54.1", features = ["rt-multi-thread", "macros", "net", "
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.150", features = ["float_roundtrip"] }
 flate2 = { version = "=1.1.9", default-features = false, features = ["rust_backend"] }
+
+[dev-dependencies]
+# Integration tests build replayable run directories with the cold path and
+# the control filter in the loop (tests/layers.rs).
+plausibility-memory = { path = "../plausibility-memory" }
+plausibility-control = { path = "../plausibility-control" }

@@ -1,9 +1,11 @@
 // Topology view: the payment system drawn from the truth `series` and `edge`
 // lines, each telemetry path coloured by the current confidence of the
-// signals it carries.
+// signals it carries. Cold-path flags, canary failures, the cold path's
+// state and the control filter's decisions are drawn on top.
 
-import { HAZARD_MASK, RUNGS, RUNG_GLYPH, UNCHECKED, confColor, flagList, fmtTime } from "./flags";
+import { DECISION_GLYPH, HAZARD_MASK, RUNGS, RUNG_GLYPH, UNCHECKED, confColor, flagList, fmtTime } from "./flags";
 import type { SeriesData, Store } from "./store";
+import type { ControlVerdict } from "./types";
 
 const SVGNS = "http://www.w3.org/2000/svg";
 const W = 1000, H = 590;
@@ -14,7 +16,7 @@ const NODE_W = 116, NODE_H = 42;
 const ACTION_SHOW_NS = 90e9;
 
 interface Pos { x: number; y: number; w: number; h: number; kind: "component" | "agent" | "gateway" | "sink" | "controller" | "canary" }
-interface Agg { series: SeriesData[]; minConf: number; hazards: number; unchecked: boolean; rung: number; suppressed: number; seen: boolean }
+interface Agg { series: SeriesData[]; minConf: number; hazards: number; cold: number; unchecked: boolean; rung: number; suppressed: number; seen: boolean }
 
 function esc(s: string): string { return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!); }
 
@@ -75,9 +77,9 @@ export class Topology {
     for (const s of this.store.series) {
       const k = s.meta.zone === "global" ? s.meta.component : s.key();
       let a = m.get(k);
-      if (!a) m.set(k, (a = { series: [], minConf: 256, hazards: 0, unchecked: false, rung: 0, suppressed: 0, seen: false }));
+      if (!a) m.set(k, (a = { series: [], minConf: 256, hazards: 0, cold: 0, unchecked: false, rung: 0, suppressed: 0, seen: false }));
       a.series.push(s);
-      if (s.lastConf >= 0) { a.seen = true; a.minConf = Math.min(a.minConf, s.lastConf); a.hazards |= s.lastFlags & HAZARD_MASK; if (s.lastFlags & UNCHECKED) a.unchecked = true; }
+      if (s.lastConf >= 0) { a.seen = true; a.minConf = Math.min(a.minConf, s.lastConf); a.hazards |= s.lastFlags & HAZARD_MASK; a.cold |= s.lastCold & HAZARD_MASK; if (s.lastFlags & UNCHECKED) a.unchecked = true; }
       a.rung = Math.max(a.rung, s.rung);
       a.suppressed += s.suppressed;
     }
@@ -159,40 +161,65 @@ export class Topology {
         P.push(`<path d="${d2}" class="${cls}" ${color ? `style="stroke:${color}"` : ""} marker-end="url(#arrow)"><title>${esc(e.from)} exports to ${esc(e.to)}</title></path>`);
       }
     }
-    // Recent controller actions.
+    // Recent controller actions, styled by the control filter's decision when there is one.
+    const decided = new Map<string, ControlVerdict>();
+    for (const v of st.control) if (v.source === "call") decided.set(`${v.controller}|${v.action}|${v.target}|${v.at_ns}`, v);
     for (const act of st.actions) {
       if (act.at_ns > st.t || st.t - act.at_ns > ACTION_SHOW_NS) continue;
       if (act.controller === "chaos" && !this.truth) continue;
       const c = this.pos.get(act.controller);
       const tgt = this.pos.get(act.target) ?? this.zoneAnchor(act.target);
       if (!c || !tgt) continue;
-      P.push(`<path d="M${c.x},${c.y + c.h / 2} L${tgt.x},${tgt.y - tgt.h / 2 - 2}" class="ctl" marker-end="url(#arrow)"><title>${esc(act.controller)} ${esc(act.action)} ${esc(act.target)} at ${fmtTime(act.at_ns)}</title></path>`);
+      const v = decided.get(`${act.controller}|${act.action}|${act.target}|${act.at_ns}`);
+      const verdict = v ? ` · control filter: ${v.decision}${v.hazards.length ? ` (${v.hazards.join(", ")})` : ""}` : "";
+      P.push(`<path d="M${c.x},${c.y + c.h / 2} L${tgt.x},${tgt.y - tgt.h / 2 - 2}" class="ctl ${v ? v.decision : ""}" marker-end="url(#arrow)"><title>${esc(act.controller)} ${esc(act.action)} ${esc(act.target)} at ${fmtTime(act.at_ns)}${esc(verdict)}</title></path>`);
     }
+    // Recent canary failures per canary node.
+    const canaryFail = new Map<string, string[]>();
+    for (let i = st.canaries.length - 1; i >= 0; i--) {
+      const c = st.canaries[i];
+      if (st.t - c.at_ns > ACTION_SHOW_NS) break;
+      const s = st.series[c.s];
+      if (!s) continue;
+      const k = s.key();
+      (canaryFail.get(k) ?? canaryFail.set(k, []).get(k)!).push(c.failure);
+    }
+    const coldDown = st.health?.cold && !st.health.cold.up;
     // Nodes.
     for (const [k, p] of this.pos) {
       const a = agg.get(k);
       const inj = injected.get(k);
       if (p.kind === "controller") {
         const last = [...st.actions].reverse().find((x) => x.controller === k && x.at_ns <= st.t && (this.truth || k !== "chaos"));
+        const lastV = [...st.control].reverse().find((x) => x.controller === k);
         const recent = last && st.t - last.at_ns <= ACTION_SHOW_NS;
-        P.push(`<g class="node ctrl ${recent ? "active" : ""}"><rect x="${p.x - p.w / 2}" y="${p.y - p.h / 2}" width="${p.w}" height="${p.h}" rx="17"/>
+        const vRecent = lastV && st.t - lastV.at_ns <= ACTION_SHOW_NS ? lastV : null;
+        const sub = vRecent ? `${DECISION_GLYPH[vRecent.decision]} ${vRecent.decision} ${vRecent.action} ${vRecent.target}` : last ? `${last.action} ${last.target}` : "idle";
+        P.push(`<g class="node ctrl ${recent || vRecent ? "active" : ""} ${vRecent ? `dec-${vRecent.decision}` : ""}"><title>${esc(k)}${vRecent ? `\ncontrol filter: ${vRecent.decision} ${vRecent.action} on ${vRecent.target} at ${fmtTime(vRecent.at_ns)}${vRecent.hazards.length ? ` (${vRecent.hazards.join(", ")})` : ""}` : ""}</title>
+          <rect x="${p.x - p.w / 2}" y="${p.y - p.h / 2}" width="${p.w}" height="${p.h}" rx="17"/>
           <text x="${p.x}" y="${p.y - 2}" class="name">${esc(k)}</text>
-          <text x="${p.x}" y="${p.y + 11}" class="sub">${last ? esc(`${last.action} ${last.target}`) : "idle"}</text></g>`);
+          <text x="${p.x}" y="${p.y + 11}" class="sub">${esc(sub)}</text></g>`);
         continue;
       }
+      if (p.kind === "sink" && coldDown) {
+        P.push(`<text x="${p.x}" y="${p.y + p.h / 2 + 14}" class="cold-down-t">▼ cold path DOWN: UNCHECKED</text>`);
+      }
+      const cf = canaryFail.get(k);
+      if (cf) P.push(`<text x="${p.x}" y="${p.y - p.h / 2 - 4}" class="cold-t">✕ canary ${esc([...new Set(cf)].join(","))}</text>`);
       const conf = a && a.seen ? Math.min(255, a.minConf) : -1;
       const unchecked = !!a && a.unchecked && !a.hazards;
       const fill = conf >= 0 && !unchecked ? confColor(conf) : "";
       const name = k.split(".")[0];
-      const badges = a ? flagList(a.hazards, true) : [];
-      const title = a ? a.series.map((s) => `${s.meta.name}: ${s.lastConf < 0 ? "no data" : `conf ${s.lastConf}`}${flagList(s.lastFlags).length ? " " + flagList(s.lastFlags).join(",") : ""}${s.rung ? ` rung ${RUNGS[s.rung]}` : ""}`).join("\n") : k;
+      // Hot-path badges solid, cold-path badges dashed with a ° mark.
+      const badges = a ? [...flagList(a.hazards & ~a.cold, true).map((b) => [b, ""]), ...flagList(a.cold, true).map((b) => [`${b}°`, "cold"])] : [];
+      const title = a ? a.series.map((s) => `${s.meta.name}: ${s.lastConf < 0 ? "no data" : `conf ${s.lastConf}`}${flagList(s.lastFlags & ~s.lastCold).length ? " " + flagList(s.lastFlags & ~s.lastCold).join(",") : ""}${s.lastCold ? ` cold:${flagList(s.lastCold).join(",")}` : ""}${s.rung ? ` rung ${RUNGS[s.rung]}` : ""}`).join("\n") : k;
       P.push(`<g class="node ${p.kind} ${unchecked ? "unchecked" : ""} ${conf < 0 ? "nodata" : ""}" data-node="${esc(k)}" tabindex="0">
         <title>${esc(k)}\n${esc(title)}</title>
         ${inj ? `<rect x="${p.x - p.w / 2 - 5}" y="${p.y - p.h / 2 - 5}" width="${p.w + 10}" height="${p.h + 10}" rx="10" class="inj-ring"/>` : ""}
         <rect x="${p.x - p.w / 2}" y="${p.y - p.h / 2}" width="${p.w}" height="${p.h}" rx="7" class="box" ${fill ? `style="fill:${fill}"` : ""}/>
         <text x="${p.x}" y="${p.y - (p.h > 30 ? 4 : -4)}" class="name">${esc(p.h > 30 ? name : k)}</text>
         ${p.h > 30 ? `<text x="${p.x}" y="${p.y + 12}" class="sub">${unchecked ? "? UNCHECKED" : conf < 0 ? "no data" : `conf ${conf}`}${a && a.rung ? ` ${RUNG_GLYPH[a.rung]}${RUNGS[a.rung]}` : ""}</text>` : ""}
-        ${badges.length ? `<g class="badges">${badges.slice(0, 3).map((b, i) => `<g transform="translate(${p.x - p.w / 2 + i * 39},${p.y + p.h / 2 + 2})"><rect width="37" height="14" rx="3" class="badge"/><text x="18.5" y="10.5" class="badge-t">${b}</text></g>`).join("")}${badges.length > 3 ? `<text x="${p.x + p.w / 2 + 4}" y="${p.y + p.h / 2 + 12}" class="sub">+${badges.length - 3}</text>` : ""}</g>` : ""}
+        ${badges.length ? `<g class="badges">${badges.slice(0, 3).map(([b, cls], i) => `<g transform="translate(${p.x - p.w / 2 + i * 39},${p.y + p.h / 2 + 2})"><rect width="37" height="14" rx="3" class="badge ${cls}"/><text x="18.5" y="10.5" class="badge-t ${cls}">${b}</text></g>`).join("")}${badges.length > 3 ? `<text x="${p.x + p.w / 2 + 4}" y="${p.y + p.h / 2 + 12}" class="sub">+${badges.length - 3}</text>` : ""}</g>` : ""}
         ${inj ? `<text x="${p.x - p.w / 2}" y="${p.y - p.h / 2 - 8}" class="inj-t">◆ ${esc([...new Set(inj)].join(","))}</text>` : ""}
       </g>`);
     }

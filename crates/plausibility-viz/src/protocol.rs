@@ -10,7 +10,7 @@
 use serde::{Deserialize, Serialize, Serializer};
 
 /// Version of this message schema, sent in `hello`.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// f64 encoded as a JSON number, or `"NaN"`, `"+Inf"`, `"-Inf"` (formats.md).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -122,6 +122,36 @@ impl RecTuple {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct RungTuple(pub u32, pub i64, pub u8);
 
+/// Cold-path flags in force for a series from `t_ns` (a published threshold
+/// table changed the series' `cold_flags`): `[series idx, t_ns, cold_flags]`.
+/// Sent only when the mask changes. Bits are those of hot-path.md section 8
+/// (1 ZEROED, 3 CORRUPT, 8 COORDINATION, 9 DEGRADATION).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct ColdTuple(pub u32, pub i64, pub u16);
+
+/// A canary failure reported by the cold path (`canaries.jsonl`, hazard 10).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct CanaryEvent {
+    /// Series index of the canary.
+    pub s: u32,
+    pub at_ns: i64,
+    /// `value`, `lag`, `interval`, `order`, `lost` or `silent`.
+    pub failure: String,
+    /// The path the canary travels (its zone's agent).
+    pub path: String,
+}
+
+/// Which verdict layers a run carries besides the hot path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct Layers {
+    /// Threshold tables with `cold_enabled` (cold path in the loop).
+    pub cold: bool,
+    /// `control.jsonl` present.
+    pub control: bool,
+    /// `model.jsonl` present (model filter, M8; provisional record format).
+    pub model: bool,
+}
+
 /// Ground-truth event, sent when the simulated clock reaches its time.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "k", rename_all = "snake_case")]
@@ -167,11 +197,32 @@ pub struct Batch {
     pub s: Vec<InTuple>,
     pub r: Vec<RecTuple>,
     pub g: Vec<RungTuple>,
+    /// Cold-path flag changes.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub c: Vec<ColdTuple>,
+    /// Canary failures (cold path).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cn: Vec<CanaryEvent>,
+    /// Control filter verdicts (`control.jsonl` lines, unchanged).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cv: Vec<plausibility_corpus::ControlVerdict>,
+    /// Model filter records (`model.jsonl` lines, passed through unchanged:
+    /// the format is provisional until M8 lands; see viz/src/types.ts).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mv: Vec<serde_json::Value>,
 }
 
 impl Batch {
     pub fn is_empty(&self) -> bool {
-        self.ns.is_empty() && self.tr.is_empty() && self.s.is_empty() && self.r.is_empty() && self.g.is_empty()
+        self.ns.is_empty()
+            && self.tr.is_empty()
+            && self.s.is_empty()
+            && self.r.is_empty()
+            && self.g.is_empty()
+            && self.c.is_empty()
+            && self.cn.is_empty()
+            && self.cv.is_empty()
+            && self.mv.is_empty()
     }
 }
 
@@ -201,11 +252,35 @@ pub struct Health {
     pub suppressed: u64,
     /// `None` in replay of a recorded output (latency was not measured here).
     pub latency: Option<Latency>,
-    /// Cold path lag; `None` until the cold path exists (milestone 5).
+    /// Time since the cold path last published a table; `None` when the run
+    /// has no cold path.
     pub cold_lag_ms: Option<u64>,
+    /// Cold-path state; `None` when the run has no cold path.
+    pub cold: Option<ColdHealth>,
     pub overflow_series: u64,
     /// Simulated seconds advanced per wall second, over the last interval.
     pub sim_rate: f64,
+}
+
+/// Cold-path health as seen from its published tables.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ColdHealth {
+    /// The latest table's validity has not lapsed (hot-path.md section 8):
+    /// while false, every record carries `UNCHECKED`.
+    pub up: bool,
+    /// Tables published so far.
+    pub tables: u64,
+    /// Time of the latest table (`None` before the first).
+    pub last_table_ns: Option<i64>,
+    /// Latest `cold_valid_until_ns` in the latest table.
+    pub valid_until_ns: Option<i64>,
+    /// When the cold path was last seen to go down (validity lapsed).
+    pub down_since_ns: Option<i64>,
+    /// Series with any cold flag in force.
+    pub flagged_series: u64,
+    /// Records out carrying `UNCHECKED`.
+    pub unchecked_records: u64,
+    pub canary_failures: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -222,6 +297,7 @@ pub struct Hello {
     pub computed: bool,
     pub source: String,
     pub description: String,
+    pub layers: Layers,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
