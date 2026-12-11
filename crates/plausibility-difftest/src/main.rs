@@ -504,10 +504,10 @@ fn check_chunk(
     if let Err(e) = lean.finish(lean_failed) {
         ex.push(format!("chunk {c} (seed {cseed}): lean {e}"));
     }
-    if let Some(gc) = go {
-        if let Err(e) = gc.finish(false) {
-            ex.push(format!("chunk {c} (seed {cseed}): go {e}"));
-        }
+    if let Some(gc) = go
+        && let Err(e) = gc.finish(false)
+    {
+        ex.push(format!("chunk {c} (seed {cseed}): go {e}"));
     }
     (ok, bad, recs, go_bad, ex)
 }

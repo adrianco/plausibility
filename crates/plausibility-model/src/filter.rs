@@ -321,6 +321,7 @@ impl<C: Contradiction, L: EffectLearner> ModelFilter<C, L> {
             .unwrap_or(self.cfg.default_revision_interval_ns)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn verdict(
         &self,
         at_ns: i64,

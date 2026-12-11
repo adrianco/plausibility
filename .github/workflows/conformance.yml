@@ -21,6 +21,8 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
 
       - uses: actions/setup-go@v5
@@ -44,10 +46,14 @@ jobs:
       - name: Rust tests
         run: cargo test --workspace --release
 
+      - name: Rust lint
+        run: cargo clippy --workspace --all-targets --release -- -D warnings
+
       - name: Go tests
         run: |
           (cd go && go vet ./... && go test ./...)
-          (cd go/processor && go test ./...)
+          (cd go/processor && go vet ./... && go test ./...)
+          (cd go/gatewasm && go vet ./... && go test ./...)
 
       - name: Lean build and tests
         run: (cd spec/lean && lake build && tests/run.sh)
@@ -63,3 +69,21 @@ jobs:
           path: |
             out/golden/**/*.cmp
           if-no-files-found: ignore
+
+  viz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: viz
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: viz/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
