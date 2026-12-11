@@ -86,3 +86,10 @@ Control-path injections in truth (`params.target` names the target) are scored a
 Flagged verdicts on targets with no injection active: control-hazards 0/90, messy-clean 0/50, zone-failure-retry-storm 0/90, stale-runbook 0/5; clean-run and the other 16 scenarios have no controller actions (0/0), so they do not test false positives. Model-path injections whose target the control filter flagged: stale_runbook 5/5 (plan `applies_to` 3.* against deployed 4.0.0, and restart before drain), wrong_bottleneck 0/5 (needs the model filter, M8).
 
 Tuning disclosure: the first full run flagged 8/90 clean verdicts in zone-failure-retry-storm (autoscaler `scale_in` as `stopped_too_soon`: after the zone's traffic was shifted, its CPU readings were zeroed or low-confidence and the whole-window mean hid the effect). The effect judgement was then changed to the three-valued one above (last 30 s, confident samples only, unknown does not flag). That change was made after seeing the result on a scenario that is also used for scoring, so 0/90 there is not an independent measurement.
+
+## Held-out check (seeds 6 to 10), 10 December 2026
+
+Run by the coordinator after merge, on seeds not used while tuning: `plausibility-control assess --scenarios scenarios --names control-hazards,conflicting-action,stale-runbook,wrong-bottleneck,zone-failure-retry-storm,messy-clean --seeds 6-10 --contracts contracts/sim`.
+
+- Detection: 60 of 60 control-hazard injections (`conflicting_action` 10/10, `unsafe_action` 10/10, the other eight 5/5 each); `stale_runbook` 5/5; `wrong_bottleneck` 0/5 (M8).
+- False positives on clean actions: `zone-failure-retry-storm` 1/90 (one `unsafe_action` hold on an `autoscaler/scale_out`, seed 7), against 0/90 on the tuning seeds; `messy-clean` 0/50, `control-hazards` 0/90, `stale-runbook` 0/5.
