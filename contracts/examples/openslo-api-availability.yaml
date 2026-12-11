@@ -1,0 +1,47 @@
+# An OpenSLO SLO and burn-rate alert condition, imported with
+#   plausibility-control import openslo contracts/examples/openslo-api-availability.yaml \
+#     --controller ai_sre --kind ai --version sre-agent-0.9 --runbook "zone evacuation" \
+#     --runbook-version prompt-12 --action shift_traffic --target 'zone.{zone}' --within 120
+apiVersion: openslo/v1
+kind: SLO
+metadata:
+  name: api-availability
+  displayName: Payments API availability
+spec:
+  service: payments-api
+  indicator:
+    metadata:
+      name: api-error-ratio
+    spec:
+      ratioMetric:
+        counter: true
+        bad:
+          metricSource:
+            type: Prometheus
+            spec:
+              query: api.errors_total
+        total:
+          metricSource:
+            type: Prometheus
+            spec:
+              query: api.requests_total
+  timeWindow:
+    - duration: 28d
+      isRolling: true
+  budgetingMethod: Occurrences
+  objectives:
+    - displayName: Good
+      target: 0.995
+---
+apiVersion: openslo/v1
+kind: AlertCondition
+metadata:
+  name: fast-burn
+spec:
+  severity: page
+  condition:
+    kind: burnrate
+    op: gte
+    threshold: 50
+    lookbackWindow: 5m
+    alertAfter: 45s

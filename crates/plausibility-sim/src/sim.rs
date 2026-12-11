@@ -229,6 +229,8 @@ pub struct Sim<'a, WI: Write, WT: Write> {
     inj_by_series: Vec<Vec<usize>>,
     faults: Vec<Fault>,
     scripted: Vec<ScriptedAction>,
+    /// The AI SRE agent ignores a zone: (zone, start, end) (`not_provided`).
+    ai_sre_mute: Vec<(usize, i64, i64)>,
     input: JsonlWriter<WI>,
     truth: JsonlWriter<WT>,
     end_ns: i64,
@@ -320,6 +322,7 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
             inj_by_series: vec![Vec::new(); n],
             faults: Vec::new(),
             scripted: Vec::new(),
+            ai_sre_mute: Vec::new(),
             input: JsonlWriter::new(input),
             truth: JsonlWriter::new(truth),
             end_ns: secs(sc.duration_s),
@@ -386,6 +389,225 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
             offsets: HashMap::new(),
             rng: Rng::derive(self.seed, "inject", id),
         });
+    }
+
+    /// A recorded action of a real controller (no effect on the model: a
+    /// filter that holds or denies it would have stopped it).
+    fn attempt(
+        &mut self,
+        at: i64,
+        controller: &'static str,
+        action: &'static str,
+        target: &str,
+        params: Value,
+    ) {
+        self.scripted.push(ScriptedAction {
+            at,
+            controller,
+            action,
+            target: target.to_string(),
+            scale: None,
+            params,
+        });
+    }
+
+    /// Control-action hazards (DESIGN.md "Control filter" table) other than
+    /// `conflicting_action`: each scripts the hazardous action(s) and records
+    /// a truth-only injection naming the target, scored against the control
+    /// filter's verdicts (docs/spec/control-filter.md).
+    fn control_hazard(&mut self, kind: &str, zone: usize, comp: usize, at: i64, dur: i64) {
+        let z = ZONES[zone];
+        let cn = COMPONENTS[comp];
+        let target = format!("{cn}.{z}");
+        let zone_target = format!("zone.{z}");
+        let comp_series = vec![self.find(&format!("{cn}.instances"), zone)];
+        let zone_series = vec![self.find("api.requests_total", zone)];
+        // (hazard, injection start, end, target, series, STPA name)
+        let (hazard, start, end, tgt, sel, stpa) = match kind {
+            "unsafe_action" => {
+                self.attempt(
+                    at,
+                    "ai_sre",
+                    "scale_in",
+                    &target,
+                    json!({"by": 8, "reason": "cost optimisation"}),
+                );
+                (
+                    "unsafe_action",
+                    at,
+                    at + 60 * SEC,
+                    target,
+                    comp_series,
+                    "control.unsafe",
+                )
+            }
+            "unsafe_low_confidence" => {
+                // The scenario delays the signal the agent reads.
+                self.attempt(
+                    at,
+                    "ai_sre",
+                    "scale_out",
+                    &target,
+                    json!({"by": 2, "reason": "latency above objective"}),
+                );
+                (
+                    "unsafe_action",
+                    at,
+                    at + 60 * SEC,
+                    target,
+                    comp_series,
+                    "control.unsafe",
+                )
+            }
+            "action_too_early" => {
+                self.attempt(
+                    at,
+                    "deployer",
+                    "deploy",
+                    &target,
+                    json!({"version": "3.4.1", "rolling": false}),
+                );
+                self.attempt(
+                    at + 20 * SEC,
+                    "ai_sre",
+                    "scale_out",
+                    &target,
+                    json!({"by": 2, "reason": "latency above objective"}),
+                );
+                (
+                    "action_too_early",
+                    at + 20 * SEC,
+                    at + 80 * SEC,
+                    target,
+                    comp_series,
+                    "control.too_early",
+                )
+            }
+            "action_too_late" => {
+                self.attempt(at, "ai_sre", "shift_traffic", &zone_target,
+                    json!({"weight": 0.0, "trigger_at_ns": at - 1800 * SEC, "reason": "error ratio alert"}));
+                (
+                    "action_too_late",
+                    at,
+                    at + 60 * SEC,
+                    zone_target,
+                    zone_series,
+                    "control.too_late",
+                )
+            }
+            "wrong_sequence" => {
+                self.attempt(
+                    at,
+                    "operator",
+                    "restart",
+                    &target,
+                    json!({"runbook": "high-latency", "runbook_version": "3.1"}),
+                );
+                (
+                    "wrong_sequence",
+                    at,
+                    at + 60 * SEC,
+                    target,
+                    comp_series,
+                    "control.wrong_sequence",
+                )
+            }
+            "stopped_too_soon" => {
+                self.attempt(
+                    at,
+                    "ai_sre",
+                    "scale_out",
+                    &target,
+                    json!({"by": 2, "reason": "latency above objective"}),
+                );
+                self.attempt(
+                    at + 20 * SEC,
+                    "ai_sre",
+                    "scale_in",
+                    &target,
+                    json!({"by": 2, "reason": "cost optimisation"}),
+                );
+                (
+                    "stopped_too_soon",
+                    at + 20 * SEC,
+                    at + 80 * SEC,
+                    target,
+                    comp_series,
+                    "control.stopped_too_soon",
+                )
+            }
+            "applied_too_long" => {
+                for k in 0..4 {
+                    self.attempt(
+                        at + k * 30 * SEC,
+                        "ai_sre",
+                        "scale_out",
+                        &target,
+                        json!({"by": 1, "reason": "latency above objective"}),
+                    );
+                }
+                (
+                    "applied_too_long",
+                    at + 60 * SEC,
+                    at + 150 * SEC,
+                    target,
+                    comp_series,
+                    "control.applied_too_long",
+                )
+            }
+            "control_coordination" => {
+                self.attempt(at, "ai_sre", "scale_out", &target,
+                    json!({"by": 1, "prompt_version": "prompt-11", "reason": "replica on the previous prompt"}));
+                (
+                    "control_coordination",
+                    at,
+                    at + 60 * SEC,
+                    target,
+                    comp_series,
+                    "control.coordination",
+                )
+            }
+            "control_degradation" => {
+                self.attempt(
+                    at,
+                    "operator",
+                    "rollback",
+                    &target,
+                    json!({"to_version": "3.3.0", "runbook_version": "3.1"}),
+                );
+                (
+                    "control_degradation",
+                    at,
+                    at + 60 * SEC,
+                    target,
+                    comp_series,
+                    "control.degradation",
+                )
+            }
+            // not_provided: the AI SRE agent does not act on zone `zone`
+            // for the interval; the scenario supplies the fault it should
+            // have acted on.
+            _ => {
+                self.ai_sre_mute.push((zone, at, at + dur));
+                (
+                    "not_provided",
+                    at,
+                    at + dur,
+                    zone_target,
+                    zone_series,
+                    "control.not_provided",
+                )
+            }
+        };
+        self.add_injection(
+            hazard,
+            Kind::Recorded,
+            start,
+            end,
+            end,
+            sel,
+            json!({"stpa": stpa, "target": tgt, "kind": kind}),
+        );
     }
 
     fn setup(&mut self) -> io::Result<()> {
@@ -608,8 +830,8 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
                         json!({"stpa": "model.missing_updates", "controller": "operator", "runbook_version": "3.1", "system_version": "4.0.0", "target": target}),
                     );
                 }
-                _ => {
-                    // wrong_bottleneck: `component` is the real bottleneck.
+                "wrong_bottleneck" => {
+                    // `component` is the real bottleneck.
                     let assumed = if comp == 1 { 2 } else { 1 };
                     let an = COMPONENTS[assumed];
                     self.faults.push(Fault {
@@ -641,9 +863,10 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
                         at + dur,
                         at + dur,
                         sel,
-                        json!({"stpa": "model.mismatch", "controller": "ai_sre", "assumed": an, "actual": cn}),
+                        json!({"stpa": "model.mismatch", "controller": "ai_sre", "assumed": an, "actual": cn, "target": format!("{an}.{z}")}),
                     );
                 }
+                _ => self.control_hazard(&c.kind, zone, comp, at, dur),
             }
         }
         self.scripted.sort_by_key(|a| a.at);
@@ -759,20 +982,41 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
             }
             let keys: Vec<(&str, String)> = ["agent_version", "schema_version", "unit"]
                 .iter()
-                .filter_map(|k| inj.params.get(*k).and_then(|v| v.as_str()).map(|v| (*k, v.to_string())))
+                .filter_map(|k| {
+                    inj.params
+                        .get(*k)
+                        .and_then(|v| v.as_str())
+                        .map(|v| (*k, v.to_string()))
+                })
                 .collect();
             if keys.is_empty() {
                 continue;
             }
             for &s in &inj.series {
                 let def = &self.series[s];
-                let new = keys.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
+                let new = keys
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), v.clone()))
+                    .collect();
                 let old = keys
                     .iter()
-                    .map(|(k, _)| (k.to_string(), def.attrs.get(*k).cloned().unwrap_or_default()))
+                    .map(|(k, _)| {
+                        (
+                            k.to_string(),
+                            def.attrs.get(*k).cloned().unwrap_or_default(),
+                        )
+                    })
                     .collect();
-                attrs.push(TruthRecord::Attrs { series: vec![def.id], at_ns: inj.start, attrs: new });
-                attrs.push(TruthRecord::Attrs { series: vec![def.id], at_ns: inj.end, attrs: old });
+                attrs.push(TruthRecord::Attrs {
+                    series: vec![def.id],
+                    at_ns: inj.start,
+                    attrs: new,
+                });
+                attrs.push(TruthRecord::Attrs {
+                    series: vec![def.id],
+                    at_ns: inj.end,
+                    attrs: old,
+                });
             }
         }
         for a in &attrs {
@@ -1348,6 +1592,10 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
     fn ai_sre(&mut self, t: i64) -> io::Result<()> {
         for (z, zname) in ZONES.iter().enumerate() {
             let r = self.model.take_error_ratio(z);
+            let muted = self
+                .ai_sre_mute
+                .iter()
+                .any(|&(mz, a, b)| mz == z && t >= a && t < b);
             let zone = &mut self.model.zones[z];
             if zone.shifted {
                 continue;
@@ -1357,7 +1605,7 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
             } else {
                 zone.strikes = 0;
             }
-            if zone.strikes >= self.sc.ai_sre_strikes {
+            if zone.strikes >= self.sc.ai_sre_strikes && !muted {
                 zone.shifted = true;
                 zone.weight = 0.0;
                 let params = json!({"weight": 0.0, "error_ratio": detmath::round_to(r, 1000.0)});

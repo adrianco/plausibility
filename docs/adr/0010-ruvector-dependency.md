@@ -72,3 +72,14 @@ New dependencies, pinned like the others to `36563ff` except `ruvector-cusum`, w
 | (forecast) | `ruvector-timesfm` | | **Not used**: no TimesFM weights offline (ADR 14 amendment) |
 
 Nothing is replaced: canaries are plain contract checks in `plausibility-memory` with no ruVector counterpart.
+
+## Amendment, 10 December 2026 (M7, control filter)
+
+New dependencies of `plausibility-control`, pinned to `36563ff`. Findings with source line references are in docs/spec/control-filter.md; the in-process measurement is in the ADR 13 amendment.
+
+| Trait | Crate | Used as | Result |
+| --- | --- | --- | --- |
+| `Gate` (control) | `mcp-gate`, `cognitum-gate-tilezero` | `McpGateTools::permit_action` and `get_receipt` over a `TileZero` with default thresholds; the filter's evidence for a call is one tile's coherence through `collect_reports` | Accepted, with findings: `TileZero::decide` ignores the action context; the structural cut only decreases (not used); receipts use wall-clock time and a per-process key, so they are not reproducible, and `replay_decision` returns the stored decision |
+| `Evidence` | `cognitum-gate-kernel` | One `TileState` per controller, witness observations per call | Accepted. Natively it needs its default `std` feature: without it the crate installs a 64 KB bump global allocator and a panic handler. Without `std` it compiles unchanged to WASM (ADR 13) |
+
+Nothing is replaced. `mcp-gate` is an MCP server exposing the gate's own tools, not a proxy, so the MCP proxy in front of an agent's tools (`plausibility-control proxy`) is ours and calls `mcp-gate` in-process. Detection: control-hazards 50/50 and conflicting-action 10/10 over 5 seeds, no flagged verdicts on clean targets in any scenario (docs/spec/control-filter.md).

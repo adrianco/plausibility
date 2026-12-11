@@ -61,9 +61,19 @@ Written by the simulator.
 {"kind":"action","controller":"autoscaler","action":"scale_in","target":"payment.a","at_ns":120000000000}
 ```
 
-Hazard names: `missing`, `zeroed`, `overflow`, `corrupt`, `out_of_order`, `too_rapid`, `infrequent`, `delayed`, `coordination`, `degradation`; control and model scenario hazards `conflicting_action`, `stale_runbook`, `wrong_bottleneck`, with `params.stpa` naming the STPA hazard (`control.conflicts`, `model.missing_updates`, `model.mismatch`). Injections with `params.derived = true` are consequences of another injection (for example a backlog burst after a delay) rather than scripted faults.
+Hazard names: `missing`, `zeroed`, `overflow`, `corrupt`, `out_of_order`, `too_rapid`, `infrequent`, `delayed`, `coordination`, `degradation`; control and model scenario hazards `conflicting_action`, `stale_runbook`, `wrong_bottleneck`, with `params.stpa` naming the STPA hazard (`control.conflicts`, `model.missing_updates`, `model.mismatch`). The control-action hazards (docs/spec/control-filter.md) are `not_provided`, `unsafe_action`, `action_too_early`, `action_too_late`, `wrong_sequence`, `stopped_too_soon`, `applied_too_long`, `control_coordination` and `control_degradation` (with `conflicting_action`, the ten); their `params` carry `stpa` (`control.unsafe`, `control.too_early`, ...), `kind` (the scenario kind, for example `unsafe_low_confidence`, which is scored as `unsafe_action`) and `target`. Every control and model injection carries `params.target` (`component.zone` or `zone.<zone>`), which the control score matches against verdicts. Injections with `params.derived = true` are consequences of another injection (for example a backlog burst after a delay) rather than scripted faults.
 
 Further truth line kinds: `meta` (scenario, seed, duration; first line), `controller` (kind, version, runbook version, signals read, actions) and `log` (aggregated template lines with a count). `series` lines MAY carry `attrs` (agent, schema and unit versions).
+
+## Control verdicts (`control.jsonl`)
+
+Written by `plausibility-control` (`run`, `assess`, and the MCP proxy's `--log`): one line per tool call and per timer verdict, in time order. Fields and the flag bits are in docs/spec/control-filter.md; the types are `ControlVerdict` in `crates/plausibility-corpus/src/control.rs`.
+
+```json
+{"at_ns":300000000000,"controller":"ai_sre","action":"scale_out","target":"payment.a","source":"call","decision":"deny","flags":2,"hazards":["unsafe_action"],"reasons":["unsafe_action: amount 12 exceeds blast radius 3"],"min_confidence":255,"coherence":0.0,"controller_e_value":0.5,"receipt":{"sequence":4,"gate":"deny","e_value":0.0,"hash":"...","previous_hash":"..."}}
+```
+
+`control-score.json` beside it reports, per control hazard, injections, detected and time to detect, and the flagged and total verdicts on targets with no injection active.
 
 ## Score report (`score.json`)
 
