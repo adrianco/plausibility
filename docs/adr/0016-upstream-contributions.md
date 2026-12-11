@@ -24,3 +24,5 @@ Status: accepted. The fork exists at `adrianco/RuVector` (remote `fork` in the l
 Opened as drafts on 10 December 2026: ruvnet/RuVector#1574 (`ruvector-cusum`; a new crate rather than an extraction, since `neural-trader-coherence` holds no CUSUM code) and ruvnet/RuVector#1575 (`ruvector-quantile-sketch`). Both were branched from upstream `main` at `36563ff`.
 
 Opened 10 December 2026: ruvnet/RuVector#1576, a one-line fix for a deadlock in `prime-radiant`'s `CoherenceEngine::update_node` (a DashMap write guard held across a read of the same key), found by M5. Until it merges, `plausibility-memory` removes and re-adds nodes instead of updating them.
+
+Opened 10 December 2026: ruvnet/RuVector#1577, `ruvector-sona` builds with `--no-default-features` (serde imports, derives and the coordinator's JSON state methods gated on `serde-support`; 12 compile errors before, none after; default-feature behaviour unchanged). It also notes a flaky upstream test, `trajectory::tests::test_builder`, which asserts a nonzero microsecond latency.
