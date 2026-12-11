@@ -10,7 +10,8 @@
       "kind": "runbook",
       "name": "payments on-call runbook",
       "version": "3.1",
-      "applies_to": { "api": "3.*", "fraud": "3.*", "payment": "3.*" }
+      "applies_to": { "api": "3.*", "fraud": "3.*", "payment": "3.*" },
+      "max_changes": 3
     }
   },
   "signals": [

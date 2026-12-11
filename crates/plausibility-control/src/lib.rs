@@ -4,6 +4,7 @@
 //! - [`contract`]: control contracts (`schemas/control-contract.schema.json`)
 //! - [`import`]: contracts from a Kubernetes HPA and an OpenSLO SLO
 //! - [`signals`]: the observability filter's verdicts on the signals read
+//! - [`effect`]: expected effects and whether they appeared
 //! - [`filter`]: the ten STPA control-action hazard checks
 //! - [`gate`]: ruVector's coherence gate (`mcp-gate`, `cognitum-gate-tilezero`,
 //!   `cognitum-gate-kernel`) behind the `Gate` and `Evidence` traits
@@ -11,6 +12,7 @@
 //! - [`simrun`]: the simulator's controller actions through the filter
 
 pub mod contract;
+pub mod effect;
 pub mod filter;
 pub mod gate;
 pub mod import;

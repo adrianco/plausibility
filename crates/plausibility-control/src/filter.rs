@@ -4,6 +4,7 @@
 //! and the gate's receipt (docs/spec/control-filter.md).
 
 use crate::contract::{self, Contract, Direction, Policy, fill, glob, split_target};
+use crate::effect;
 use crate::gate::{Evidence, Gate, GateRequest};
 use crate::signals::SignalStore;
 use plausibility_corpus::control_flags as cf;
@@ -21,26 +22,7 @@ pub const TRIGGER_LOOKBACK_NS: i64 = 60 * SEC;
 pub const TRIGGER_REARM_NS: i64 = 30 * SEC;
 /// Window for counter rates in trigger conditions.
 pub const RATE_WINDOW_NS: i64 = 30 * SEC;
-/// Baseline window before an action for its expected effect.
-pub const BASELINE_NS: i64 = 60 * SEC;
-/// Samples below this confidence are not used to judge effects (ADR 15:
-/// low-confidence samples excluded).
-pub const EFFECT_MIN_CONFIDENCE: u8 = 192;
-/// Window of the most recent samples used to judge whether an effect has
-/// appeared.
-pub const EFFECT_WINDOW_NS: i64 = 30 * SEC;
-
-/// Expected effect of an earlier action, as of now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum EffectState {
-    Appeared,
-    /// Too few readings since the action to judge.
-    NotYet,
-    /// Enough trustworthy readings, and the signal has not moved.
-    Absent,
-    /// No baseline, or only low-confidence readings.
-    Unknown,
-}
+pub use crate::effect::{BASELINE_NS, EFFECT_MIN_CONFIDENCE, EFFECT_WINDOW_NS, EffectState, ExpectedEffect};
 
 /// Controller evidence below the gate's `tau_deny` is degradation.
 pub const TAU_DENY: f64 = 0.01;
@@ -108,8 +90,7 @@ struct Done {
     ended: bool,
     max_duration_ns: Option<i64>,
     duration_reported: bool,
-    /// (signal, zone, direction, magnitude, deadline, baseline)
-    effect: Option<(String, String, Direction, f64, i64, Option<f64>)>,
+    effect: Option<ExpectedEffect>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -200,6 +181,20 @@ impl<G: Gate, E: Evidence> ControlFilter<G, E> {
         self.contracts.get(controller)
     }
 
+    /// Every contract, by controller id.
+    pub fn contracts(&self) -> &HashMap<String, Contract> {
+        &self.contracts
+    }
+
+    /// Version deployed on a target (`component.zone`) as far as the filter
+    /// has seen deploy calls: the target's own, else its component's.
+    pub fn deployed(&self, target: &str) -> Option<&str> {
+        self.deployed
+            .get(target)
+            .or_else(|| split_target(target).0.and_then(|c| self.deployed.get(c)))
+            .map(String::as_str)
+    }
+
     fn direction_of(&self, controller: &str, action: &str, target: &str) -> Direction {
         self.contracts
             .get(controller)
@@ -216,43 +211,12 @@ impl<G: Gate, E: Evidence> ControlFilter<G, E> {
         matches!((split_target(earlier), split_target(target)), ((Some(c), None), (Some(c2), _)) if c == c2)
     }
 
-    /// Whether an action's expected effect has appeared by `now`, judged on
-    /// the most recent [`EFFECT_WINDOW_NS`] since the action.
+    /// Whether an action's expected effect has appeared by `now`
+    /// ([`effect::judge`]).
     fn effect(&self, d: &Done, now: i64) -> EffectState {
-        let Some((sig, zone, dir, mag, _, base)) = &d.effect else {
-            return EffectState::Unknown;
-        };
-        let from = (d.at + 1).max(now - EFFECT_WINDOW_NS);
-        let any = self
-            .signals
-            .mean(sig, zone, from, now, 0)
-            .map_or(0, |(_, n)| n);
-        let Some(base) = base.filter(|b| *b != 0.0) else {
-            return EffectState::Unknown;
-        };
-        match self
-            .signals
-            .mean(sig, zone, from, now, EFFECT_MIN_CONFIDENCE)
-        {
-            Some((post, n)) => {
-                let change = (post - base) / base.abs();
-                let moved = match dir {
-                    Direction::Down => change <= -mag,
-                    Direction::Up => change >= *mag,
-                    Direction::None => false,
-                };
-                if moved {
-                    EffectState::Appeared
-                } else if n < 3 && any < 3 {
-                    EffectState::NotYet
-                } else {
-                    EffectState::Absent
-                }
-            }
-            // Readings exist but none is trustworthy: the effect cannot be
-            // judged (a missing-inputs problem for the model filter).
-            None if any > 0 => EffectState::Unknown,
-            None => EffectState::NotYet,
+        match &d.effect {
+            Some(e) => effect::judge(&self.signals, e, d.at, now),
+            None => EffectState::Unknown,
         }
     }
 
@@ -396,7 +360,11 @@ impl<G: Gate, E: Evidence> ControlFilter<G, E> {
                     .rposition(|h| &h.action == ended && h.target == call.target && !h.ended)
             {
                 let h = &self.history[i];
-                if let Some((sig, _, _, _, deadline, _)) = &h.effect
+                if let Some(ExpectedEffect {
+                    signal: sig,
+                    deadline_ns: deadline,
+                    ..
+                }) = &h.effect
                     && now < h.at + deadline
                     && matches!(
                         self.effect(h, now),
@@ -612,20 +580,17 @@ impl<G: Gate, E: Evidence> ControlFilter<G, E> {
         self.exercised
             .insert((call.controller.clone(), call.action.clone()));
         let effect = spec.and_then(|a| a.expected_effect.as_ref()).and_then(|e| {
-            let sig = fill(&e.signal, &call.target)?;
+            let signal = fill(&e.signal, &call.target)?;
             let zone = split_target(&call.target).1?.to_string();
-            let base = self
-                .signals
-                .mean(&sig, &zone, now - BASELINE_NS, now, EFFECT_MIN_CONFIDENCE)
-                .map(|(m, _)| m);
-            Some((
-                sig,
+            let baseline = effect::baseline(&self.signals, &signal, &zone, now);
+            Some(ExpectedEffect {
+                signal,
                 zone,
-                e.direction,
-                e.magnitude,
-                (e.deadline_s * 1e9) as i64,
-                base,
-            ))
+                direction: e.direction,
+                magnitude: e.magnitude,
+                deadline_ns: (e.deadline_s * 1e9) as i64,
+                baseline,
+            })
         });
         self.history.push(Done {
             at: now,

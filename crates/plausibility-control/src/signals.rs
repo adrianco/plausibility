@@ -146,6 +146,61 @@ impl SignalStore {
         (n > 0).then(|| (sum / n as f64, n))
     }
 
+    /// Confidence-weighted mean of values with confidence at least
+    /// `min_conf` in `[from, to]` (each value weighted by its confidence),
+    /// with the sum of weights (in units of full confidence) and the count.
+    pub fn weighted_mean(
+        &self,
+        name: &str,
+        zone: &str,
+        from: i64,
+        to: i64,
+        min_conf: u8,
+    ) -> Option<(f64, f64, usize)> {
+        let s = self.get(name, zone)?;
+        let (sum, w, n) = s
+            .points
+            .iter()
+            .filter(|p| {
+                p.at_ns >= from && p.at_ns <= to && p.confidence >= min_conf && p.value.is_finite()
+            })
+            .fold((0.0, 0.0, 0usize), |(a, w, n), p| {
+                let c = f64::from(p.confidence) / 255.0;
+                (a + c * p.value, w + c, n + 1)
+            });
+        (n > 0 && w > 0.0).then(|| (sum / w, w, n))
+    }
+
+    /// Records at or before `now` and after `now - window`: (count, count
+    /// with confidence below `min_conf`, latest record time).
+    pub fn health(
+        &self,
+        name: &str,
+        zone: &str,
+        now: i64,
+        window_ns: i64,
+        min_conf: u8,
+    ) -> Option<(usize, usize, Option<i64>)> {
+        let s = self.get(name, zone)?;
+        let mut n = 0;
+        let mut low = 0;
+        let mut last = None;
+        for p in s.points.iter().rev() {
+            if p.at_ns > now {
+                continue;
+            }
+            last = last.or(Some(p.at_ns));
+            if p.at_ns <= now - window_ns {
+                break;
+            }
+            n += 1;
+            if p.confidence < min_conf {
+                low += 1;
+            }
+        }
+        Some((n, low, last))
+    }
+
     /// Latest finite value at or before `now`.
     pub fn latest(&self, name: &str, zone: &str, now: i64) -> Option<f64> {
         let s = self.get(name, zone)?;

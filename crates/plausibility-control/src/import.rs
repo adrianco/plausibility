@@ -202,7 +202,9 @@ pub fn from_hpa(doc: &Value, controller_id: Option<&str>) -> Result<Contract, St
                 name: Some(format!("HorizontalPodAutoscaler {ns}/{name}")),
                 version,
                 applies_to: Default::default(),
+                max_changes: None,
             },
+            time_constant_s: None,
         },
         signals,
         actions,
@@ -312,7 +314,9 @@ pub fn from_openslo(docs: &[Value], who: &SloResponder) -> Result<Contract, Stri
                 name: Some(who.runbook.clone()),
                 version: who.runbook_version.clone(),
                 applies_to: Default::default(),
+                max_changes: None,
             },
+            time_constant_s: None,
         },
         signals: vec![
             SignalRead {

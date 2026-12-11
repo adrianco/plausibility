@@ -47,6 +47,10 @@ pub struct Controller {
     pub kind: ControllerKind,
     pub version: String,
     pub plan: Plan,
+    /// How quickly the controller must see the system to act on it: a view
+    /// older than this is delayed (model filter, docs/spec/model-filter.md).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_constant_s: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -59,6 +63,10 @@ pub struct Plan {
     pub version: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub applies_to: BTreeMap<String, String>,
+    /// System changes (deploys, rollbacks) the plan tolerates before it must
+    /// be revised (model filter: updates infrequent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_changes: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

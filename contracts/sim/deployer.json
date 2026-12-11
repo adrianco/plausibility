@@ -10,7 +10,8 @@
   },
   "signals": [],
   "actions": [
-    { "name": "deploy", "target": "*", "direction": "none" }
+    { "name": "deploy", "target": "*", "direction": "none" },
+    { "name": "configure", "target": "controller.*", "direction": "none" }
   ],
   "low_confidence": { "policy": "hold" }
 }
