@@ -5,6 +5,8 @@
 //! with `alloc`; no I/O, no clock, and no allocation per sample after
 //! construction (all tables are sized to the series cap up front).
 #![no_std]
+// The Kani harness macros stack many stub attributes.
+#![cfg_attr(kani, recursion_limit = "256")]
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 extern crate alloc;

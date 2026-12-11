@@ -152,21 +152,45 @@ impl TimerHeap {
 impl TimerHeap {
     /// Heap order and position-index consistency.
     pub fn kani_check(&self, n_series: usize) {
-        assert!(self.heap.len() <= n_series);
-        for (k, e) in self.heap.iter().enumerate() {
-            assert!((e.idx as usize) < n_series);
-            assert_eq!(self.pos[e.idx as usize] as usize, k);
-            if k > 0 {
-                assert!(!e.lt(&self.heap[(k - 1) / 2]));
+        assert!(self.kani_ok(n_series));
+    }
+
+    /// Heap order and position-index consistency, as a predicate (so the
+    /// same condition can be assumed of a generated state and asserted after
+    /// an operation).
+    pub fn kani_ok(&self, n_series: usize) -> bool {
+        let n = self.heap.len();
+        if n > n_series || n_series > self.pos.len() {
+            return false;
+        }
+        for k in 0..n {
+            let e = self.heap[k];
+            if e.idx as usize >= n_series || self.pos[e.idx as usize] as usize != k {
+                return false;
+            }
+            if k > 0 && e.lt(&self.heap[(k - 1) / 2]) {
+                return false;
             }
         }
-        for i in 0..n_series {
+        for i in 0..self.pos.len() {
             let p = self.pos[i];
-            if p != NO_POS {
-                assert!((p as usize) < self.heap.len());
-                assert_eq!(self.heap[p as usize].idx as usize, i);
+            if p != NO_POS && (i >= n_series || p as usize >= n || self.heap[p as usize].idx as usize != i) {
+                return false;
             }
         }
+        true
+    }
+
+    pub fn kani_entries(&self) -> &[Entry] {
+        &self.heap
+    }
+
+    pub fn kani_pos(&self, i: usize) -> u32 {
+        self.pos[i]
+    }
+
+    pub fn kani_pos_len(&self) -> usize {
+        self.pos.len()
     }
 }
 

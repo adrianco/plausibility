@@ -474,7 +474,17 @@ impl Core {
                 return;
             }
         };
+        let wc = self.window_step(i, t, entry, cfg, arrival, out);
+        let (f, lms) = self.check_update(i, t, s, cfg, arrival, lag, wc);
+        self.ladder(i, t, entry, cfg, s, f, lms, arrival, now, out);
+    }
 
+    /// Sections 7.1 and 7.2 for series `i`: window roll (flushing the pending
+    /// record and, on leaving the sample rung, the held run), global window,
+    /// window count and escalation. Returns the series' window count.
+    /// (Split from `observe` so that Kani can verify each phase separately.)
+    #[inline(always)]
+    fn window_step<S: Sink + ?Sized>(&mut self, i: usize, t: &ThresholdTable, entry: &SeriesEntry, cfg: &SeriesConfig, arrival: i64, out: &mut S) -> u32 {
         // Section 7.1: window roll, before checks.
         let w = cfg.window_ns;
         let ws = self.series[i].window_start_ns;
@@ -515,7 +525,15 @@ impl Core {
             self.flush_pending(i, t, entry, out);
             self.set_rung(i, tg);
         }
+        wc
+    }
 
+    /// Steps 3 and 4 for series `i`: flags against the state before the
+    /// sample, state update, staleness timer. Returns the hot-path flags and
+    /// the lag in milliseconds.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn check_update(&mut self, i: usize, t: &ThresholdTable, s: &Sample, cfg: &SeriesConfig, arrival: i64, lag: i64, wc: u32) -> (u16, u32) {
         // Step 3: flags against the state before this sample.
         let sr = &mut self.series[i];
         let v = s.value;
@@ -600,7 +618,6 @@ impl Core {
             f |= flags::INFREQUENT;
         }
         let lms = lag_ms(lag);
-        let rung = sr.rung;
         let id = sr.id;
 
         // Staleness timer: arm, or move earlier; later deadlines are applied lazily.
@@ -609,8 +626,17 @@ impl Core {
             Some(d) if deadline < d => self.timers.decrease(i as u32, deadline),
             Some(_) => {}
         }
+        (f, lms)
+    }
 
-        // Step 5: spike ladder (7.3). Cold bits are applied at emission (`verdict`).
+    /// Step 5 for series `i`: the spike ladder (7.3) at the series' rung.
+    /// Cold bits are applied at emission (`verdict`).
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn ladder<S: Sink + ?Sized>(&mut self, i: usize, t: &ThresholdTable, entry: &SeriesEntry, cfg: &SeriesConfig, s: &Sample, f: u16, lms: u32, arrival: i64, now: i64, out: &mut S) {
+        let v = s.value;
+        let rung = self.series[i].rung;
+        let id = self.series[i].id;
         match rung {
             Rung::Pass => {
                 out.trace(&Trace { series: id, value: v, flags: f, disposition: Disposition::Emitted });
@@ -841,7 +867,11 @@ impl Core {
             }
         }
         let series = &self.series;
+        #[cfg(not(kani))]
         scratch.sort_unstable_by_key(|&i| series[i as usize].id);
+        // Kani cannot unroll the standard library sort symbolically; see filter_kani.rs.
+        #[cfg(kani)]
+        kani_whole::sort_by_key_small(&mut scratch, |&i| series[i as usize].id);
         for &i in scratch.iter() {
             let i = i as usize;
             let e = t.lookup(self.series[i].id);
@@ -853,110 +883,8 @@ impl Core {
 }
 
 #[cfg(kani)]
-impl Filter {
-    /// A filter in an arbitrary state that satisfies the structural invariant
-    /// ([`Filter::kani_check_invariant`]), with up to `capacity` series whose
-    /// per-series fields are all symbolic. `rung`, if given, pins every series'
-    /// rung. Pending summaries get an empty sketch: the sketch only flows into
-    /// `Sketch::insert` (verified by contract for every valid sketch) and into
-    /// emitted records.
-    pub(crate) fn kani_any(table: Arc<ThresholdTable>, capacity: usize, rung: Option<Rung>) -> Filter {
-        let mut f = Filter::with_capacity(table, capacity);
-        let c = &mut f.core;
-        c.now = kani::any();
-        c.overflow_series = kani::any();
-        c.gw_started = kani::any();
-        c.gw_start = kani::any();
-        c.gw_count = kani::any();
-        let n: usize = kani::any();
-        kani::assume(n <= capacity);
-        let cfg = SeriesConfig::default();
-        for k in 0..capacity {
-            if k < n {
-                let id: u64 = kani::any();
-                let got = c.find_or_create(id, 0, &cfg, usize::MAX);
-                kani::assume(got == Some(k)); // distinct ids
-                let mut sr: Series = kani::any();
-                sr.id = id;
-                sr.live = true;
-                if let Some(r) = rung {
-                    sr.rung = r;
-                }
-                if sr.pending == Pending::Summary {
-                    sr.summary = c.summaries.len() as u32;
-                    c.summaries.push(SummaryAcc {
-                        count: kani::any(),
-                        sum: kani::any(),
-                        min: kani::any(),
-                        max: kani::any(),
-                        last: kani::any(),
-                        first_ns: kani::any(),
-                        last_ns: kani::any(),
-                        flags: kani::any(),
-                        lag_ms: kani::any(),
-                        rung: kani::any(),
-                        sketch: Sketch::new(),
-                    });
-                }
-                let armed: bool = kani::any();
-                if armed {
-                    kani::assume(!sr.missing_reported);
-                    let sched: i64 = kani::any();
-                    kani::assume(sched <= sr.deadline_ns);
-                    c.timers.push(k as u32, id, sched);
-                }
-                c.series[k] = sr;
-            }
-        }
-        // Optionally one retired slot (the last series), to cover slot reuse.
-        let dead: bool = kani::any();
-        if dead && n > 0 {
-            let k = n - 1;
-            let id = c.series[k].id;
-            c.index_remove(id);
-            c.timers.remove(k as u32);
-            let sr = &mut c.series[k];
-            sr.live = false;
-            sr.pending = Pending::None;
-            sr.held_suppressed = 0;
-            c.free_slots.push(k as u32);
-            c.live -= 1;
-        }
-        f
-    }
-
-    pub(crate) fn kani_series_id(&self, k: usize) -> Option<u64> {
-        self.core.series.get(k).map(|s| s.id)
-    }
-
-    /// Structural invariant preserved by every operation: bounded series
-    /// count, valid summary slots, and a consistent timer heap whose keys
-    /// never exceed the series' true deadlines.
-    pub(crate) fn kani_check_invariant(&self) {
-        let c = &self.core;
-        assert!(c.series.len() <= c.capacity);
-        assert_eq!(c.live + c.free_slots.len(), c.series.len());
-        for &k in c.free_slots.iter() {
-            let sr = &c.series[k as usize];
-            assert!(!sr.live);
-            assert!(c.timers.scheduled(k).is_none());
-            assert!(sr.pending == Pending::None && sr.held_suppressed == 0);
-        }
-        for (i, sr) in c.series.iter().enumerate() {
-            if sr.pending == Pending::Summary {
-                assert!((sr.summary as usize) < c.summaries.len());
-            }
-            if let Some(d) = c.timers.scheduled(i as u32) {
-                assert!(d <= sr.deadline_ns);
-                assert!(!sr.missing_reported);
-            }
-        }
-        c.timers.kani_check(c.series.len());
-        for &k in c.free_summaries.iter() {
-            assert!((k as usize) < c.summaries.len());
-        }
-    }
-}
+#[path = "filter_kani.rs"]
+mod kani_whole;
 
 #[cfg(test)]
 mod tests {

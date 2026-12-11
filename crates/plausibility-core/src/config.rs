@@ -330,3 +330,113 @@ impl ThresholdTable {
         }
     }
 }
+
+/// Stubs used by the whole-filter Kani harnesses (`filter_kani.rs`); each is
+/// justified there and backed by its own harness in `kani_proofs.rs`.
+#[cfg(kani)]
+pub(crate) mod kani_stubs {
+    use super::{SeriesConfig, SeriesEntry, ThresholdTable};
+
+    /// Replaces `mix` (splitmix64) by the identity. The hash index and the
+    /// table index use a key only through equality, through `mix(key) & mask`
+    /// and (in `flush`) through key order. With the identity, symbolic keys
+    /// still reach every combination of ideal slot, equality and order
+    /// (the high bits are free), so every control path of the index code is
+    /// explored; only the four 64-bit multiplications per hash are avoided.
+    /// `mix` itself is straight-line wrapping arithmetic (`mix_total`).
+    #[allow(dead_code)] // used only through `kani::stub`
+    pub(crate) fn mix_identity(x: u64) -> u64 {
+        x
+    }
+
+    /// An arbitrary configuration that passes table validation (`check`).
+    pub(crate) fn any_valid_config() -> SeriesConfig {
+        let c = SeriesConfig {
+            kind: kani::any(),
+            min: kani::any(),
+            max: kani::any(),
+            max_step: kani::any(),
+            expected_interval_ns: kani::any(),
+            stale_factor: kani::any(),
+            infrequent_factor: kani::any(),
+            lag_floor_ns: kani::any(),
+            lag_factor: kani::any(),
+            future_tolerance_ns: kani::any(),
+            budget: kani::any(),
+            window_ns: kani::any(),
+            sample_keep: kani::any(),
+            warmup: kani::any(),
+        };
+        kani::assume(super::check(&c, None).is_ok());
+        c
+    }
+
+    /// Replaces `mix` by the constant 0 in the capacity-1 harnesses. With
+    /// capacity 1 the filter's index has two slots and holds at most one
+    /// key, and probing is cyclic, so the two choices of ideal slot are
+    /// symmetric (rotate the slots); hash 0 explores every control path up
+    /// to that renaming, and keeps the probe slot a constant for CBMC.
+    #[allow(dead_code)] // used only through `kani::stub`
+    pub(crate) fn mix_zero(_x: u64) -> u64 {
+        0
+    }
+
+    /// Over-approximates `ThresholdTable::lookup`: a fresh, arbitrary entry
+    /// (cold flags within `COLD_MASK`, as the builder guarantees). The real
+    /// function returns an entry of the table, which is one such entry
+    /// (`lookup_resolve_0, lookup_resolve_1`). The filter reads only an entry's cold-path
+    /// fields, so its configuration is left at the default. One fresh object
+    /// per call keeps every `entry.field` read a single-object access for
+    /// CBMC; pointing into the table instead made each read split three ways
+    /// and, with the other stubs, cost more than 8 GB.
+    pub(crate) fn lookup_any(_t: &ThresholdTable, _id: u64) -> &SeriesEntry {
+        let flags: u16 = kani::any();
+        alloc::boxed::Box::leak(alloc::boxed::Box::new(SeriesEntry {
+            config: SeriesConfig::default(),
+            cold_flags: flags & crate::types::flags::COLD_MASK,
+            cold_valid_until_ns: kani::any(),
+        }))
+    }
+
+    /// Over-approximates `ThresholdTable::resolve`: a fresh, arbitrary valid
+    /// configuration (the real function returns a validated configuration of
+    /// the table: `lookup_resolve_0, lookup_resolve_1`).
+    pub(crate) fn resolve_any(_t: &ThresholdTable, _id: u64, _class: u32) -> &SeriesConfig {
+        alloc::boxed::Box::leak(alloc::boxed::Box::new(any_valid_config()))
+    }
+
+    /// What `TableBuilder::build` returns for a table without per-series or
+    /// class entries, with every scalar symbolic (version, `max_series > 0`,
+    /// global budget, cold-path switch and default cold settings) and a
+    /// valid default configuration; built directly, because symbolically
+    /// executing the builder's sorts and allocations dominated the harnesses.
+    pub(crate) fn any_table() -> ThresholdTable {
+        let max_series: usize = kani::any();
+        kani::assume(max_series > 0);
+        let cold: u16 = kani::any();
+        ThresholdTable {
+            version: kani::any(),
+            max_series,
+            global_budget: kani::any(),
+            cold_enabled: kani::any(),
+            default: SeriesEntry {
+                config: any_valid_config(),
+                cold_flags: cold & crate::types::flags::COLD_MASK,
+                cold_valid_until_ns: kani::any(),
+            },
+            entries: alloc::vec::Vec::new(),
+            classes: alloc::vec::Vec::new(),
+            slots: alloc::vec![0; 2],
+            mask: 1,
+        }
+    }
+
+    impl ThresholdTable {
+        pub(crate) fn kani_entries(&self) -> &[(u64, SeriesEntry)] {
+            &self.entries
+        }
+        pub(crate) fn kani_classes(&self) -> &[(u32, SeriesConfig)] {
+            &self.classes
+        }
+    }
+}

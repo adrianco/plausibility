@@ -7,8 +7,8 @@
 #   ./kani.sh all                            # every harness, one at a time, with times
 set -e
 K="${PLAUSIBILITY_KANI_HOME:-$HOME/.local/share/plausibility-kani}"
-export RUSTUP_HOME="$K/rustup" CARGO_HOME="$K/cargo"
-export PATH="$K/cargo/bin:$HOME/.cargo/bin:$PATH"
+export RUSTUP_HOME="$K/rustup" CARGO_HOME="$K/cargo" KANI_HOME="$K/kani"
+export PATH="$K/cargo/bin:$PATH"
 cd "$(dirname "$0")"
 TARGET="$(cd ../.. && pwd)/target/kani"
 if [ "$1" = setup ]; then
@@ -18,8 +18,14 @@ if [ "$1" = setup ]; then
         chmod +x "$K/dl/rustup-init"
         "$K/dl/rustup-init" -y --no-modify-path --default-toolchain none --profile minimal
     fi
-    command -v cargo-kani >/dev/null || cargo install --locked kani-verifier
-    exec "$HOME/.cargo/bin/cargo-kani" setup
+    # Build cargo-kani with whatever stable cargo is on the original PATH
+    # (the rustup proxy in $K has no default toolchain); Kani's own nightly
+    # is then installed by `cargo-kani setup` through the private rustup.
+    if [ ! -x "$K/cargo/bin/cargo-kani" ]; then
+        SYS_PATH="$(echo "$PATH" | sed "s#$K/cargo/bin:##")"
+        PATH="$SYS_PATH" cargo install --locked kani-verifier --root "$K/cargo"
+    fi
+    exec "$K/cargo/bin/cargo-kani" setup
 fi
 FLAGS="-Z function-contracts -Z stubbing"
 # Every harness runs under a memory ceiling (KANI_MEM_MB, default 8000) and a
@@ -30,10 +36,24 @@ MEMCAP="$(cd ../.. && pwd)/scripts/memcap.sh ${KANI_MEM_MB:-8000}"
 mkdir -p "$TARGET"
 if [ "$1" = all ]; then
     shift
-    for h in $(grep -B4 -h '^fn ' src/kani_proofs.rs | grep -A4 'kani::proof' | sed -n 's/^fn \([a-z_0-9]*\).*/\1/p'); do
+    # Harnesses: every `fn` whose attribute block contains `kani::proof`,
+    # plus every `name => op_..` line of the harness macros, by full path
+    # (`--exact`: a bare name also runs every harness it is a prefix of).
+    proofs() { awk '/^#\[kani::proof/{p=1} p&&/^fn /{sub(/^fn /,""); sub(/\(.*/,""); print; p=0}' "$@"; }
+    for h in $( (proofs src/kani_proofs.rs | sed 's/^/kani_proofs::/';
+                 (proofs src/filter_kani.rs; sed -n 's/^    \([a-z0-9_]*\) => op_.*/\1/p' src/filter_kani.rs) | sed 's/^/filter::kani_whole::/') ); do
+        n="${h##*::}"
+        # ladder_live_sum*: a pending summary's `sum += v` (filter.rs, Rung::
+        # Summary) yields NaN from +inf + -inf, which the spec defines (an
+        # IEEE left fold, hot-path.md) and which is not a panic. Kani's
+        # --no-overflow-checks drops exactly two CBMC checks on these
+        # harnesses: that NaN check and a CBMC division-by-zero check
+        # duplicated by rustc's own remainder-by-zero panic check. rustc's
+        # integer overflow panic checks are unaffected.
+        case "$n" in ladder_live_sum*) X=--no-overflow-checks ;; *) X= ;; esac
         start=$(date +%s)
-        if $MEMCAP timeout "${KANI_TIMEOUT:-600}" cargo kani --target-dir "$TARGET" $FLAGS --harness "$h" "$@" > "$TARGET/$h.log" 2>&1; then r=VERIFIED; else r="FAILED/TIMEOUT (log $TARGET/$h.log)"; fi
-        echo "$h: $r in $(( $(date +%s) - start ))s"
+        if $MEMCAP timeout "${KANI_TIMEOUT:-600}" cargo kani --target-dir "$TARGET" $FLAGS $X --harness "$h" --exact "$@" > "$TARGET/$n.log" 2>&1; then r=VERIFIED; else r="FAILED/TIMEOUT (log $TARGET/$n.log)"; fi
+        echo "$n: $r in $(( $(date +%s) - start ))s $(grep 'memcap:' "$TARGET/$n.log" | tail -1)"
     done
     exit 0
 fi
