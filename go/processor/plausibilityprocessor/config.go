@@ -89,6 +89,15 @@ type Config struct {
 	// plausibility.seq and plausibility.arrival_unix_nano, which behind a
 	// Prometheus exporter would make every point a new series.
 	RemoveAttributes []string `mapstructure:"remove_attributes"`
+	// StaleMarkers (default true): when a series goes MISSING, besides the
+	// plausibility.missing gauge, emit a NoRecordedValue (staleness marker)
+	// point on the original metric for each verdict-attribute combination
+	// recently exported in place, with the same resource, scope, metric
+	// name, type and point attributes, so that a pull exporter (Prometheus)
+	// drops the series at once rather than after metric_expiration and
+	// absent() fires promptly. Only in-place points are marked, not
+	// synthesized run or summary points; see stale.go for the limits.
+	StaleMarkers bool `mapstructure:"stale_markers"`
 	// ThresholdTableFile, if set, is a threshold table in the formats.md
 	// "config" line format (as published by the cold path, or the first line
 	// of a simulator input.jsonl): its default and per-series entries are the
@@ -108,6 +117,7 @@ func createDefaultConfig() *Config {
 		MaxSeries:       100_000,
 		TickInterval:    time.Second,
 		RetentionFactor: 10,
+		StaleMarkers:    true,
 	}
 }
 

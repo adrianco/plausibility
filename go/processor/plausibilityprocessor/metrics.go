@@ -33,6 +33,14 @@ type metricMeta struct {
 	lastStart        int64
 	lastSeen         int64
 	retainNs         int64
+
+	// Identity of the in-place points, for staleness markers (stale.go);
+	// captured once at creation when Config.StaleMarkers is on.
+	scopeSchemaURL string
+	scopeAttrs     pcommon.Map
+	scopeKey       uint64
+	passAttrs      pcommon.Map // point attributes as exported, minus verdict attributes
+	stale          staleSet    // verdict combinations recently exported in place
 }
 
 type metricsProcessor struct {
@@ -50,6 +58,7 @@ type metricsProcessor struct {
 	// Per-call state, valid with eng.mu held.
 	cur     pmetric.NumberDataPoint
 	curID   uint64
+	curMeta *metricMeta
 	matched bool
 	inObs   bool
 	out     *outMetrics
@@ -91,6 +100,9 @@ func (p *metricsProcessor) Emit(r *core.Record) {
 	if p.inObs && r.Kind == core.RecordSample && r.Series == p.curID && !p.matched {
 		p.matched = true
 		p.va.put(p.cur.Attributes(), &r.Verdict)
+		if p.cfg.StaleMarkers {
+			p.curMeta.stale.add(p.va.key(&r.Verdict))
+		}
 		return
 	}
 	m := p.meta[r.Series]
@@ -147,7 +159,7 @@ func (p *metricsProcessor) classify(name string, k core.Kind, attrs, res pcommon
 	return classOf(0, k)
 }
 
-func (p *metricsProcessor) newMeta(id uint64, m pmetric.Metric, dp pmetric.NumberDataPoint, res pcommon.Map, resKey uint64, scope pcommon.InstrumentationScope, now int64) *metricMeta {
+func (p *metricsProcessor) newMeta(id uint64, m pmetric.Metric, dp pmetric.NumberDataPoint, res pcommon.Map, resKey uint64, scope pcommon.InstrumentationScope, schemaURL string, now int64) *metricMeta {
 	mm := &metricMeta{
 		name: m.Name(), desc: m.Description(), unit: m.Unit(), typ: m.Type(),
 		attrs: pcommon.NewMap(), res: pcommon.NewMap(), resKey: resKey,
@@ -160,6 +172,9 @@ func (p *metricsProcessor) newMeta(id uint64, m pmetric.Metric, dp pmetric.Numbe
 	dp.Attributes().CopyTo(mm.attrs)
 	mm.attrs.RemoveIf(func(k string, _ pcommon.Value) bool { return !identifying(k) })
 	res.CopyTo(mm.res)
+	if p.cfg.StaleMarkers {
+		p.captureStale(mm, dp, scope, schemaURL)
+	}
 	if c, ok := u64Attr(dp.Attributes(), attrClass); ok && c <= math.MaxUint32 {
 		mm.class = uint32(c) // explicit class from the source (e.g. the simulator)
 	} else {
@@ -185,7 +200,7 @@ func (p *metricsProcessor) processMetrics(ctx context.Context, md pmetric.Metric
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	now := e.clock.Now().UnixNano()
-	p.out = newOutMetrics(p.va)
+	p.out = newOutMetrics(p.va, p.cfg.StaleMarkers)
 	// Pass 1: collect judgeable points in traversal order.
 	pts := p.pts[:0]
 	rms := md.ResourceMetrics()
@@ -205,7 +220,7 @@ func (p *metricsProcessor) processMetrics(ctx context.Context, md pmetric.Metric
 				}
 				for d := 0; d < dps.Len(); d++ {
 					dp := dps.At(d)
-					pts = append(pts, pointRef{m: m, dp: dp, res: res, resKey: resKey, scope: sm.Scope(), arrival: e.arrival(dp.Attributes(), now)})
+					pts = append(pts, pointRef{m: m, dp: dp, res: res, resKey: resKey, scope: sm.Scope(), schemaURL: sm.SchemaUrl(), arrival: e.arrival(dp.Attributes(), now)})
 				}
 			}
 		}
@@ -222,7 +237,7 @@ func (p *metricsProcessor) processMetrics(ctx context.Context, md pmetric.Metric
 	}
 	for _, i := range order {
 		r := &pts[i]
-		r.keep = p.processPoint(r.m, r.dp, r.res, r.resKey, r.scope, r.arrival)
+		r.keep = p.processPoint(r.m, r.dp, r.res, r.resKey, r.scope, r.schemaURL, r.arrival)
 	}
 	// Pass 3: remove folded points, in traversal order.
 	n := 0
@@ -249,13 +264,14 @@ func (p *metricsProcessor) processMetrics(ctx context.Context, md pmetric.Metric
 }
 
 type pointRef struct {
-	m       pmetric.Metric
-	dp      pmetric.NumberDataPoint
-	res     pcommon.Map
-	resKey  uint64
-	scope   pcommon.InstrumentationScope
-	arrival int64
-	keep    bool
+	m         pmetric.Metric
+	dp        pmetric.NumberDataPoint
+	res       pcommon.Map
+	resKey    uint64
+	scope     pcommon.InstrumentationScope
+	schemaURL string
+	arrival   int64
+	keep      bool
 }
 
 func numberPoints(m pmetric.Metric) (pmetric.NumberDataPointSlice, bool) {
@@ -270,7 +286,7 @@ func numberPoints(m pmetric.Metric) (pmetric.NumberDataPointSlice, bool) {
 
 // processPoint observes one data point and reports whether it stays in the
 // output (annotated) or was folded into an aggregate record.
-func (p *metricsProcessor) processPoint(m pmetric.Metric, dp pmetric.NumberDataPoint, res pcommon.Map, resKey uint64, scope pcommon.InstrumentationScope, arrival int64) bool {
+func (p *metricsProcessor) processPoint(m pmetric.Metric, dp pmetric.NumberDataPoint, res pcommon.Map, resKey uint64, scope pcommon.InstrumentationScope, schemaURL string, arrival int64) bool {
 	attrs := dp.Attributes()
 	id, ok := u64Attr(attrs, attrSeriesID)
 	if !ok {
@@ -289,7 +305,7 @@ func (p *metricsProcessor) processPoint(m pmetric.Metric, dp pmetric.NumberDataP
 	}
 	created := mm == nil
 	if created {
-		mm = p.newMeta(id, m, dp, res, resKey, scope, arrival)
+		mm = p.newMeta(id, m, dp, res, resKey, scope, schemaURL, arrival)
 		p.meta[id] = mm
 	}
 	mm.lastSeen = max(mm.lastSeen, arrival)
@@ -300,12 +316,15 @@ func (p *metricsProcessor) processPoint(m pmetric.Metric, dp pmetric.NumberDataP
 		mm.lastStart = max(mm.lastStart, s.StartNs) // start of the current epoch, for runs and summaries
 	}
 	overflowBefore := p.eng.f.Stats().OverflowSeries
-	p.cur, p.curID, p.matched, p.inObs = dp, id, false, true
+	p.cur, p.curID, p.curMeta, p.matched, p.inObs = dp, id, mm, false, true
 	ok = p.eng.observe(&s, p)
-	p.inObs = false
+	p.inObs, p.curMeta = false, nil
 	if !ok {
 		v := uncheckedVerdict(p.eng.table.Version())
 		p.va.put(attrs, &v)
+		if p.cfg.StaleMarkers {
+			mm.stale.add(p.va.key(&v))
+		}
 		for _, k := range p.cfg.RemoveAttributes {
 			attrs.Remove(k)
 		}
@@ -350,7 +369,7 @@ func (p *metricsProcessor) tick(ctx context.Context) {
 	e := p.eng
 	e.mu.Lock()
 	now := e.now()
-	p.out = newOutMetrics(p.va)
+	p.out = newOutMetrics(p.va, p.cfg.StaleMarkers)
 	if now != 0 {
 		e.guarded(func() { e.f.Tick(now, p) })
 	}
@@ -382,7 +401,7 @@ func (p *metricsProcessor) shutdown(ctx context.Context) error {
 	}
 	e := p.eng
 	e.mu.Lock()
-	p.out = newOutMetrics(p.va)
+	p.out = newOutMetrics(p.va, p.cfg.StaleMarkers)
 	e.guarded(func() { e.f.Flush(p) })
 	md := pmetric.NewMetrics()
 	p.out.moveTo(md)
@@ -399,10 +418,15 @@ func (p *metricsProcessor) shutdown(ctx context.Context) error {
 // ("plausibility"), and per metric name the points for runs, summaries, held
 // runs and Missing records.
 type outMetrics struct {
-	va      verdictAttrs
-	md      pmetric.Metrics
-	scopes  map[uint64]pmetric.ScopeMetrics
-	metrics map[outKey]pmetric.Metric
+	va           verdictAttrs
+	staleMarkers bool
+	md           pmetric.Metrics
+	resources    map[uint64]pmetric.ResourceMetrics
+	scopes       map[uint64]pmetric.ScopeMetrics
+	metrics      map[outKey]pmetric.Metric
+	// Original scopes and metrics, for staleness markers (stale.go).
+	origScopes  map[origKey]pmetric.ScopeMetrics
+	origMetrics map[origMetricKey]pmetric.Metric
 }
 
 type outKey struct {
@@ -412,16 +436,26 @@ type outKey struct {
 
 const scopeName = "github.com/adrianco/plausibility/go/processor/plausibilityprocessor"
 
-func newOutMetrics(va verdictAttrs) *outMetrics {
-	return &outMetrics{va: va, md: pmetric.NewMetrics(), scopes: map[uint64]pmetric.ScopeMetrics{}, metrics: map[outKey]pmetric.Metric{}}
+func newOutMetrics(va verdictAttrs, staleMarkers bool) *outMetrics {
+	return &outMetrics{va: va, staleMarkers: staleMarkers, md: pmetric.NewMetrics(),
+		resources: map[uint64]pmetric.ResourceMetrics{}, scopes: map[uint64]pmetric.ScopeMetrics{}, metrics: map[outKey]pmetric.Metric{}}
+}
+
+// resource returns the output ResourceMetrics for m's resource.
+func (o *outMetrics) resource(m *metricMeta) pmetric.ResourceMetrics {
+	rm, ok := o.resources[m.resKey]
+	if !ok {
+		rm = o.md.ResourceMetrics().AppendEmpty()
+		m.res.CopyTo(rm.Resource().Attributes())
+		o.resources[m.resKey] = rm
+	}
+	return rm
 }
 
 func (o *outMetrics) scope(m *metricMeta) pmetric.ScopeMetrics {
 	sm, ok := o.scopes[m.resKey]
 	if !ok {
-		rm := o.md.ResourceMetrics().AppendEmpty()
-		m.res.CopyTo(rm.Resource().Attributes())
-		sm = rm.ScopeMetrics().AppendEmpty()
+		sm = o.resource(m).ScopeMetrics().AppendEmpty()
 		sm.Scope().SetName(scopeName)
 		o.scopes[m.resKey] = sm
 	}
@@ -477,7 +511,8 @@ func ts(ns int64) pcommon.Timestamp { return pcommon.Timestamp(uint64(max(ns, 0)
 //     "plausibility.summary" (attribute metric.name) with count, sum and
 //     quantiles 0, 0.5, 0.9, 0.99 and 1 estimated from the sketch.
 //   - Missing: a gauge "plausibility.missing" = 1 at deadline_ns with the
-//     series' attributes and metric.name.
+//     series' attributes and metric.name; with stale_markers, also
+//     NoRecordedValue points on the original metric (see stale.go).
 //
 // All carry the verdict attributes (ADR 2). Timestamps of aggregate records
 // are arrival times (the filter's clock), as in the record.
@@ -521,6 +556,9 @@ func (o *outMetrics) record(m *metricMeta, r *core.Record) {
 		o.va.put(dp.Attributes(), &r.Verdict)
 		dp.SetTimestamp(ts(r.DeadlineNs))
 		dp.SetIntValue(1)
+		if o.staleMarkers {
+			o.markStale(m, r.DeadlineNs)
+		}
 	case core.RecordSample:
 		// A Sample record for a point not in this batch cannot occur: the
 		// core emits Sample records only for the sample being observed.
