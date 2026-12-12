@@ -63,7 +63,7 @@ fn every_scenario_scores_as_expected_under_oracle() {
         .filter(|p| p.extension().is_some_and(|x| x == "toml"))
         .collect();
     files.sort();
-    assert_eq!(files.len(), 23, "expected 23 scenarios");
+    assert_eq!(files.len(), 26, "expected 26 scenarios");
     for f in files {
         let sc = Scenario::load(&f).unwrap();
         let (input, truth) = generate(&sc, 1);
@@ -117,7 +117,9 @@ fn every_scenario_scores_as_expected_under_oracle() {
         // single-corrupt-redundant injects the cold part of hazard 4
         // (within bounds, visible only against a redundant measure); the
         // cold path (plausibility-memory) scores it.
-        let cold_only = sc.name == "single-corrupt-redundant";
+        // never-appears (issue #1) injects series that never report: no
+        // hot path can flag them; the generated absent() rules do.
+        let cold_only = sc.name == "single-corrupt-redundant" || sc.name == "never-appears";
         for (h, v) in &rep.hazards {
             if score::hazard_path(h) == "hot" && !cold_only {
                 assert_eq!(

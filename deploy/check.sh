@@ -2,6 +2,7 @@
 # Grafana and Prometheus validation (ACCEPTANCE.md criterion 28).
 #
 #   deploy/check.sh [--keep] [SCENARIO ...]
+#   deploy/check.sh --rules-only
 #
 # Starts Prometheus (deploy/prometheus/prometheus.yml) and Grafana (provisioned
 # from deploy/grafana), then for each scenario (default: clean-run,
@@ -18,6 +19,16 @@
 # Prometheus can no longer scrape it, so the reference for step 4 is run on
 # input.jsonl up to its last sample (no final ticks or flush).
 #
+# Then the generated alerting rules (issue #1, ADR 18): deploy/prometheus/rules
+# must equal what `plausibility-control rules` generates from contracts/sim and
+# the declared topology, pass `promtool check rules`, and pass a `promtool test
+# rules` file per rules scenario (never-appears, planned-drain, forgotten-drain,
+# seed 1), which asserts at each evaluation time exactly which alerts fire. The
+# live Prometheus also loads the rules (prometheus.yml rule_files); the alerts
+# firing at the end are printed (the absent rules need a minute of wall time,
+# so they are asserted by the promtool tests, not live). --rules-only runs
+# only this step (needs cargo and promtool).
+#
 # Grafana's dashboard shows the last scenario (every panel must return data:
 # end with a flagged scenario); --keep leaves Prometheus,
 # Grafana and the last Collector running (http://127.0.0.1:3000, dashboard
@@ -28,7 +39,9 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/.." && pwd)
 keep=0
+rules_only=0
 if [ "${1:-}" = "--keep" ]; then keep=1; shift; fi
+if [ "${1:-}" = "--rules-only" ]; then rules_only=1; shift; fi
 scenarios=("$@")
 if [ ${#scenarios[@]} -eq 0 ]; then
   # A flagged scenario last, so that every dashboard panel has data.
@@ -38,6 +51,51 @@ fi
 work=${CHECK_DIR:-$(mktemp -d)}
 mkdir -p "$work"
 echo "work directory: $work"
+
+# The generated rules and their promtool tests. Prints FAIL lines; returns 1
+# on any failure.
+check_rules() {
+  local bad=0 ctl="$repo/target/release/plausibility-control" committed="$here/prometheus/rules/plausibility-absent.yml"
+  (cd "$repo" && cargo build --release -p plausibility-control 2>>"$work/build.log")
+  mkdir -p "$work/rules"
+  "$ctl" rules --contracts "$repo/contracts/sim" --scenario "$repo/scenarios/clean-run.toml" \
+    --out "$work/rules/generated.yml" 2>>"$work/rules/rules.log"
+  # The header names the source paths, which differ by working directory.
+  if ! diff <(grep -v '^#' "$committed") <(grep -v '^#' "$work/rules/generated.yml") >"$work/rules/diff.txt"; then
+    echo "rules: FAIL deploy/prometheus/rules/plausibility-absent.yml is stale (see $work/rules/diff.txt); regenerate with"
+    echo "  cargo run --release -p plausibility-control -- rules --contracts contracts/sim --scenario scenarios/clean-run.toml --out deploy/prometheus/rules/plausibility-absent.yml"
+    bad=1
+  fi
+  promtool check rules "$committed" || bad=1
+  # scenario|evaluation times with nothing firing|expected alerts NAME[:labels]@S ...
+  local cases=(
+    "never-appears|30|PlausibilitySignalAbsent:signal=payment.latency_ms,zone=c@600 PlausibilityCanaryAbsent:zone=c@600 PlausibilitySignalAbsent:signal=payment.latency_ms,zone=c@1700 PlausibilityCanaryAbsent:zone=c@1700"
+    "planned-drain|200,450,950,1400,1450,1530,1750|"
+    "forgotten-drain|900,1210|PlausibilityDrainOverdue:component=fraud,zone=c@1500 PlausibilityDrainOverdue:component=fraud,zone=c@1750"
+  )
+  local c sc evals exp args e
+  for c in "${cases[@]}"; do
+    IFS='|' read -r sc evals exp <<<"$c"
+    args=()
+    for e in $exp; do args+=(--expect "$e"); done
+    cp "$committed" "$work/rules/$sc-rules.yml"
+    "$ctl" rules --contracts "$repo/contracts/sim" --scenario "$repo/scenarios/$sc.toml" \
+      --out "$work/rules/$sc-generated.yml" --rules-path "$sc-rules.yml" \
+      --test-out "$work/rules/$sc-test.yml" --eval "$evals" ${args[@]+"${args[@]}"} 2>>"$work/rules/rules.log"
+    if (cd "$work/rules" && promtool test rules "$sc-test.yml" >"$sc-promtool.log" 2>&1); then
+      echo "rules: $sc: PASS (firing as expected: ${exp:-none})"
+    else
+      echo "rules: $sc: FAIL (see $work/rules/$sc-promtool.log)"
+      cat "$work/rules/$sc-promtool.log"
+      bad=1
+    fi
+  done
+  return $bad
+}
+
+if [ $rules_only -eq 1 ]; then
+  if check_rules; then echo "check: PASS (rules)"; exit 0; else echo "check: FAIL (rules)"; exit 1; fi
+fi
 OCB_VERSION=v0.166.0
 PROM=http://127.0.0.1:9090
 GRAFANA=http://127.0.0.1:3000
@@ -117,6 +175,11 @@ for sc in "${scenarios[@]}"; do
   python3 "$here/check_counts.py" compare --prom "$PROM" --expected "$d/expected.jsonl" \
     --score "$d/score.json" --samples "$samples" --name "$sc" || fail=1
 done
+
+# Rules loaded by the live Prometheus, and the alerts firing now.
+curl -sf "$PROM/api/v1/rules" | python3 -c 'import json,sys; g=json.load(sys.stdin)["data"]["groups"]; print("Prometheus rules loaded:", sum(len(x["rules"]) for x in g), "in", [x["name"] for x in g])' || fail=1
+curl -sf "$PROM/api/v1/alerts" | python3 -c 'import json,sys; a=json.load(sys.stdin)["data"]["alerts"]; print("Prometheus alerts firing:", sorted({(x["labels"]["alertname"], x["labels"].get("signal",""), x["labels"].get("zone","")) for x in a if x["state"]=="firing"}) or "none")' || true
+check_rules || fail=1
 
 # The provisioned dashboard exists and its panels return data.
 uid=$(curl -sf "$GRAFANA/api/dashboards/uid/plausibility" | python3 -c 'import json,sys; print(json.load(sys.stdin)["dashboard"]["uid"])') || uid=""

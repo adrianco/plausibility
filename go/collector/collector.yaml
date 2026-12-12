@@ -29,6 +29,10 @@ processors:
     # stamps) would make every point a new Prometheus series: drop them
     # from the output once judged.
     remove_attributes: [seq, plausibility.seq, plausibility.arrival_unix_nano]
+    # A series that goes MISSING also gets a staleness marker (NoRecordedValue)
+    # on its exported points, so Prometheus drops it at once and absent()
+    # fires without waiting for metric_expiration (default true; ADR 18).
+    stale_markers: true
     default:                    # hot-path.md section 2.3 overrides
       expected_interval: 10s
       budget: 100

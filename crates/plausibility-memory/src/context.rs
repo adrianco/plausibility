@@ -43,10 +43,14 @@ pub enum Ctx {
     },
     /// A control action by a real controller (autoscaler, AI agent,
     /// operator) as its controller logs it: `target` is `component.zone` or
-    /// `zone.<zone>`.
+    /// `zone.<zone>`. `at_ns` and `params` are as logged; drains read
+    /// `params.weight`, `params.replicas` and `params.deadline_s`
+    /// (docs/spec/cold-path.md, "Planned drains").
     Control {
         action: String,
         target: String,
+        at_ns: i64,
+        params: serde_json::Value,
     },
 }
 
@@ -156,12 +160,14 @@ impl Context {
                     action,
                     target,
                     at_ns,
-                    ..
+                    params,
                 } if controller != "chaos" => push(
                     *at_ns,
                     Ctx::Control {
                         action: action.clone(),
                         target: target.clone(),
+                        at_ns: *at_ns,
+                        params: params.clone(),
                     },
                 ),
                 TruthRecord::SeriesEnd { series, at_ns, .. } => {

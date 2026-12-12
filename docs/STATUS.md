@@ -20,6 +20,7 @@ Everything below is committed and pushed. `main` and `mission/plausibility` poin
 | M8 Model filter | Done: `plausibility-model`; wrong-bottleneck detected on 10 of 10 seeds; model hazards 5/5 on tuning seeds, 5/5 held-out except degradation 4/5 (`docs/spec/model-filter.md`) |
 | Grafana and Prometheus validation | Done: `deploy/check.sh`, per-flag Prometheus counts equal the reference on 9 scenarios; provisioned dashboard |
 | Basic simulation (ADR 17, issue #2) | Done 12 December 2026: `plausibility-basic` runs 14 cases (clean, hazards 1 to 10, canary, stuck after relabel, planned drain) through the production loop and records traces with `inspect` snapshots of the hot path and the ruVector-backed cold path; `docs/index.html` replays them and is the site's front page. All cases behave as expected except the planned drain (issue #1). New cold-path stuck-at check (`stuck.rs`) |
+| Absent rules and planned drains (issue #1, ADR 18) | Done: generated `absent()` and drain rules (`deploy/prometheus/rules`, `plausibility-control rules`), promtool tests on `never-appears`, `planned-drain`, `forgotten-drain` (`deploy/check.sh --rules-only`); cold-path drain windows, gauges and forgotten-drain monitor; processor staleness markers on `MISSING` |
 | ruVector fork and PRs | Fork `adrianco/RuVector`; draft PRs ruvnet/RuVector#1574 (CUSUM), #1575 (quantile sketch), #1576 (prime-radiant deadlock), #1577 (sona features) |
 
 ## Verified results
@@ -187,7 +188,7 @@ Milestones 1 to 8 are done to the acceptance criteria with the caveats above. Re
 | `schemas/`, `contracts/` | Control contract schema and simulated controllers' contracts |
 | `corpus/`, `scripts/` | Golden manifest; `golden.sh`, `memcap.sh` |
 | `deploy/` | Prometheus and Grafana validation |
-| `scenarios/` | 23 scenario files |
+| `scenarios/` | 26 scenario files (all in the golden manifest) |
 
 ## Branches
 

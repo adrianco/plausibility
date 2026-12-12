@@ -16,7 +16,9 @@ USAGE:
   plausibility-cold run --input input.jsonl --truth truth.jsonl --out DIR [OPTIONS]
         Write DIR/output.jsonl (scored as DIR/score.json), DIR/input-cold.jsonl
         (the input with the published tables, replayable by any hot path),
-        DIR/explanations.jsonl (restart gaps), DIR/canaries.jsonl (canary
+        DIR/explanations.jsonl (restart gaps, and cold flags and gaps explained
+        by planned drains), DIR/drains.jsonl (drain windows), DIR/drain-metrics.prom
+        (the drain gauges at the end of the run), DIR/canaries.jsonl (canary
         failures), DIR/baselines.jsonl (admitted baselines with their witness
         receipts) and DIR/cold-stats.json.
   plausibility-cold assess --scenarios DIR --names a,b,... [--seeds 1-5] [OPTIONS]
@@ -27,6 +29,7 @@ USAGE:
 OPTIONS:
   --cold-down-at S      stop the cold path at stream time S seconds
   --no-deploy-policy    do not raise staleness tolerance for announced deploys
+  --no-drain-policy     raise the cold flags a declared drain causes instead of explaining them
   --checks LIST         subset of zeroed,coordination,metadata,redundant,canary,drift,stuck,state
                         (default all but state)
 ";
@@ -45,6 +48,9 @@ fn options(args: &[String]) -> Result<LoopOptions, String> {
     let mut cold = ColdConfig::default();
     if args.iter().any(|a| a == "--no-deploy-policy") {
         cold.deploy_policy = false;
+    }
+    if args.iter().any(|a| a == "--no-drain-policy") {
+        cold.drain_policy = false;
     }
     if let Some(list) = arg(args, "--checks") {
         let has = |k: &str| list.split(',').any(|x| x == k);
@@ -99,10 +105,17 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     write_jsonl(&out.join("output.jsonl"), &output)?;
     write_jsonl(&out.join("input-cold.jsonl"), &replay)?;
     write_jsonl(&out.join("explanations.jsonl"), &lp.cold.gaps)?;
+    write_jsonl(&out.join("drains.jsonl"), lp.cold.drain_windows())?;
+    std::fs::write(
+        out.join("drain-metrics.prom"),
+        lp.cold.drain_exposition(lp.now()),
+    )
+    .map_err(|e| e.to_string())?;
     write_jsonl(&out.join("canaries.jsonl"), &lp.cold.h10.canary_events)?;
     write_jsonl(&out.join("baselines.jsonl"), &lp.cold.h10.baselines)?;
     write_jsonl(&out.join("drift.jsonl"), &lp.cold.h10.drift_events)?;
     let stats = serde_json::json!({"loop": lp.stats, "cold": lp.cold.stats, "hazard10": lp.cold.h10.stats,
+        "drains": lp.cold.drain_stats(),
         "witness_root": lp.cold.h10.witness_root()});
     std::fs::write(
         out.join("cold-stats.json"),
@@ -116,7 +129,7 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())?;
     eprintln!(
-        "plausibility-cold: {} records, {} tables; {}; fp {}/{}; gaps explained {} overdue {} unexpected {}",
+        "plausibility-cold: {} records, {} tables; {}; fp {}/{}; gaps explained {} overdue {} unexpected {}; drains {} overdue {}",
         output.len(),
         lp.stats.tables_published,
         hazard_rates(&rep),
@@ -125,6 +138,8 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
         lp.cold.stats.gaps_explained,
         lp.cold.stats.gaps_overdue,
         lp.cold.stats.gaps_unexpected,
+        lp.cold.drain_stats().opened,
+        lp.cold.drain_stats().overdue,
     );
     Ok(())
 }
@@ -197,7 +212,7 @@ fn cmd_assess(args: &[String]) -> Result<(), String> {
                              "tables": lp.stats.tables_published, "gaps_explained": lp.cold.stats.gaps_explained,
                              "gaps_overdue": lp.cold.stats.gaps_overdue, "gaps_unexpected": lp.cold.stats.gaps_unexpected,
                              "cold_wall_s": (lp.stats.cold_wall_s * 100.0).round() / 100.0,
-                             "h10": lp.cold.h10.stats}
+                             "h10": lp.cold.h10.stats, "drains": lp.cold.drain_stats()}
                 })
             );
         }

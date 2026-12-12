@@ -69,11 +69,6 @@ fn outcomes() {
         let t = trace::run(&case);
         let o = &t["outcome"];
         let slug = case.meta.slug;
-        if slug == "planned_drain" {
-            // Until drains open an expected-zero window (issue #1), the
-            // zeros are flagged; this documents the current behaviour.
-            continue;
-        }
         assert_eq!(o["pass"], true, "case {slug}: {o}");
     }
 }

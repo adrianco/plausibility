@@ -1,6 +1,6 @@
 # Cold path design (M5)
 
-Version 2 · 10 December 2026 · crate `plausibility-memory` (version 1: M5; version 2 adds hazard 10, M6)
+Version 3 · 12 December 2026 · crate `plausibility-memory` (version 1: M5; version 2 adds hazard 10, M6; version 3 adds planned drains and generated absent rules, issue #1, ADR 18)
 
 Non-normative design note for the cold path: what it reads, what it decides, what it publishes, and which ruVector crate does each part. The interface to the hot path is fixed by ADR 8 and by `hot-path.md` section 8 (cold-path flags); nothing here changes hot-path semantics.
 
@@ -36,7 +36,7 @@ The cold path consumes, in stream-time order:
 
 All three cross-signal checks use the same shape: each measurement becomes a node in a `prime-radiant` sheaf graph whose state is the measurement relative to its own learned baseline, and related measurements are joined by edges. A change shared by related signals (diurnal load, a real outage) leaves edge residuals small; a change in one signal alone makes every edge around it incoherent. A signal is flagged only when it is the odd one out: its edges are incoherent and its neighbours agree with each other. Baselines learn only while a signal is coherent, so a persistent fault is not absorbed into the baseline.
 
-- **Hazard 2, zeroed.** Gauges only (counters reset to zero legitimately at a declared epoch; deltas are often zero). Node state `v / baseline`. A gauge is zeroed when it reads exactly 0 for at least two consecutive samples, its baseline is established (at least 8 non-zero samples, under 5 % zeros), and the mean energy of its edges to non-zero neighbours is at least 0.5 with at least two such neighbours. Neighbours (from the topology graph): other gauges of the same component and zone, gauges of components it `calls` or is called by in the same zone, and the same metric in other zones.
+- **Hazard 2, zeroed.** Gauges only (counters reset to zero legitimately at a declared epoch; deltas are often zero). Node state `v / baseline`. A gauge is zeroed when it reads exactly 0 for at least two consecutive samples, its baseline is established (at least 8 non-zero samples, under 5 % zeros), and the mean energy of its edges to non-zero neighbours is at least 0.5 with at least two such neighbours. Neighbours (from the topology graph): other gauges of the same component and zone, and flow gauges (`throughput_rps`, `load_rps`) of components it `calls` or is called by in the same zone; at least one of them must be a non-zero flow. Not the same metric in other zones: a zone whose traffic was shifted away reads zero everywhere, rightly (version 2 of this note listed other zones; the code never used them, and ADR 18 keeps the code's rule).
 - **Hazard 9, coordination.** Two checks. *Values:* node state `log10(v / baseline)` for every positive gauge reading (cumulative counters are excluded: their levels differ by start time and reset at restarts); edges join the same metric of the same component across zones and pods. A series is flagged when all its peer edges differ by at least one decade (a unit or scale mismatch) while at least one pair of its peers agrees. *Metadata:* a series whose agent version, schema version or unit differs from the majority of its peers is flagged.
 - **Hazard 4, corrupted (cold part).** Redundant measures of the same flow through a component in a zone: the rate of `requests_total` (over at least 10 s), the component's `throughput_rps`, and the upstream component's `throughput_rps`. Node state `log10(rate / baseline)`. The odd one out by more than 0.1 decade (26 %) is flagged. The hot path already flags bounds, steps, NaN and future timestamps.
 
@@ -56,7 +56,7 @@ A stuck series gets `DEGRADATION` (the sensor has stopped tracking what it measu
 
 On the scenarios in "Results" (11 scenarios × 5 seeds) the check changes nothing: detections and false-positive counts are identical with and without it (12 December 2026). On basic-simulation case 11 it flags `COORDINATION` from the relabel and `DEGRADATION` 10 s after the freeze.
 
-Measured on the same day, slow-leak's false-positive count is 586 samples (3.75e-4) with or without the stuck check, and also on the code before it (`934dd72`), not the 68 recorded under "Hazard 10" below; that figure predates a later change and has not been re-derived.
+Measured on the same day, slow-leak's false-positive count is 586 samples (3.75e-4) with or without the stuck check, and also on the code before it (`934dd72`), not the 68 recorded under "Hazard 10" below; the cause of that difference has not been investigated.
 
 ## Restart gaps
 
@@ -64,6 +64,79 @@ The hot path cannot clear a flag the cold path dislikes, so restart gaps are han
 
 1. **Prevention (configuration).** When a deploy is announced (`rolling_deploy` at its start, or a `deploy` action or `process_restart` at the moment the process stops), the cold path republishes the affected series with `stale_factor` raised so that `stale_factor × expected_interval ≥ 15 s + 2 × expected_interval`, for the planned rollout window plus 15 s. Only configuration changes; the hot path's rules do not. The cost is that a genuinely missing series of the deploying component is detected up to 15 s later during the rollout.
 2. **Explanation.** Every `missing` record that still occurs is matched against a `SequenceMonitor` (`stop → resume`, deadline 15 s + 2 intervals) opened for the series at the stop. A gap whose series resumed within the deadline is written to `explanations.jsonl` as explained by that event; a gap the monitor reports as an `Absence` is left unexplained (a real outage during a deploy).
+
+## Planned drains
+
+A planned drain to zero is announced as a control action, like a deploy. It opens an expected-zero window on its target's series (`drain.rs`, ADR 18).
+
+### Action format
+
+The window is driven only by `TruthRecord::Action` records, which reach the cold path through `Context` as `Ctx::Control` at `at_ns`. A simulation can therefore open and close windows with hand-written truth records passed to `ClosedLoop::new` (or `ColdPath::new`), with no other input:
+
+```json
+{"kind":"action","controller":"operator","action":"shift_traffic","target":"payment.a","at_ns":800000000000,"params":{"weight":0.0,"deadline_s":900}}
+{"kind":"action","controller":"operator","action":"restore_traffic","target":"payment.a","at_ns":1100000000000,"params":{"weight":1.0}}
+```
+
+| Field | Values |
+| --- | --- |
+| `controller` | Any real controller. `chaos` (the simulator's fault injector) is never read. |
+| `action` (opens) | `shift_traffic` when `params.weight` is absent or ≤ 0 (a partial shift opens nothing); `scale_to_zero`; `scale_in` with `params.replicas` (or `params.to`) ≤ 0 |
+| `action` (closes) | `restore_traffic` closes any open window on the target; `scale_out` closes only scale-to-zero windows |
+| `target` | `zone.<zone>` for the whole zone, or `<component>.<zone>` for one service. A zone restore also closes service windows in that zone. |
+| `params.deadline_s` | Restore deadline in seconds after the open (default 7200 s, the contracts' `shift_traffic` `max_duration_s`) |
+
+A repeated open of a target that is already open is the same drain.
+
+### What the window does
+
+The window's series are the target's series. For a single service, they also include the series of components it alone calls in its zone (draining `fraud.c` also empties `payment.c`). Its peers are the other zones' series, which take the moved traffic.
+
+- **Explained flags.** `ZEROED`, `COORDINATION` and flow `CORRUPT` on the window's series are not published while it is open, nor for `drain_settle_ns` (30 s) after the restore. Flow `CORRUPT` stays unpublished until `flow_relearn_ns + 2 × rate_window_ns` (200 s) after the restore. On peers, flow `CORRUPT` is not published for 200 s after the open and after the restore. Each flag episode is written once to `explanations.jsonl` with `verdict: "explained"` and `cause_action` (`"shift_traffic payment.a"`), as restart gaps are. The checks keep running, and baselines are not reset.
+- **Step to zero and back.** While the drain explains a series (open, or within `drain_settle_ns` after the restore), the published table sets that series' `max_step` to +inf. The step to zero and the step back would otherwise be hot-path `CORRUPT` (a gauge moving further than `max_step` in one reading); the range bounds still apply. Found with the basic simulation's case 12 (ADR 17).
+- **Gaps.** A `missing` record of a window's series that no restart explains is written as explained by the drain.
+- **Staleness.** For a scale-to-zero window, the target's `stale_factor` is raised to cover the window up to its declared deadline. Past the deadline, `MISSING` is raised again. If the host retires the series (its pods are gone), a later sample starts it again in the cold path, as in the hot path.
+- **Zero counts.** Zero readings and samples counted while drained are discarded at the restore, so a drain does not disable hazard 2 on the series for hours afterwards.
+- **Forgotten drains.** Each window runs a `ruvector-perception` `SequenceMonitor` (`drain -> restore`, the declared deadline). An overdue restore is reported as an absence: the window's `overdue_ns` is set, a record with `record: "drain"`, `verdict: "overdue"` is written to `explanations.jsonl`, and the overdue gauge goes to 1. The flags stay explained, because the target is still drained; the alert is about the missing restore.
+- **Read-only access.** `ColdPath::drain_windows()` returns every window in order (`target`, `zone`, `component`, `series`, `peers`, `opened_ns`, `closed_ns`, `deadline_ns`, `overdue_ns`). `ColdPath::in_drain_window(series, now)` says whether a series is the target of a window open at `now`. `ColdPath::drain_gauges(now)`, `drain_exposition(now)` and `drain_stats()` cover the gauges and statistics.
+- **Gauges.** `plausibility_drain_active{component,zone}` and `plausibility_drain_overdue{component,zone}` are 0 or 1. A whole-zone drain sets every component of the zone. `plausibility-cold run` writes `drains.jsonl` and `drain-metrics.prom` (the gauges at the end of the run). `--no-drain-policy` raises the flags instead of explaining them; windows, gauges and the monitor still run.
+
+### Generated absent rules
+
+`plausibility-control rules --contracts contracts/sim --scenario scenarios/clean-run.toml --out deploy/prometheus/rules/plausibility-absent.yml` expands each contract signal (`{component}` and `*` as globs; non-metric reads such as `dashboard:payments` skipped) over the declared topology. Per-pod series are left out. It writes:
+
+| Alert | Expression | `for` |
+| --- | --- | --- |
+| `PlausibilitySignalAbsent` (33) | `absent_over_time({__name__=~"<name>(_[a-z]+)?",zone="z"}[max(3 intervals, 60 s)]) unless on(zone) (max by (zone) (plausibility_drain_active{component="c",zone="z"}) == 1)` | 60 s |
+| `PlausibilityCanaryAbsent` (3) | `absent_over_time` of each zone's `canary.value` | 60 s |
+| `PlausibilityFilterDown` | `absent(otelcol_processor_plausibility_samples{signal="metrics"})` | 60 s |
+| `PlausibilityDrainOverdue` | `max by (component, zone) (plausibility_drain_overdue) == 1` | 60 s |
+| `PlausibilityDrainTooLong` | `max by (component, zone) (plausibility_drain_active) == 1` | 7200 s |
+
+With `--test-out`, it also writes a `promtool test rules` file for a simulated run. The input series are the expected series sampled every 15 s: present from a sample until a `missing` record or a retire (the Collector's staleness marker), plus the cold path's drain gauges. At each `--eval` or `--expect` time, exactly the expected alerts must fire. `deploy/check.sh` (and `deploy/check.sh --rules-only`) checks the committed rules against the generator, runs `promtool check rules`, and runs these tests for the three scenarios below.
+
+The Collector processor emits a `NoRecordedValue` point on a series' exported points when `MISSING` fires (`stale_markers`, default on), so Prometheus drops it at once instead of after the exporter's five-minute `metric_expiration`.
+
+### Results (5 seeds each, `plausibility-cold assess --seeds 1-5`)
+
+Detection and false-positive samples with the full cold path, default checks. In the "no drain policy" column, `--no-drain-policy` is set: windows are tracked but flags are raised.
+
+| Scenario | Expected | Cold path, drain policy | No drain policy |
+| --- | --- | --- | --- |
+| never-appears | no `MISSING`; absent rules fire | `missing` 0/10 detected by the hot path, as designed; 0 `MISSING` flags; 7 false-positive samples (2.0e-5, one seed's `DEGRADATION` on a log series, as in clean-run) | same |
+| planned-drain | no unexplained flags | 133 (3.8e-4): 83 are `DEGRADATION` value drift on payment latency in the zone that took the moved load (hazard 10 is not among the flags a drain explains; its value baselines are relearned only for the drained component), and 50 are one flow `CORRUPT` in seed 4 outlasting the 200 s settle after the scale-out of `fraud.c`. 0 `ZEROED`, `COORDINATION` or `MISSING` | 4 693 (1.3e-2): `ZEROED` on the drained `payment.a` throughput (the single-service gap the issue names), flow `CORRUPT` after every restore until the relearn, and the scale-to-zero gaps |
+| forgotten-drain | overdue alert | 16 (4.5e-5), `DEGRADATION` on a log series; the overdue absence reported in 5/5 seeds, 600 s after the drain | 1 227 (3.5e-3) |
+| zone-failure-retry-storm | (existing) | zeroed 5/5, too_rapid 10/10; 50 (1.4e-4) | 309 (8.7e-4) |
+
+On `planned-drain`, 5 seeds, the drain explains 115 `CORRUPT`, 11 `ZEROED` and 11 `COORDINATION` episodes and raises none of them. The AI SRE agent's `shift_traffic zone.a` in `zone-failure-retry-storm` is a declared drain too. Its flow transients after the restore (the "flow disagreement after traffic is restored until the 180 s relearn" above) are now explained: 316 false-positive samples become 50 (the base commit, rerun, gives 316). Its zeroed detection is unchanged at 5/5, because the zeroing starts before the agent shifts traffic.
+
+Alerts (`deploy/check.sh --rules-only`, promtool, seed 1):
+
+- **never-appears:** `PlausibilitySignalAbsent{signal="payment.latency_ms",zone="c"}` and `PlausibilityCanaryAbsent{zone="c"}` fire from the first minute (asserted at 600 s and 1700 s), and nothing fires at 30 s.
+- **planned-drain:** nothing fires at 200, 450, 950, 1400, 1450, 1530 or 1750 s. With the drain gauge removed from the rules, three `PlausibilitySignalAbsent` alerts for `fraud.c` fire at 1450 and 1530 s (checked by hand).
+- **forgotten-drain:** nothing at 900 or 1210 s; `PlausibilityDrainOverdue{component="fraud",zone="c"}` at 1500 and 1750 s.
+
+The existing scenarios' numbers in this note are unchanged by this version, rerun on 12 December 2026 with 5 seeds each. That covers detection (zeroed 20/25, coordination 20/20 and 15/15, corrupt 25/25, hazard 10 15/15, 20/20 and 5/5) and false-positive samples: clean-run 14, messy-clean 261, single-zeroed 7, single-coordination 7, canary-version-mismatch 7, single-corrupt 32, single-corrupt-redundant 43, single-degradation 540, pipeline-degradation 13. The one change is zone-failure-retry-storm, 316 to 50, explained above. slow-leak gives 586 here and also at the base commit `934dd72`, not the 68 in the hazard 10 table below. That discrepancy predates this change and is not investigated here.
 
 ## Template clustering
 

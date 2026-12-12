@@ -598,33 +598,8 @@
         "false_flags": [],
         "grace_s": 30,
         "missed": [],
-        "pass": false,
-        "side_effects": [
-          {
-            "first_ns": 120092000000,
-            "flag": "corrupt",
-            "last_ns": 240078000000,
-            "path": "hot",
-            "records": 2,
-            "series": "2"
-          },
-          {
-            "first_ns": 120146000000,
-            "flag": "corrupt",
-            "last_ns": 240147000000,
-            "path": "hot",
-            "records": 2,
-            "series": "5"
-          },
-          {
-            "first_ns": 122091000000,
-            "flag": "zeroed",
-            "last_ns": 240078000000,
-            "path": "cold",
-            "records": 119,
-            "series": "2"
-          }
-        ]
+        "pass": true,
+        "side_effects": []
       }
     }
   ],

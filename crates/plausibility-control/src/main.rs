@@ -34,6 +34,13 @@ USAGE:
         Simulate, filter and score each scenario and seed; print JSON lines and a summary.
   plausibility-control proxy --contracts DIR --tools MAP.json [--signals FILE] [--log FILE] -- CMD [ARGS...]
         MCP proxy on stdio in front of the tool server CMD.
+  plausibility-control rules --contracts DIR (--truth truth.jsonl | --scenario FILE [--seed N]) --out RULES.yml
+        [--test-out TEST.yml --input input.jsonl [--rules-path PATH] [--eval S,S,...]
+         [--expect NAME[:k=v,...]@S]... [--step S]]
+        Write Prometheus alerting rules for the contracts' signals in the declared topology
+        (absent_over_time per signal and zone, suppressed by the drain gauge; canaries; the
+        filter itself; overdue and overlong drains). With --test-out, also a promtool test file
+        for the run: at each eval time exactly the --expect alerts must fire.
   plausibility-control stub-tools
         A stub MCP tool server (scale_service, shift_traffic, restart_service, get_status).
 ";
@@ -279,6 +286,80 @@ fn cmd_proxy(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn sim_records(sc: &Path, seed: u64) -> Result<(Vec<InputRecord>, Vec<TruthRecord>), String> {
+    let sc = Scenario::load(sc)?;
+    let (mut ib, mut tb) = (Vec::new(), Vec::new());
+    plausibility_sim::run(&sc, seed, &mut ib, &mut tb).map_err(|e| e.to_string())?;
+    let input = read_records(&ib[..])
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    let truth = read_records(&tb[..])
+        .collect::<Result<_, _>>()
+        .map_err(|e| e.to_string())?;
+    Ok((input, truth))
+}
+
+fn cmd_rules(args: &[String]) -> Result<(), String> {
+    use plausibility_control::rules;
+    let dir = need(args, "--contracts")?;
+    let contracts = contract::load_dir(Path::new(&dir))?;
+    let (input, truth, source): (Option<Vec<InputRecord>>, Vec<TruthRecord>, String) =
+        match (arg(args, "--truth"), arg(args, "--scenario")) {
+            (Some(t), _) => (
+                None,
+                read_file(&t).map_err(|e| format!("truth: {e}"))?,
+                format!("{dir} and the topology in {t}"),
+            ),
+            (None, Some(sc)) => {
+                let seed: u64 = arg(args, "--seed")
+                    .unwrap_or_else(|| "1".into())
+                    .parse()
+                    .map_err(|_| "bad --seed")?;
+                let (i, t) = sim_records(Path::new(&sc), seed)?;
+                (Some(i), t, format!("{dir} and the topology of {sc}"))
+            }
+            _ => return Err(format!("give --truth or --scenario\n\n{USAGE}")),
+        };
+    let set = rules::plan(&contracts, &truth);
+    let out = need(args, "--out")?;
+    std::fs::write(&out, rules::render(&set, &source)).map_err(|e| format!("{out}: {e}"))?;
+    eprintln!(
+        "plausibility-control rules: {} signal rules, {} canary rules -> {out}",
+        set.signals.len(),
+        set.canaries.len()
+    );
+    if let Some(test_out) = arg(args, "--test-out") {
+        let input = match (input, arg(args, "--input")) {
+            (_, Some(p)) => read_file(&p).map_err(|e| format!("input: {e}"))?,
+            (Some(i), None) => i,
+            (None, None) => return Err("--test-out needs --input or --scenario".into()),
+        };
+        let expects = args
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| *a == "--expect")
+            .filter_map(|(i, _)| args.get(i + 1))
+            .map(|s| rules::parse_expect(s))
+            .collect::<Result<Vec<_>, _>>()?;
+        let evals = arg(args, "--eval")
+            .map(|s| {
+                s.split(',')
+                    .map(|x| x.parse::<u64>().map_err(|_| format!("bad --eval {s}")))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()?
+            .unwrap_or_default();
+        let step: u64 = arg(args, "--step")
+            .unwrap_or_else(|| "15".into())
+            .parse()
+            .map_err(|_| "bad --step")?;
+        let rules_path = arg(args, "--rules-path").unwrap_or_else(|| out.clone());
+        let text = rules::test_file(&set, &rules_path, &input, &truth, &expects, &evals, step)?;
+        std::fs::write(&test_out, text).map_err(|e| format!("{test_out}: {e}"))?;
+    }
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let r = match args.first().map(String::as_str) {
@@ -287,6 +368,7 @@ fn main() -> ExitCode {
         Some("run") => cmd_run(&args),
         Some("assess") => cmd_assess(&args),
         Some("proxy") => cmd_proxy(&args),
+        Some("rules") => cmd_rules(&args),
         Some("stub-tools") => {
             let stdin = std::io::stdin();
             proxy::stub_tools(stdin.lock(), std::io::stdout());

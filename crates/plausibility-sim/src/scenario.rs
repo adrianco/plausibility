@@ -22,6 +22,14 @@
 //! start_s = 600
 //! duration_s = 300
 //!
+//! [[drain]]                 # planned drain (declared shift_traffic / restore_traffic)
+//! zone = "a"
+//! component = "payment"     # absent: evacuate the whole zone
+//! start_s = 600
+//! duration_s = 300          # absent: never restored (a forgotten drain)
+//! deadline_s = 900          # declared restore deadline (params.deadline_s)
+//! scale_to_zero = false     # true: scale_to_zero / scale_out; the component's series stop
+//!
 //! [[control]]               # control and model hazards
 //! kind = "conflicting_action"   # conflicting_action | stale_runbook | wrong_bottleneck | model_* (see CONTROL_KINDS)
 //! zone = "b"
@@ -120,6 +128,10 @@ pub struct Scenario {
     pub faults: Vec<FaultSpec>,
     #[serde(default, rename = "control")]
     pub controls: Vec<ControlSpec>,
+    /// Planned drains, announced by the operator (docs/spec/cold-path.md,
+    /// "Planned drains").
+    #[serde(default, rename = "drain")]
+    pub drains: Vec<DrainSpec>,
     /// Benign-but-messy behaviour of real systems (all off by default).
     #[serde(default)]
     pub messy: Messy,
@@ -288,6 +300,27 @@ pub struct ControlSpec {
     pub duration_s: f64,
 }
 
+/// A planned drain: the operator announces `shift_traffic` on `zone.<zone>`
+/// (whole zone) or `<component>.<zone>` (one service, whose upstream keeps
+/// its traffic and sends it to the other zones), and `restore_traffic` after
+/// `duration_s` (never, when absent).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DrainSpec {
+    pub zone: String,
+    #[serde(default)]
+    pub component: Option<String>,
+    pub start_s: f64,
+    #[serde(default)]
+    pub duration_s: Option<f64>,
+    #[serde(default)]
+    pub deadline_s: Option<f64>,
+    /// Scale the component to zero instead (`scale_to_zero`, restored by
+    /// `scale_out`): its series stop reporting while drained.
+    #[serde(default)]
+    pub scale_to_zero: bool,
+}
+
 pub fn secs(s: f64) -> i64 {
     (s * 1e9).round() as i64
 }
@@ -358,6 +391,28 @@ impl Scenario {
                 "zone_failure" | "capacity_loss" | "slow_dependency" | "load_surge"
             ) {
                 return Err(format!("unknown fault kind {}", f.kind));
+            }
+        }
+        for d in &self.drains {
+            if !["a", "b", "c"].contains(&d.zone.as_str()) {
+                return Err(format!("drain: unknown zone {}", d.zone));
+            }
+            match d.component.as_deref() {
+                None | Some("fraud" | "payment") => {}
+                Some(c) => {
+                    return Err(format!(
+                        "drain: component {c} cannot be drained alone (fraud or payment; drain the zone instead)"
+                    ));
+                }
+            }
+            if d.scale_to_zero && d.component.is_none() {
+                return Err("drain: scale_to_zero needs a component".into());
+            }
+            if d.start_s < 0.0
+                || d.duration_s.is_some_and(|x| x <= 0.0)
+                || d.deadline_s.is_some_and(|x| x <= 0.0)
+            {
+                return Err("drain: bad interval".into());
             }
         }
         for c in &self.controls {

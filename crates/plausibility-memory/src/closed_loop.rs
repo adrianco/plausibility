@@ -168,7 +168,7 @@ impl ClosedLoop {
                 self.hot(r, sink)?;
             }
             InputRecord::Retire { series } => {
-                self.cold.retire(series.0);
+                self.cold.retire_at(series.0, self.now);
                 sink.input(r);
                 self.hot(r, sink)?;
             }
@@ -188,6 +188,11 @@ impl ClosedLoop {
     /// Start of the next micro-batch, once time has started.
     pub fn next_boundary(&self) -> Option<i64> {
         self.next_boundary
+    }
+
+    /// Stream time reached so far.
+    pub fn now(&self) -> i64 {
+        self.now
     }
 
     /// Finish the run (after the input's `flush`).

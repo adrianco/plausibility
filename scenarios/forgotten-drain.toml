@@ -1,0 +1,9 @@
+name = "forgotten-drain"
+description = "Issue #1: the operator drains fraud in zone c (shift_traffic fraud.c, restore deadline 600 s) at 600 s and never restores it. Expect the drain explained until its deadline, then the overdue alert (an absence of the restore)."
+duration_s = 1800
+
+[[drain]]
+zone = "c"
+component = "fraud"
+start_s = 600
+deadline_s = 600
