@@ -40,7 +40,11 @@ fn lag_ms(lag: i64) -> u32 {
         0
     } else {
         let ms = lag / 1_000_000; // lag > 0: truncation == floor
-        if ms > u32::MAX as i64 { u32::MAX } else { ms as u32 }
+        if ms > u32::MAX as i64 {
+            u32::MAX
+        } else {
+            ms as u32
+        }
     }
 }
 
@@ -241,7 +245,10 @@ impl Filter {
         let current = self.table.version();
         if table.version() <= current {
             self.rejected_tables = self.rejected_tables.saturating_add(1);
-            return Err(PublishError::StaleVersion { current, offered: table.version() });
+            return Err(PublishError::StaleVersion {
+                current,
+                offered: table.version(),
+            });
         }
         self.table = table;
         Ok(())
@@ -305,7 +312,16 @@ impl Filter {
 /// Verdict with cold-path bits applied at emission (section 8).
 #[inline]
 #[allow(clippy::too_many_arguments)]
-fn verdict(t: &ThresholdTable, e: &SeriesEntry, now: i64, f: u16, action: Action, suppressed: u32, lag: u32, rung: Rung) -> Verdict {
+fn verdict(
+    t: &ThresholdTable,
+    e: &SeriesEntry,
+    now: i64,
+    f: u16,
+    action: Action,
+    suppressed: u32,
+    lag: u32,
+    rung: Rung,
+) -> Verdict {
     let f = f | t.cold_bits(e, now);
     Verdict {
         confidence: confidence(f),
@@ -322,13 +338,23 @@ fn verdict(t: &ThresholdTable, e: &SeriesEntry, now: i64, f: u16, action: Action
 #[inline]
 fn suppressed_of(count: u64) -> u32 {
     let s = count.saturating_sub(1);
-    if s > u32::MAX as u64 { u32::MAX } else { s as u32 }
+    if s > u32::MAX as u64 {
+        u32::MAX
+    } else {
+        s as u32
+    }
 }
 
 impl Core {
     /// Index of the series, creating it if absent; None if the table is full.
     #[inline]
-    fn find_or_create(&mut self, id: u64, arrival: i64, cfg: &SeriesConfig, max_series: usize) -> Option<usize> {
+    fn find_or_create(
+        &mut self,
+        id: u64,
+        arrival: i64,
+        cfg: &SeriesConfig,
+        max_series: usize,
+    ) -> Option<usize> {
         let mut h = mix(id) as usize & self.mask;
         // At most half the slots are used, so an empty slot ends every probe.
         for _ in 0..self.index.len() {
@@ -357,7 +383,8 @@ impl Core {
             last_value: f64::NAN,
             interval_ewma_ns: cfg.expected_interval_ns,
             lag_ewma_ns: 0,
-            deadline_ns: arrival.saturating_add(sat_mul(cfg.expected_interval_ns, cfg.stale_factor)),
+            deadline_ns: arrival
+                .saturating_add(sat_mul(cfg.expected_interval_ns, cfg.stale_factor)),
             window_start_ns: floor_to(arrival, cfg.window_ns),
             window_count: 0,
             prev_window_count: 0,
@@ -368,7 +395,15 @@ impl Core {
             rung: Rung::Pass,
             pending: Pending::None,
             summary: 0,
-            run: RunAcc { value: 0.0, count: 0, first_ns: 0, last_ns: 0, flags: 0, lag_ms: 0, rung: Rung::Pass },
+            run: RunAcc {
+                value: 0.0,
+                count: 0,
+                first_ns: 0,
+                last_ns: 0,
+                flags: 0,
+                lag_ms: 0,
+                rung: Rung::Pass,
+            },
             held_flags: 0,
             held_value: f64::NAN,
             held_first_ns: 0,
@@ -421,7 +456,11 @@ impl Core {
             }
             let ideal = mix(k) as usize & mask;
             // The entry at j may stay iff its ideal slot lies cyclically in (i, j].
-            let stays = if i <= j { i < ideal && ideal <= j } else { i < ideal || ideal <= j };
+            let stays = if i <= j {
+                i < ideal && ideal <= j
+            } else {
+                i < ideal || ideal <= j
+            };
             if !stays {
                 self.index[i] = [k, v];
                 self.index[j] = [0, 0];
@@ -459,7 +498,12 @@ impl Core {
             None => {
                 self.overflow_series = self.overflow_series.saturating_add(1);
                 let f = flags::UNCHECKED;
-                out.trace(&Trace { series: s.series, value: s.value, flags: f, disposition: Disposition::Emitted });
+                out.trace(&Trace {
+                    series: s.series,
+                    value: s.value,
+                    flags: f,
+                    disposition: Disposition::Emitted,
+                });
                 let v = Verdict {
                     confidence: confidence(f),
                     action: Action::Pass,
@@ -470,7 +514,10 @@ impl Core {
                     rung: Rung::Pass,
                     threshold_version: t.version(),
                 };
-                out.emit(&Record::Sample { sample: *s, verdict: v });
+                out.emit(&Record::Sample {
+                    sample: *s,
+                    verdict: v,
+                });
                 return;
             }
         };
@@ -484,7 +531,15 @@ impl Core {
     /// window count and escalation. Returns the series' window count.
     /// (Split from `observe` so that Kani can verify each phase separately.)
     #[inline(always)]
-    fn window_step<S: Sink + ?Sized>(&mut self, i: usize, t: &ThresholdTable, entry: &SeriesEntry, cfg: &SeriesConfig, arrival: i64, out: &mut S) -> u32 {
+    fn window_step<S: Sink + ?Sized>(
+        &mut self,
+        i: usize,
+        t: &ThresholdTable,
+        entry: &SeriesEntry,
+        cfg: &SeriesConfig,
+        arrival: i64,
+        out: &mut S,
+    ) -> u32 {
         // Section 7.1: window roll, before checks.
         let w = cfg.window_ns;
         let ws = self.series[i].window_start_ns;
@@ -492,7 +547,11 @@ impl Core {
             let new_start = floor_to(arrival, w);
             {
                 let sr = &mut self.series[i];
-                sr.prev_window_count = if new_start == ws.saturating_add(w) { sr.window_count } else { 0 };
+                sr.prev_window_count = if new_start == ws.saturating_add(w) {
+                    sr.window_count
+                } else {
+                    0
+                };
                 sr.window_count = 0;
                 sr.window_start_ns = new_start;
             }
@@ -533,7 +592,16 @@ impl Core {
     /// the lag in milliseconds.
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    fn check_update(&mut self, i: usize, t: &ThresholdTable, s: &Sample, cfg: &SeriesConfig, arrival: i64, lag: i64, wc: u32) -> (u16, u32) {
+    fn check_update(
+        &mut self,
+        i: usize,
+        t: &ThresholdTable,
+        s: &Sample,
+        cfg: &SeriesConfig,
+        arrival: i64,
+        lag: i64,
+        wc: u32,
+    ) -> (u16, u32) {
         // Step 3: flags against the state before this sample.
         let sr = &mut self.series[i];
         let v = s.value;
@@ -547,12 +615,15 @@ impl Core {
         }
         // 6.4 out of order (first: 6.2 depends on it)
         // 6.1a counter epochs
-        let epoch_change = s.start_ns != 0 && sr.last_start_ns != 0 && s.start_ns > sr.last_start_ns;
+        let epoch_change =
+            s.start_ns != 0 && sr.last_start_ns != 0 && s.start_ns > sr.last_start_ns;
         let old_epoch = s.start_ns != 0 && sr.last_start_ns != 0 && s.start_ns < sr.last_start_ns;
         let ooo = (s.seq != 0 && sr.last_seq != 0 && s.seq <= sr.last_seq && !epoch_change)
             || old_epoch
             || s.event_ns < sr.last_event_ns
-            || (s.event_ns == sr.last_event_ns && sr.has_value && v.to_bits() == sr.last_value.to_bits());
+            || (s.event_ns == sr.last_event_ns
+                && sr.has_value
+                && v.to_bits() == sr.last_value.to_bits());
         if ooo {
             f |= flags::OUT_OF_ORDER;
         }
@@ -560,7 +631,8 @@ impl Core {
         if v > cfg.max
             || (v == f64::INFINITY && cfg.max.is_finite())
             || (v == f64::NEG_INFINITY && cfg.min.is_finite())
-            || (cfg.kind == Kind::Counter && ((sr.has_value && v < sr.last_value && !ooo && !epoch_change) || v < 0.0))
+            || (cfg.kind == Kind::Counter
+                && ((sr.has_value && v < sr.last_value && !ooo && !epoch_change) || v < 0.0))
         {
             f |= flags::OVERFLOW;
         }
@@ -581,7 +653,12 @@ impl Core {
             f |= flags::TOO_RAPID;
         }
         // 6.7 delayed
-        if warm && lag > cfg.lag_floor_ns.max(sat_mul(sr.lag_ewma_ns, cfg.lag_factor)) {
+        if warm
+            && lag
+                > cfg
+                    .lag_floor_ns
+                    .max(sat_mul(sr.lag_ewma_ns, cfg.lag_factor))
+        {
             f |= flags::DELAYED;
         }
 
@@ -633,38 +710,83 @@ impl Core {
     /// Cold bits are applied at emission (`verdict`).
     #[inline(always)]
     #[allow(clippy::too_many_arguments)]
-    fn ladder<S: Sink + ?Sized>(&mut self, i: usize, t: &ThresholdTable, entry: &SeriesEntry, cfg: &SeriesConfig, s: &Sample, f: u16, lms: u32, arrival: i64, now: i64, out: &mut S) {
+    fn ladder<S: Sink + ?Sized>(
+        &mut self,
+        i: usize,
+        t: &ThresholdTable,
+        entry: &SeriesEntry,
+        cfg: &SeriesConfig,
+        s: &Sample,
+        f: u16,
+        lms: u32,
+        arrival: i64,
+        now: i64,
+        out: &mut S,
+    ) {
         let v = s.value;
         let rung = self.series[i].rung;
         let id = self.series[i].id;
         match rung {
             Rung::Pass => {
-                out.trace(&Trace { series: id, value: v, flags: f, disposition: Disposition::Emitted });
+                out.trace(&Trace {
+                    series: id,
+                    value: v,
+                    flags: f,
+                    disposition: Disposition::Emitted,
+                });
                 let sr = &mut self.series[i];
                 let held = sr.held_suppressed; // zero except at the sample rung
                 let hf = sr.held_flags;
                 sr.held_suppressed = 0;
                 sr.held_flags = 0;
                 let vf = f | hf | t.cold_bits(entry, now);
-                let action = if vf & flags::HAZARDS != 0 { Action::Annotate } else { Action::Pass };
+                let action = if vf & flags::HAZARDS != 0 {
+                    Action::Annotate
+                } else {
+                    Action::Pass
+                };
                 let vd = verdict(t, entry, now, vf, action, held, lms, rung);
-                out.emit(&Record::Sample { sample: *s, verdict: vd });
+                out.emit(&Record::Sample {
+                    sample: *s,
+                    verdict: vd,
+                });
             }
             Rung::Dedup => {
                 let sr = &mut self.series[i];
                 // Size limit (7.3): a run at u32::MAX samples is flushed before this one.
-                if sr.pending == Pending::Run && sr.run.value.to_bits() == v.to_bits() && sr.run.count < u32::MAX as u64 {
-                    out.trace(&Trace { series: id, value: v, flags: f, disposition: Disposition::Pending });
+                if sr.pending == Pending::Run
+                    && sr.run.value.to_bits() == v.to_bits()
+                    && sr.run.count < u32::MAX as u64
+                {
+                    out.trace(&Trace {
+                        series: id,
+                        value: v,
+                        flags: f,
+                        disposition: Disposition::Pending,
+                    });
                     sr.run.count = sr.run.count.saturating_add(1);
                     sr.run.last_ns = arrival;
                     sr.run.flags |= f;
                     sr.run.lag_ms = lms;
                 } else {
                     self.flush_pending(i, t, entry, out);
-                    out.trace(&Trace { series: id, value: v, flags: f, disposition: Disposition::Pending });
+                    out.trace(&Trace {
+                        series: id,
+                        value: v,
+                        flags: f,
+                        disposition: Disposition::Pending,
+                    });
                     let sr = &mut self.series[i];
                     sr.pending = Pending::Run;
-                    sr.run = RunAcc { value: v, count: 1, first_ns: arrival, last_ns: arrival, flags: f, lag_ms: lms, rung };
+                    sr.run = RunAcc {
+                        value: v,
+                        count: 1,
+                        first_ns: arrival,
+                        last_ns: arrival,
+                        flags: f,
+                        lag_ms: lms,
+                        rung,
+                    };
                 }
             }
             Rung::Summarise => {
@@ -674,7 +796,12 @@ impl Core {
                     // A run (rung change) or a summary at the size limit (7.3) is flushed first.
                     self.flush_pending(i, t, entry, out);
                 }
-                out.trace(&Trace { series: id, value: v, flags: f, disposition: Disposition::Pending });
+                out.trace(&Trace {
+                    series: id,
+                    value: v,
+                    flags: f,
+                    disposition: Disposition::Pending,
+                });
                 if self.series[i].pending == Pending::None {
                     let acc = SummaryAcc {
                         count: 0,
@@ -731,9 +858,17 @@ impl Core {
                     let hf = sr.held_flags;
                     sr.held_suppressed = 0;
                     sr.held_flags = 0;
-                    out.trace(&Trace { series: id, value: v, flags: f, disposition: Disposition::Emitted });
+                    out.trace(&Trace {
+                        series: id,
+                        value: v,
+                        flags: f,
+                        disposition: Disposition::Emitted,
+                    });
                     let vd = verdict(t, entry, now, f | hf, Action::Sample, held, lms, rung);
-                    out.emit(&Record::Sample { sample: *s, verdict: vd });
+                    out.emit(&Record::Sample {
+                        sample: *s,
+                        verdict: vd,
+                    });
                 } else {
                     if sr.held_suppressed == u32::MAX {
                         // Emit the held run early so the count never saturates.
@@ -748,14 +883,25 @@ impl Core {
                     sr.held_value = v;
                     sr.held_last_ns = arrival;
                     sr.held_lag_ms = lms;
-                    out.trace(&Trace { series: id, value: v, flags: f, disposition: Disposition::Held });
+                    out.trace(&Trace {
+                        series: id,
+                        value: v,
+                        flags: f,
+                        disposition: Disposition::Held,
+                    });
                 }
             }
         }
     }
 
     /// Emit and clear the pending run or summary of series `i` (section 7.5).
-    fn flush_pending<S: Sink + ?Sized>(&mut self, i: usize, t: &ThresholdTable, e: &SeriesEntry, out: &mut S) {
+    fn flush_pending<S: Sink + ?Sized>(
+        &mut self,
+        i: usize,
+        t: &ThresholdTable,
+        e: &SeriesEntry,
+        out: &mut S,
+    ) {
         let now = self.now;
         let sr = &mut self.series[i];
         match sr.pending {
@@ -763,7 +909,16 @@ impl Core {
             Pending::Run => {
                 sr.pending = Pending::None;
                 let r = sr.run;
-                let vd = verdict(t, e, now, r.flags | flags::SUMMARISED, Action::Dedup, suppressed_of(r.count), r.lag_ms, r.rung);
+                let vd = verdict(
+                    t,
+                    e,
+                    now,
+                    r.flags | flags::SUMMARISED,
+                    Action::Dedup,
+                    suppressed_of(r.count),
+                    r.lag_ms,
+                    r.rung,
+                );
                 out.emit(&Record::Run(RunRecord {
                     series: sr.id,
                     value: r.value,
@@ -777,7 +932,16 @@ impl Core {
                 sr.pending = Pending::None;
                 let k = sr.summary;
                 let a = &self.summaries[k as usize];
-                let vd = verdict(t, e, now, a.flags | flags::SUMMARISED, Action::Summarise, suppressed_of(a.count), a.lag_ms, a.rung);
+                let vd = verdict(
+                    t,
+                    e,
+                    now,
+                    a.flags | flags::SUMMARISED,
+                    Action::Summarise,
+                    suppressed_of(a.count),
+                    a.lag_ms,
+                    a.rung,
+                );
                 out.emit(&Record::Summary(SummaryRecord {
                     series: sr.id,
                     count: a.count,
@@ -796,7 +960,13 @@ impl Core {
     }
 
     /// Emit the held run of series `i` if `held_suppressed > 0` (section 4, Held run).
-    fn flush_held<S: Sink + ?Sized>(&mut self, i: usize, t: &ThresholdTable, e: &SeriesEntry, out: &mut S) {
+    fn flush_held<S: Sink + ?Sized>(
+        &mut self,
+        i: usize,
+        t: &ThresholdTable,
+        e: &SeriesEntry,
+        out: &mut S,
+    ) {
         let now = self.now;
         let sr = &mut self.series[i];
         let n = sr.held_suppressed;
@@ -806,7 +976,16 @@ impl Core {
         let hf = sr.held_flags;
         sr.held_suppressed = 0;
         sr.held_flags = 0;
-        let vd = verdict(t, e, now, hf | flags::SUMMARISED, Action::Sample, n - 1, sr.held_lag_ms, Rung::Sample);
+        let vd = verdict(
+            t,
+            e,
+            now,
+            hf | flags::SUMMARISED,
+            Action::Sample,
+            n - 1,
+            sr.held_lag_ms,
+            Rung::Sample,
+        );
         out.emit(&Record::Run(RunRecord {
             series: sr.id,
             value: sr.held_value,
@@ -841,14 +1020,20 @@ impl Core {
             let sr = &mut self.series[i];
             sr.missing_reported = true;
             let vd = verdict(t, e, now, flags::MISSING, Action::Missing, 0, 0, sr.rung);
-            out.emit(&Record::Missing(MissingRecord { series: sr.id, deadline_ns: d, verdict: vd }));
+            out.emit(&Record::Missing(MissingRecord {
+                series: sr.id,
+                deadline_ns: d,
+                verdict: vd,
+            }));
         }
     }
 
     /// Section 2.2a: flush pending and held run, then delete the series'
     /// state, index entry and staleness entry. No `Missing`.
     fn retire<S: Sink + ?Sized>(&mut self, t: &ThresholdTable, id: u64, out: &mut S) {
-        let Some(i) = self.index_remove(id) else { return };
+        let Some(i) = self.index_remove(id) else {
+            return;
+        };
         let e = t.lookup(id);
         self.flush_pending(i, t, e, out);
         self.flush_held(i, t, e, out);
@@ -893,8 +1078,18 @@ mod tests {
     use alloc::vec::Vec;
 
     fn filter(budget: u32) -> Filter {
-        let c = SeriesConfig { budget, window_ns: 1_000_000_000_000, expected_interval_ns: 1_000_000_000_000, ..SeriesConfig::default() };
-        Filter::new(Arc::new(ThresholdTable::builder(1).default_config(c).build().unwrap()))
+        let c = SeriesConfig {
+            budget,
+            window_ns: 1_000_000_000_000,
+            expected_interval_ns: 1_000_000_000_000,
+            ..SeriesConfig::default()
+        };
+        Filter::new(Arc::new(
+            ThresholdTable::builder(1)
+                .default_config(c)
+                .build()
+                .unwrap(),
+        ))
     }
 
     #[test]
@@ -908,7 +1103,10 @@ mod tests {
         f.observe(&Sample::new(1, 2, 2, 0, 1.0), &mut out);
         assert_eq!(out.len(), 1);
         let Record::Run(r) = out[0] else { panic!() };
-        assert_eq!((r.count, r.verdict.suppressed), (u32::MAX as u64, u32::MAX - 1));
+        assert_eq!(
+            (r.count, r.verdict.suppressed),
+            (u32::MAX as u64, u32::MAX - 1)
+        );
         f.flush(&mut out);
         assert!(matches!(out[1], Record::Run(RunRecord { count: 1, .. })));
     }
@@ -925,7 +1123,9 @@ mod tests {
         out.clear();
         f.observe(&Sample::new(1, 5, 5, 0, 9.0), &mut out);
         assert_eq!(out.len(), 1);
-        assert!(matches!(out[0], Record::Summary(SummaryRecord { count, .. }) if count == u32::MAX as u64));
+        assert!(
+            matches!(out[0], Record::Summary(SummaryRecord { count, .. }) if count == u32::MAX as u64)
+        );
     }
 
     #[test]
@@ -943,7 +1143,10 @@ mod tests {
         f.observe(&Sample::new(1, 20, 20, 0, 1.0), &mut out);
         assert_eq!(out.len(), 1, "held run emitted before the drop");
         let Record::Run(r) = out[0] else { panic!() };
-        assert_eq!((r.count, r.verdict.action), (u32::MAX as u64, Action::Sample));
+        assert_eq!(
+            (r.count, r.verdict.action),
+            (u32::MAX as u64, Action::Sample)
+        );
         assert_eq!(f.core.series[0].held_suppressed, 1);
         assert_eq!(f.core.series[0].sample_counter, 0);
     }

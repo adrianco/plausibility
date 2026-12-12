@@ -324,9 +324,15 @@ pub enum ServerMsg {
     Health(Health),
     State(State),
     /// The browser must clear its run data (sent before a seek's fast-forward).
-    Reset { t: i64 },
-    End { t: i64 },
-    Error { message: String },
+    Reset {
+        t: i64,
+    },
+    End {
+        t: i64,
+    },
+    Error {
+        message: String,
+    },
 }
 
 /// Browser to server.
@@ -344,5 +350,9 @@ pub const MIN_SPEED: f64 = 0.1;
 pub const MAX_SPEED: f64 = 10_000.0;
 
 pub fn clamp_speed(f: f64) -> f64 {
-    if f.is_finite() { f.clamp(MIN_SPEED, MAX_SPEED) } else { 1.0 }
+    if f.is_finite() {
+        f.clamp(MIN_SPEED, MAX_SPEED)
+    } else {
+        1.0
+    }
 }

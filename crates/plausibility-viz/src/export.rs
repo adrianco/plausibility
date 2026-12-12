@@ -53,10 +53,16 @@ pub fn messages(run: Arc<Run>, mode: &str) -> Vec<ServerMsg> {
             break;
         }
         // Past the declared duration, jump to the end (final flush).
-        t = if t >= d.duration_ns { i64::MAX } else { t + BATCH_NS };
+        t = if t >= d.duration_ns {
+            i64::MAX
+        } else {
+            t + BATCH_NS
+        };
     }
     msgs.push(ServerMsg::Health(e.health(0.0)));
-    msgs.push(ServerMsg::End { t: e.clock().min(d.duration_ns.max(0)) });
+    msgs.push(ServerMsg::End {
+        t: e.clock().min(d.duration_ns.max(0)),
+    });
     msgs
 }
 
@@ -88,11 +94,21 @@ pub fn base64(data: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for c in data.chunks(3) {
-        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        let n = (c[0] as u32) << 16
+            | (*c.get(1).unwrap_or(&0) as u32) << 8
+            | *c.get(2).unwrap_or(&0) as u32;
         out.push(A[(n >> 18) as usize & 63] as char);
         out.push(A[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 { A[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if c.len() > 2 { A[n as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 1 {
+            A[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if c.len() > 2 {
+            A[n as usize & 63] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -106,8 +122,19 @@ pub struct ExportReport {
 
 /// Inline the app assets and embed the run. Raw input samples are thinned
 /// (stride 2, 4, 8, ...) until the page is under `max_bytes`.
-pub fn build_html(run: Arc<Run>, assets: &Path, max_bytes: usize) -> Result<(String, ExportReport), String> {
-    let read = |n: &str| std::fs::read_to_string(assets.join(n)).map_err(|e| format!("{}: {e} (build viz/ first: cd viz && npm ci && npm run build)", assets.join(n).display()));
+pub fn build_html(
+    run: Arc<Run>,
+    assets: &Path,
+    max_bytes: usize,
+) -> Result<(String, ExportReport), String> {
+    let read = |n: &str| {
+        std::fs::read_to_string(assets.join(n)).map_err(|e| {
+            format!(
+                "{}: {e} (build viz/ first: cd viz && npm ci && npm run build)",
+                assets.join(n).display()
+            )
+        })
+    };
     let index = read("index.html")?;
     let css = read("app.css")?;
     let js = read("app.js")?.replace("</script", "<\\/script");
@@ -119,7 +146,12 @@ pub fn build_html(run: Arc<Run>, assets: &Path, max_bytes: usize) -> Result<(Str
         if stride > 1
             && let Some(ServerMsg::Hello(h)) = msgs.first_mut()
         {
-            h.description = format!("{} [raw input samples downsampled 1/{stride} per series for export]", h.description).trim().to_string();
+            h.description = format!(
+                "{} [raw input samples downsampled 1/{stride} per series for export]",
+                h.description
+            )
+            .trim()
+            .to_string();
         }
         let payload = base64(&gzip_json(&msgs));
         let html = index
@@ -132,7 +164,12 @@ pub fn build_html(run: Arc<Run>, assets: &Path, max_bytes: usize) -> Result<(Str
             return Err("index.html lacks the app.js script tag".into());
         }
         if html.len() <= max_bytes || stride >= 1024 {
-            let report = ExportReport { bytes: html.len(), stride, messages: msgs.len(), payload_bytes: payload.len() };
+            let report = ExportReport {
+                bytes: html.len(),
+                stride,
+                messages: msgs.len(),
+                payload_bytes: payload.len(),
+            };
             return Ok((html, report));
         }
         stride *= 2;

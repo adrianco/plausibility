@@ -588,7 +588,10 @@ pub fn score_model(truth: &[TruthRecord], verdicts: &[ModelVerdict]) -> ModelSco
             } => {
                 let sensor = !matches!(hazard_path(hazard), "control" | "model");
                 let mut places: Vec<String> = if sensor {
-                    series.iter().filter_map(|s| place.get(s).cloned()).collect()
+                    series
+                        .iter()
+                        .filter_map(|s| place.get(s).cloned())
+                        .collect()
                 } else {
                     Vec::new()
                 };

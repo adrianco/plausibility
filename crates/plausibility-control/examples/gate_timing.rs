@@ -49,7 +49,10 @@ fn gate(iters: u32) -> f64 {
 fn main() {
     for n in [1, 10, 64] {
         kernel(n, 10_000);
-        println!("kernel {n:>2} obs + tick: {:>9.1} ns/decision", kernel(n, 1_000_000));
+        println!(
+            "kernel {n:>2} obs + tick: {:>9.1} ns/decision",
+            kernel(n, 1_000_000)
+        );
     }
     gate(1_000);
     println!("mcp-gate decide:       {:>9.1} ns/decision", gate(20_000));

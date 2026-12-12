@@ -10,11 +10,24 @@ const MS: i64 = 1_000_000;
 
 #[derive(Clone, Debug)]
 enum Ev {
-    Sample { series: u64, event_back: i64, adv: i64, seq: u64, value: f64, start_ns: i64, class: u32 },
+    Sample {
+        series: u64,
+        event_back: i64,
+        adv: i64,
+        seq: u64,
+        value: f64,
+        start_ns: i64,
+        class: u32,
+    },
     Retire(u64),
     Tick(i64),
     /// `n` samples of one series in quick succession (1 ms apart), values cycling.
-    Burst { series: u64, n: u32, period: u8, nan_at: u32 },
+    Burst {
+        series: u64,
+        n: u32,
+        period: u8,
+        nan_at: u32,
+    },
     Publish(u8),
     Flush,
 }
@@ -85,7 +98,14 @@ fn table(version: u16, k: u8, max_series: usize) -> Arc<ThresholdTable> {
         .cold_enabled(k % 2 == 1)
         .series(1, config(k + 1))
         .class(1, config(k + 3));
-    b = b.series_entry(2, SeriesEntry { config: config(k + 2), cold_flags: ZEROED | DEGRADATION, cold_valid_until_ns: (k as i64) * 300 * MS });
+    b = b.series_entry(
+        2,
+        SeriesEntry {
+            config: config(k + 2),
+            cold_flags: ZEROED | DEGRADATION,
+            cold_valid_until_ns: (k as i64) * 300 * MS,
+        },
+    );
     Arc::new(b.build().unwrap())
 }
 
@@ -108,24 +128,41 @@ impl Sink for Checker {
         assert_eq!(r.verdict().confidence, confidence(f));
         match r {
             Record::Sample { sample, verdict } => {
-                let t = self.last_emitted_trace.take().expect("trace precedes its Sample record");
+                let t = self
+                    .last_emitted_trace
+                    .take()
+                    .expect("trace precedes its Sample record");
                 assert_eq!(t.series, sample.series);
-                assert_eq!(verdict.flags & t.flags, t.flags, "no hidden hazards (own sample)");
+                assert_eq!(
+                    verdict.flags & t.flags,
+                    t.flags,
+                    "no hidden hazards (own sample)"
+                );
                 if verdict.suppressed > 0 {
                     assert_eq!(verdict.action, Action::Sample);
                     let h = self.held.remove(&sample.series).unwrap_or(0);
-                    assert_eq!(verdict.flags & h, h, "no hidden hazards (held, kept sample)");
+                    assert_eq!(
+                        verdict.flags & h,
+                        h,
+                        "no hidden hazards (held, kept sample)"
+                    );
                 }
             }
             Record::Run(run) if run.verdict.action == Action::Sample => {
-                let h = self.held.remove(&run.series).expect("held run has held samples");
+                let h = self
+                    .held
+                    .remove(&run.series)
+                    .expect("held run has held samples");
                 assert_eq!(run.verdict.flags & h, h, "no hidden hazards (held run)");
                 assert_eq!(run.verdict.rung, Rung::Sample);
                 assert_eq!(run.verdict.suppressed as u64, run.count - 1);
                 assert_ne!(run.verdict.flags & SUMMARISED, 0);
             }
             Record::Run(run) => {
-                let (bits, n, _) = self.pending.remove(&run.series).expect("run has pending samples");
+                let (bits, n, _) = self
+                    .pending
+                    .remove(&run.series)
+                    .expect("run has pending samples");
                 assert_eq!(run.count, n);
                 assert_eq!(run.verdict.flags & bits, bits, "no hidden hazards (run)");
                 assert_ne!(run.verdict.flags & SUMMARISED, 0);
@@ -133,13 +170,23 @@ impl Sink for Checker {
                 assert_eq!(run.verdict.rung, Rung::Dedup, "runs carry their build rung");
             }
             Record::Summary(s) => {
-                let (bits, n, vals) = self.pending.remove(&s.series).expect("summary has pending samples");
+                let (bits, n, vals) = self
+                    .pending
+                    .remove(&s.series)
+                    .expect("summary has pending samples");
                 assert_eq!(s.verdict.flags & bits, bits, "no hidden hazards (summary)");
                 assert_ne!(s.verdict.flags & SUMMARISED, 0);
-                assert_eq!(s.verdict.rung, Rung::Summarise, "summaries carry their build rung");
+                assert_eq!(
+                    s.verdict.rung,
+                    Rung::Summarise,
+                    "summaries carry their build rung"
+                );
                 // Summary exactness.
                 assert_eq!(s.count, n);
-                let sum = vals.iter().filter(|v| !v.is_nan()).fold(0.0f64, |a, &v| a + v);
+                let sum = vals
+                    .iter()
+                    .filter(|v| !v.is_nan())
+                    .fold(0.0f64, |a, &v| a + v);
                 assert_eq!(s.sum.to_bits(), sum.to_bits(), "sum is the left fold");
                 assert_eq!(s.sketch.total(), n);
                 let last = *vals.last().unwrap();
@@ -185,7 +232,11 @@ fn drive(evs: &[Ev], max_series: usize, capacity: usize, k0: u8) -> Run {
     let mut known: Vec<u64> = Vec::new();
 
     let expect_missing = |now: i64, shadow: &mut HashMap<u64, (i64, bool)>| -> Vec<(i64, u64)> {
-        let mut v: Vec<(i64, u64)> = shadow.iter().filter(|(_, (d, r))| *d <= now && !*r).map(|(s, (d, _))| (*d, *s)).collect();
+        let mut v: Vec<(i64, u64)> = shadow
+            .iter()
+            .filter(|(_, (d, r))| *d <= now && !*r)
+            .map(|(s, (d, _))| (*d, *s))
+            .collect();
         v.sort();
         for (_, s) in &v {
             shadow.get_mut(s).unwrap().1 = true;
@@ -204,11 +255,26 @@ fn drive(evs: &[Ev], max_series: usize, capacity: usize, k0: u8) -> Run {
     for e in evs {
         let start = ck.out.len();
         match *e {
-            Ev::Sample { series, event_back, adv, seq, value, start_ns, class } => {
+            Ev::Sample {
+                series,
+                event_back,
+                adv,
+                seq,
+                value,
+                start_ns,
+                class,
+            } => {
                 clock += adv;
                 let arrival = clock;
                 *received.entry(series).or_default() += 1;
-                f.observe(&Sample { start_ns, class, ..Sample::new(series, arrival - event_back, arrival, seq, value) }, &mut ck);
+                f.observe(
+                    &Sample {
+                        start_ns,
+                        class,
+                        ..Sample::new(series, arrival - event_back, arrival, seq, value)
+                    },
+                    &mut ck,
+                );
                 now = now.max(arrival);
                 let exp = expect_missing(now, &mut shadow);
                 assert_eq!(missing_in(&ck.out[start..]), exp, "staleness order");
@@ -217,18 +283,29 @@ fn drive(evs: &[Ev], max_series: usize, capacity: usize, k0: u8) -> Run {
                         known.push(series);
                     }
                     let c = *f.table().resolve(series, class);
-                    let d = now.saturating_add(c.expected_interval_ns.saturating_mul(c.stale_factor as i64));
+                    let d = now.saturating_add(
+                        c.expected_interval_ns.saturating_mul(c.stale_factor as i64),
+                    );
                     shadow.insert(series, (d, false));
                 } else {
                     let r = ck.out.last().unwrap().verdict();
                     assert_eq!(r.flags, UNCHECKED);
                 }
             }
-            Ev::Burst { series, n, period, nan_at } => {
+            Ev::Burst {
+                series,
+                n,
+                period,
+                nan_at,
+            } => {
                 for j in 0..n {
                     clock += MS;
                     let arrival = clock;
-                    let value = if j == nan_at { f64::NAN } else { (j % period as u32) as f64 };
+                    let value = if j == nan_at {
+                        f64::NAN
+                    } else {
+                        (j % period as u32) as f64
+                    };
                     *received.entry(series).or_default() += 1;
                     let start = ck.out.len();
                     f.observe(&Sample::new(series, arrival, arrival, 0, value), &mut ck);
@@ -240,7 +317,15 @@ fn drive(evs: &[Ev], max_series: usize, capacity: usize, k0: u8) -> Run {
                             known.push(series);
                         }
                         let c = *f.table().resolve(series, 0);
-                        shadow.insert(series, (now.saturating_add(c.expected_interval_ns.saturating_mul(c.stale_factor as i64)), false));
+                        shadow.insert(
+                            series,
+                            (
+                                now.saturating_add(
+                                    c.expected_interval_ns.saturating_mul(c.stale_factor as i64),
+                                ),
+                                false,
+                            ),
+                        );
                     }
                 }
             }
@@ -257,7 +342,10 @@ fn drive(evs: &[Ev], max_series: usize, capacity: usize, k0: u8) -> Run {
             }
             Ev::Retire(series) => {
                 f.retire(series, &mut ck);
-                assert!(missing_in(&ck.out[start..]).is_empty(), "retire emits no Missing");
+                assert!(
+                    missing_in(&ck.out[start..]).is_empty(),
+                    "retire emits no Missing"
+                );
                 shadow.remove(&series);
                 known.retain(|&x| x != series);
             }
@@ -269,7 +357,10 @@ fn drive(evs: &[Ev], max_series: usize, capacity: usize, k0: u8) -> Run {
     }
     f.flush(&mut ck);
     assert!(ck.pending.is_empty(), "everything flushed");
-    Run { records: ck.out, received }
+    Run {
+        records: ck.out,
+        received,
+    }
 }
 
 fn fmt(r: &[Record]) -> Vec<String> {
@@ -309,8 +400,19 @@ proptest! {
 /// the next kept sample (`held_flags`), so property 10.5 holds.
 #[test]
 fn sample_rung_carries_held_hazards() {
-    let c = SeriesConfig { budget: 1, sample_keep: 2, window_ns: 1_000_000 * MS, expected_interval_ns: 1_000_000 * MS, ..SeriesConfig::default() };
-    let t = Arc::new(ThresholdTable::builder(1).default_config(c).build().unwrap());
+    let c = SeriesConfig {
+        budget: 1,
+        sample_keep: 2,
+        window_ns: 1_000_000 * MS,
+        expected_interval_ns: 1_000_000 * MS,
+        ..SeriesConfig::default()
+    };
+    let t = Arc::new(
+        ThresholdTable::builder(1)
+            .default_config(c)
+            .build()
+            .unwrap(),
+    );
     let mut f = Filter::new(t);
     let mut ck = Checker::default();
     // 1 pass, 2..=4 dedup, 5..=16 summarise, 17.. sample: counter 1 kept, 2 held (NaN), 3 kept
@@ -334,7 +436,10 @@ fn generator_coverage() {
     let mut rungs = std::collections::BTreeSet::new();
     let mut bits = 0u16;
     for _ in 0..300 {
-        let evs = prop::collection::vec(ev(), 100..300).new_tree(&mut runner).unwrap().current();
+        let evs = prop::collection::vec(ev(), 100..300)
+            .new_tree(&mut runner)
+            .unwrap()
+            .current();
         let run = drive(&evs, 4, 4, 0);
         for r in &run.records {
             actions.insert(r.verdict().action);

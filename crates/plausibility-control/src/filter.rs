@@ -22,7 +22,9 @@ pub const TRIGGER_LOOKBACK_NS: i64 = 60 * SEC;
 pub const TRIGGER_REARM_NS: i64 = 30 * SEC;
 /// Window for counter rates in trigger conditions.
 pub const RATE_WINDOW_NS: i64 = 30 * SEC;
-pub use crate::effect::{BASELINE_NS, EFFECT_MIN_CONFIDENCE, EFFECT_WINDOW_NS, EffectState, ExpectedEffect};
+pub use crate::effect::{
+    BASELINE_NS, EFFECT_MIN_CONFIDENCE, EFFECT_WINDOW_NS, EffectState, ExpectedEffect,
+};
 
 /// Controller evidence below the gate's `tau_deny` is degradation.
 pub const TAU_DENY: f64 = 0.01;

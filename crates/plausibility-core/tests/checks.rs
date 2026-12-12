@@ -7,7 +7,12 @@ const S: i64 = 1_000_000_000;
 const MS: i64 = 1_000_000;
 
 fn table(c: SeriesConfig) -> Arc<ThresholdTable> {
-    Arc::new(ThresholdTable::builder(7).default_config(c).build().unwrap())
+    Arc::new(
+        ThresholdTable::builder(7)
+            .default_config(c)
+            .build()
+            .unwrap(),
+    )
 }
 
 fn smp(series: u64, event_ns: i64, arrival_ns: i64, seq: u64, value: f64) -> Sample {
@@ -24,14 +29,20 @@ fn obs(f: &mut Filter, s: Sample) -> Vec<Record> {
 /// Flags of the single Sample record produced by observing `s`.
 fn flags_of(f: &mut Filter, s: Sample) -> u16 {
     let out = obs(f, s);
-    let r: Vec<_> = out.iter().filter(|r| matches!(r, Record::Sample { .. })).collect();
+    let r: Vec<_> = out
+        .iter()
+        .filter(|r| matches!(r, Record::Sample { .. }))
+        .collect();
     assert_eq!(r.len(), 1, "expected one Sample record, got {out:?}");
     r[0].verdict().flags
 }
 
 fn quiet() -> SeriesConfig {
     // Large intervals so timing checks stay silent unless a test wants them.
-    SeriesConfig { expected_interval_ns: 1000 * S, ..SeriesConfig::default() }
+    SeriesConfig {
+        expected_interval_ns: 1000 * S,
+        ..SeriesConfig::default()
+    }
 }
 
 #[test]
@@ -39,7 +50,9 @@ fn clean_sample_passes() {
     let mut f = Filter::new(table(quiet()));
     let out = obs(&mut f, smp(1, 0, 5 * MS, 1, 42.0));
     assert_eq!(out.len(), 1);
-    let Record::Sample { sample, verdict } = out[0] else { panic!() };
+    let Record::Sample { sample, verdict } = out[0] else {
+        panic!()
+    };
     assert_eq!(sample.value, 42.0);
     assert_eq!(
         verdict,
@@ -58,7 +71,12 @@ fn clean_sample_passes() {
 
 #[test]
 fn overflow_iff_condition() {
-    let c = SeriesConfig { min: -10.0, max: 10.0, max_step: f64::INFINITY, ..quiet() };
+    let c = SeriesConfig {
+        min: -10.0,
+        max: 10.0,
+        max_step: f64::INFINITY,
+        ..quiet()
+    };
     let mut f = Filter::new(table(c));
     let mut t = 0;
     let mut next = |f: &mut Filter, series, v: f64| {
@@ -79,7 +97,10 @@ fn overflow_iff_condition() {
         assert_eq!(flags_of(&mut g, smp(1, t, t, 0, v)) & OVERFLOW, 0);
     }
     // Counter: reset (decrease) and sign flip.
-    let mut h = Filter::new(table(SeriesConfig { kind: Kind::Counter, ..quiet() }));
+    let mut h = Filter::new(table(SeriesConfig {
+        kind: Kind::Counter,
+        ..quiet()
+    }));
     let mut t = 0;
     let mut next = |v: f64| {
         t += S;
@@ -91,14 +112,22 @@ fn overflow_iff_condition() {
     assert_eq!(next(4.5) & OVERFLOW, 0);
     let neg = next(-1.0);
     assert_ne!(neg & OVERFLOW, 0);
-    assert_eq!(neg & CORRUPT, 0, "value < min is not corruption for counters");
+    assert_eq!(
+        neg & CORRUPT,
+        0,
+        "value < min is not corruption for counters"
+    );
     // NaN does not update last_value, so the counter compares with 4.5 / -1.
     assert_ne!(next(f64::NAN) & CORRUPT, 0);
 }
 
 #[test]
 fn corrupt_iff_condition() {
-    let c = SeriesConfig { min: 0.0, max_step: 4.0, ..quiet() };
+    let c = SeriesConfig {
+        min: 0.0,
+        max_step: 4.0,
+        ..quiet()
+    };
     let mut f = Filter::new(table(c));
     let mut t = 0;
     let mut next = |f: &mut Filter, v: f64| {
@@ -115,15 +144,29 @@ fn corrupt_iff_condition() {
     assert!(!next(&mut f, 1.0)); // last_value infinite: no step check
 
     // Delta series: no step check; below min is corrupt.
-    let mut d = Filter::new(table(SeriesConfig { kind: Kind::Delta, min: 0.0, max_step: 1.0, ..quiet() }));
+    let mut d = Filter::new(table(SeriesConfig {
+        kind: Kind::Delta,
+        min: 0.0,
+        max_step: 1.0,
+        ..quiet()
+    }));
     assert_eq!(flags_of(&mut d, smp(1, S, S, 0, 1.0)) & CORRUPT, 0);
-    assert_eq!(flags_of(&mut d, smp(1, 2 * S, 2 * S, 0, 100.0)) & CORRUPT, 0);
+    assert_eq!(
+        flags_of(&mut d, smp(1, 2 * S, 2 * S, 0, 100.0)) & CORRUPT,
+        0
+    );
     assert_ne!(flags_of(&mut d, smp(1, 3 * S, 3 * S, 0, -1.0)) & CORRUPT, 0);
 
     // Future timestamp: event > arrival + tolerance (1 s).
     let mut g = Filter::new(table(quiet()));
-    assert_eq!(flags_of(&mut g, smp(1, 11 * S, 10 * S, 0, 1.0)) & CORRUPT, 0);
-    assert_ne!(flags_of(&mut g, smp(1, 21 * S + 1, 20 * S, 0, 1.0)) & CORRUPT, 0);
+    assert_eq!(
+        flags_of(&mut g, smp(1, 11 * S, 10 * S, 0, 1.0)) & CORRUPT,
+        0
+    );
+    assert_ne!(
+        flags_of(&mut g, smp(1, 21 * S + 1, 20 * S, 0, 1.0)) & CORRUPT,
+        0
+    );
 }
 
 #[test]
@@ -147,7 +190,10 @@ fn out_of_order_iff_condition() {
 
 #[test]
 fn too_rapid_iff_over_budget() {
-    let mut f = Filter::new(table(SeriesConfig { budget: 2, ..quiet() }));
+    let mut f = Filter::new(table(SeriesConfig {
+        budget: 2,
+        ..quiet()
+    }));
     let mut out = Vec::new();
     for k in 0..4 {
         f.observe(&smp(1, k, k, 0, k as f64), &mut out);
@@ -160,9 +206,17 @@ fn too_rapid_iff_over_budget() {
     assert!(fl[2..].iter().all(|&x| x != 0), "{out:?}");
 
     // Global budget across series.
-    let t = Arc::new(ThresholdTable::builder(1).default_config(quiet()).global_budget(3).build().unwrap());
+    let t = Arc::new(
+        ThresholdTable::builder(1)
+            .default_config(quiet())
+            .global_budget(3)
+            .build()
+            .unwrap(),
+    );
     let mut g = Filter::new(t);
-    let r: Vec<u16> = (0..5).map(|k| flags_of(&mut g, smp(k, 0, 0, 0, 1.0)) & TOO_RAPID).collect();
+    let r: Vec<u16> = (0..5)
+        .map(|k| flags_of(&mut g, smp(k, 0, 0, 0, 1.0)) & TOO_RAPID)
+        .collect();
     assert_eq!(r, vec![0, 0, 0, TOO_RAPID, TOO_RAPID]);
     // Next global window resets.
     assert_eq!(flags_of(&mut g, smp(9, S, S, 0, 1.0)) & TOO_RAPID, 0);
@@ -171,7 +225,13 @@ fn too_rapid_iff_over_budget() {
 #[test]
 fn infrequent_after_ewma_update() {
     // expected 1 s, factor 2, warmup 1.
-    let c = SeriesConfig { expected_interval_ns: S, infrequent_factor: 2, warmup: 1, stale_factor: 1000, ..SeriesConfig::default() };
+    let c = SeriesConfig {
+        expected_interval_ns: S,
+        infrequent_factor: 2,
+        warmup: 1,
+        stale_factor: 1000,
+        ..SeriesConfig::default()
+    };
     let mut f = Filter::new(table(c));
     let i = |f: &mut Filter, t: i64| flags_of(f, smp(1, t, t, 0, t as f64)) & INFREQUENT != 0;
     assert!(!i(&mut f, 0)); // pre-sample count 0 < warmup (6.5a)
@@ -190,7 +250,12 @@ fn infrequent_after_ewma_update() {
 
 #[test]
 fn delayed_iff_lag_over_threshold() {
-    let c = SeriesConfig { warmup: 2, lag_floor_ns: 2 * S, lag_factor: 4, ..quiet() };
+    let c = SeriesConfig {
+        warmup: 2,
+        lag_floor_ns: 2 * S,
+        lag_factor: 4,
+        ..quiet()
+    };
     let mut f = Filter::new(table(c));
     let d = |f: &mut Filter, e: i64, a: i64| flags_of(f, smp(1, e, a, 0, a as f64)) & DELAYED != 0;
     assert!(!d(&mut f, 0, 10 * S)); // warmup: count 0
@@ -219,7 +284,11 @@ fn lag_ms_clamped() {
 
 #[test]
 fn missing_fires_in_deadline_series_order_and_marks_next_sample() {
-    let c = SeriesConfig { expected_interval_ns: S, stale_factor: 3, ..SeriesConfig::default() };
+    let c = SeriesConfig {
+        expected_interval_ns: S,
+        stale_factor: 3,
+        ..SeriesConfig::default()
+    };
     let mut f = Filter::new(table(c));
     let mut out = Vec::new();
     f.observe(&smp(5, 0, 0, 0, 1.0), &mut out); // deadline 3s
@@ -239,19 +308,34 @@ fn missing_fires_in_deadline_series_order_and_marks_next_sample() {
         .collect();
     assert_eq!(got, vec![(3, 3 * S), (9, 3 * S + S / 2), (5, 4 * S)]);
     let m = out[0].verdict();
-    assert_eq!((m.action, m.flags, m.confidence, m.suppressed), (Action::Missing, MISSING, 127, 0));
+    assert_eq!(
+        (m.action, m.flags, m.confidence, m.suppressed),
+        (Action::Missing, MISSING, 127, 0)
+    );
     // Fires once.
     out.clear();
     f.tick(20 * S, &mut out);
     assert!(out.is_empty());
     // Next sample carries MISSING; the one after does not.
-    assert_ne!(flags_of(&mut f, smp(3, 21 * S, 21 * S, 0, 1.0)) & MISSING, 0);
-    assert_eq!(flags_of(&mut f, smp(3, 22 * S, 22 * S, 0, 1.0)) & MISSING, 0);
+    assert_ne!(
+        flags_of(&mut f, smp(3, 21 * S, 21 * S, 0, 1.0)) & MISSING,
+        0
+    );
+    assert_eq!(
+        flags_of(&mut f, smp(3, 22 * S, 22 * S, 0, 1.0)) & MISSING,
+        0
+    );
 }
 
 #[test]
 fn missing_fires_before_sample_and_flushes_pending_first() {
-    let c = SeriesConfig { expected_interval_ns: S, stale_factor: 2, budget: 1, window_ns: 10 * S, ..SeriesConfig::default() };
+    let c = SeriesConfig {
+        expected_interval_ns: S,
+        stale_factor: 2,
+        budget: 1,
+        window_ns: 10 * S,
+        ..SeriesConfig::default()
+    };
     let mut f = Filter::new(table(c));
     let mut out = Vec::new();
     f.observe(&smp(1, 0, 0, 0, 1.0), &mut out); // pass
@@ -260,7 +344,10 @@ fn missing_fires_before_sample_and_flushes_pending_first() {
     out.clear();
     // Arrival at 5s: deadline 2s+1 has passed; Run then Missing then the sample.
     f.observe(&smp(1, 5 * S, 5 * S, 0, 1.0), &mut out);
-    assert!(matches!(out[0], Record::Run(RunRecord { count: 1, .. })), "{out:?}");
+    assert!(
+        matches!(out[0], Record::Run(RunRecord { count: 1, .. })),
+        "{out:?}"
+    );
     assert!(matches!(out[1], Record::Missing(_)));
     // Sample at 5s is in the same 10s window, count 3 > budget: still dedup -> pending
     assert_eq!(out.len(), 2);
@@ -270,11 +357,20 @@ fn missing_fires_before_sample_and_flushes_pending_first() {
 
 #[test]
 fn deadline_moving_earlier_after_table_swap() {
-    let mut f = Filter::new(table(SeriesConfig { expected_interval_ns: 100 * S, ..SeriesConfig::default() }));
+    let mut f = Filter::new(table(SeriesConfig {
+        expected_interval_ns: 100 * S,
+        ..SeriesConfig::default()
+    }));
     let mut out = Vec::new();
     f.observe(&smp(1, 0, 0, 0, 1.0), &mut out); // deadline 300s
     f.publish(Arc::new(
-        ThresholdTable::builder(8).default_config(SeriesConfig { expected_interval_ns: S, ..SeriesConfig::default() }).build().unwrap(),
+        ThresholdTable::builder(8)
+            .default_config(SeriesConfig {
+                expected_interval_ns: S,
+                ..SeriesConfig::default()
+            })
+            .build()
+            .unwrap(),
     ))
     .unwrap();
     f.observe(&smp(1, S, S, 0, 1.0), &mut out); // deadline 4s, earlier than scheduled
@@ -293,7 +389,12 @@ fn summary_of(r: &Record) -> &SummaryRecord {
 
 #[test]
 fn ladder_escalates_within_window_and_steps_down_per_window() {
-    let c = SeriesConfig { budget: 2, sample_keep: 4, window_ns: S, ..quiet() };
+    let c = SeriesConfig {
+        budget: 2,
+        sample_keep: 4,
+        window_ns: S,
+        ..quiet()
+    };
     let mut f = Filter::new(table(c));
     let mut out = Vec::new();
     // Window 0: 40 samples of value 1.0.
@@ -301,16 +402,19 @@ fn ladder_escalates_within_window_and_steps_down_per_window() {
         f.observe(&smp(1, k, k, 0, 1.0), &mut out);
     }
     // 1, 2 pass; 3..=8 dedup (one run of 6); 9..=32 summarise; 33..=40 sample.
-    let rungs: Vec<(Action, Rung, u32)> = out.iter().map(|r| (r.verdict().action, r.verdict().rung, r.verdict().suppressed)).collect();
+    let rungs: Vec<(Action, Rung, u32)> = out
+        .iter()
+        .map(|r| (r.verdict().action, r.verdict().rung, r.verdict().suppressed))
+        .collect();
     assert_eq!(
         rungs,
         vec![
             (Action::Pass, Rung::Pass, 0),
             (Action::Pass, Rung::Pass, 0),
-            (Action::Dedup, Rung::Dedup, 5),         // run flushed on escalation, old rung
+            (Action::Dedup, Rung::Dedup, 5), // run flushed on escalation, old rung
             (Action::Summarise, Rung::Summarise, 23), // 24 samples
-            (Action::Sample, Rung::Sample, 0),        // sample_counter 1
-            (Action::Sample, Rung::Sample, 3),        // sample_counter 5
+            (Action::Sample, Rung::Sample, 0), // sample_counter 1
+            (Action::Sample, Rung::Sample, 3), // sample_counter 5
         ]
     );
     let sm = summary_of(&out[3]);
@@ -324,7 +428,10 @@ fn ladder_escalates_within_window_and_steps_down_per_window() {
     f.observe(&smp(1, S, S, 0, 1.0), &mut out);
     // counter 9: 9 % 4 == 1 -> kept, reporting the 3 held at the end of window 0
     assert_eq!(out.len(), 1);
-    assert_eq!((out[0].verdict().action, out[0].verdict().suppressed), (Action::Sample, 3));
+    assert_eq!(
+        (out[0].verdict().action, out[0].verdict().suppressed),
+        (Action::Sample, 3)
+    );
     out.clear();
     // One more in window 1: counter 10 is dropped (held).
     f.observe(&smp(1, S + 1, S + 1, 0, 9.0), &mut out);
@@ -333,9 +440,17 @@ fn ladder_escalates_within_window_and_steps_down_per_window() {
     // sample rung emits the held run (rung sample, action sample).
     f.observe(&smp(1, 2 * S, 2 * S, 0, 2.0), &mut out);
     assert_eq!(out.len(), 1, "{out:?}");
-    let Record::Run(h) = out[0] else { panic!("{out:?}") };
-    assert_eq!((h.count, h.value, h.first_ns, h.last_ns), (1, 9.0, S + 1, S + 1));
-    assert_eq!((h.verdict.action, h.verdict.rung, h.verdict.suppressed), (Action::Sample, Rung::Sample, 0));
+    let Record::Run(h) = out[0] else {
+        panic!("{out:?}")
+    };
+    assert_eq!(
+        (h.count, h.value, h.first_ns, h.last_ns),
+        (1, 9.0, S + 1, S + 1)
+    );
+    assert_eq!(
+        (h.verdict.action, h.verdict.rung, h.verdict.suppressed),
+        (Action::Sample, Rung::Sample, 0)
+    );
     assert_ne!(h.verdict.flags & SUMMARISED, 0);
     out.clear();
     // Window 4 (two windows elapsed): prev = 0, step down: dedup. The summary
@@ -349,7 +464,14 @@ fn ladder_escalates_within_window_and_steps_down_per_window() {
     // Window 5: pass. Run (built at dedup) flushed at roll, then the Sample.
     f.observe(&smp(1, 5 * S, 5 * S, 0, 4.0), &mut out);
     assert_eq!(out.len(), 2);
-    assert!(matches!(out[0], Record::Run(RunRecord { count: 1, value: 3.0, .. })));
+    assert!(matches!(
+        out[0],
+        Record::Run(RunRecord {
+            count: 1,
+            value: 3.0,
+            ..
+        })
+    ));
     assert_eq!(out[0].verdict().rung, Rung::Dedup);
     assert_eq!(out[1].verdict().rung, Rung::Pass);
     assert_eq!(out[1].verdict().action, Action::Pass);
@@ -357,14 +479,22 @@ fn ladder_escalates_within_window_and_steps_down_per_window() {
 
 #[test]
 fn sample_rung_keeps_one_in_k_and_reports_held() {
-    let c = SeriesConfig { budget: 1, sample_keep: 3, window_ns: 100 * S, ..quiet() };
+    let c = SeriesConfig {
+        budget: 1,
+        sample_keep: 3,
+        window_ns: 100 * S,
+        ..quiet()
+    };
     let mut f = Filter::new(table(c));
     let mut out = Vec::new();
     for k in 0..30 {
         f.observe(&smp(1, k, k, 0, k as f64), &mut out);
     }
     // 1 pass; 2..=4 dedup (3 runs, distinct values); 5..=16 summarise; 17..=30 sample (14 samples)
-    let samples: Vec<&Record> = out.iter().filter(|r| r.verdict().action == Action::Sample).collect();
+    let samples: Vec<&Record> = out
+        .iter()
+        .filter(|r| r.verdict().action == Action::Sample)
+        .collect();
     // counters 1..14: kept at 1, 4, 7, 10, 13
     assert_eq!(samples.len(), 5);
     let sup: Vec<u32> = samples.iter().map(|r| r.verdict().suppressed).collect();
@@ -375,7 +505,10 @@ fn sample_rung_keeps_one_in_k_and_reports_held() {
     let tail = &out[before..];
     assert_eq!(tail.len(), 1);
     let Record::Run(r) = tail[0] else { panic!() };
-    assert_eq!((r.count, r.value, r.verdict.suppressed, r.verdict.action), (1, 29.0, 0, Action::Sample));
+    assert_eq!(
+        (r.count, r.value, r.verdict.suppressed, r.verdict.action),
+        (1, 29.0, 0, Action::Sample)
+    );
     assert_eq!(r.verdict.flags & SUMMARISED, SUMMARISED);
     let total: u64 = out.iter().map(|r| r.accounts_for()).sum();
     assert_eq!(total, 30);
@@ -383,7 +516,11 @@ fn sample_rung_keeps_one_in_k_and_reports_held() {
 
 #[test]
 fn dedup_extends_on_equal_bits_only() {
-    let c = SeriesConfig { budget: 3, window_ns: 100 * S, ..quiet() };
+    let c = SeriesConfig {
+        budget: 3,
+        window_ns: 100 * S,
+        ..quiet()
+    };
     let mut f = Filter::new(table(c));
     let mut out = Vec::new();
     // 3 pass, then up to 12 at the dedup rung.
@@ -399,14 +536,26 @@ fn dedup_extends_on_equal_bits_only() {
             _ => None,
         })
         .collect();
-    assert_eq!(runs, vec![(2f64.to_bits(), 3), (0f64.to_bits(), 1), ((-0f64).to_bits(), 1), (f64::NAN.to_bits(), 2)]);
+    assert_eq!(
+        runs,
+        vec![
+            (2f64.to_bits(), 3),
+            (0f64.to_bits(), 1),
+            ((-0f64).to_bits(), 1),
+            (f64::NAN.to_bits(), 2)
+        ]
+    );
     // NaN run carries CORRUPT from both samples.
     assert_ne!(out.last().unwrap().verdict().flags & CORRUPT, 0);
 }
 
 #[test]
 fn summary_fields() {
-    let c = SeriesConfig { budget: 1, window_ns: 100 * S, ..quiet() };
+    let c = SeriesConfig {
+        budget: 1,
+        window_ns: 100 * S,
+        ..quiet()
+    };
     let mut f = Filter::new(table(c));
     let mut out = Vec::new();
     // 1 pass, 2..=4 dedup, 5.. summarise
@@ -420,7 +569,10 @@ fn summary_fields() {
     assert_eq!(sm.sum, 3.0 + -1.0 + 0.5 + 7.0 + 0.0);
     assert_eq!((sm.min, sm.max, sm.last), (-1.0, 7.0, 0.0));
     assert_eq!((sm.first_ns, sm.last_ns), (14, 19));
-    assert_eq!((sm.sketch.zero, sm.sketch.negative, sm.sketch.nonfinite), (1, 1, 1));
+    assert_eq!(
+        (sm.sketch.zero, sm.sketch.negative, sm.sketch.nonfinite),
+        (1, 1, 1)
+    );
     assert_eq!(sm.sketch.total(), 6);
     assert_ne!(sm.verdict.flags & CORRUPT, 0);
     assert_eq!(sm.verdict.suppressed, 5);
@@ -428,7 +580,11 @@ fn summary_fields() {
 
 #[test]
 fn flush_accounts_and_orders_by_series() {
-    let c = SeriesConfig { budget: 1, window_ns: 100 * S, ..quiet() };
+    let c = SeriesConfig {
+        budget: 1,
+        window_ns: 100 * S,
+        ..quiet()
+    };
     let mut f = Filter::new(table(c));
     let mut out = Vec::new();
     for s in [30u64, 10, 20] {
@@ -450,13 +606,22 @@ fn flush_accounts_and_orders_by_series() {
 
 #[test]
 fn cardinality_cap_passes_unchecked() {
-    let t = Arc::new(ThresholdTable::builder(1).default_config(quiet()).max_series(2).build().unwrap());
+    let t = Arc::new(
+        ThresholdTable::builder(1)
+            .default_config(quiet())
+            .max_series(2)
+            .build()
+            .unwrap(),
+    );
     let mut f = Filter::new(t);
     assert_eq!(flags_of(&mut f, smp(1, 0, 0, 0, 1.0)), 0);
     assert_eq!(flags_of(&mut f, smp(2, 0, 0, 0, 1.0)), 0);
     let out = obs(&mut f, smp(3, 0, 0, 0, f64::NAN));
     let v = out[0].verdict();
-    assert_eq!((v.flags, v.action, v.confidence), (UNCHECKED, Action::Pass, 223));
+    assert_eq!(
+        (v.flags, v.action, v.confidence),
+        (UNCHECKED, Action::Pass, 223)
+    );
     assert_eq!(f.stats().overflow_series, 1);
     // Existing series still checked.
     assert_ne!(flags_of(&mut f, smp(1, 1, 1, 0, f64::NAN)) & CORRUPT, 0);
@@ -465,19 +630,39 @@ fn cardinality_cap_passes_unchecked() {
 
 #[test]
 fn cold_flags_apply_until_expiry_then_unchecked() {
-    let entry = SeriesEntry { config: quiet(), cold_flags: ZEROED | 1 << 5, cold_valid_until_ns: 10 * S };
-    let t = Arc::new(ThresholdTable::builder(2).default_config(quiet()).cold_enabled(true).series_entry(1, entry).build().unwrap());
+    let entry = SeriesEntry {
+        config: quiet(),
+        cold_flags: ZEROED | 1 << 5,
+        cold_valid_until_ns: 10 * S,
+    };
+    let t = Arc::new(
+        ThresholdTable::builder(2)
+            .default_config(quiet())
+            .cold_enabled(true)
+            .series_entry(1, entry)
+            .build()
+            .unwrap(),
+    );
     let mut f = Filter::new(t);
     let a = obs(&mut f, smp(1, S, S, 0, 1.0));
     let v = a[0].verdict();
     assert_eq!(v.flags, ZEROED, "non-cold bits are masked off");
     assert_eq!((v.action, v.confidence), (Action::Annotate, 95));
-    assert_eq!(flags_of(&mut f, smp(1, 10 * S - 1, 10 * S - 1, 0, 2.0)), ZEROED);
+    assert_eq!(
+        flags_of(&mut f, smp(1, 10 * S - 1, 10 * S - 1, 0, 2.0)),
+        ZEROED
+    );
     assert_eq!(flags_of(&mut f, smp(1, 10 * S, 10 * S, 0, 3.0)), UNCHECKED);
     // Series without an entry under cold_enabled: unchecked.
     assert_eq!(flags_of(&mut f, smp(2, 10 * S, 10 * S, 0, 3.0)), UNCHECKED);
     // Cold disabled and expired: nothing.
-    let t2 = Arc::new(ThresholdTable::builder(3).default_config(quiet()).series_entry(1, entry).build().unwrap());
+    let t2 = Arc::new(
+        ThresholdTable::builder(3)
+            .default_config(quiet())
+            .series_entry(1, entry)
+            .build()
+            .unwrap(),
+    );
     f.publish(t2).unwrap();
     let out = obs(&mut f, smp(1, 11 * S, 11 * S, 0, 3.0));
     assert_eq!(out[0].verdict().flags, 0);
@@ -486,7 +671,11 @@ fn cold_flags_apply_until_expiry_then_unchecked() {
 
 #[test]
 fn decreasing_arrival_is_clamped_to_now() {
-    let c = SeriesConfig { expected_interval_ns: S, warmup: 0, ..SeriesConfig::default() };
+    let c = SeriesConfig {
+        expected_interval_ns: S,
+        warmup: 0,
+        ..SeriesConfig::default()
+    };
     let mut f = Filter::new(table(c));
     obs(&mut f, smp(1, 10 * S, 10 * S, 0, 1.0));
     // arrival 5s < now 10s: treated as 10s; lag = 10s - 9s = 1s
@@ -508,11 +697,19 @@ fn verdict_bytes_round_trip() {
         threshold_version: 0xBEEF,
     };
     let b = v.to_bytes();
-    assert_eq!(b, [95, 3, 0x08, 0x08, 4, 3, 2, 1, 0xD0, 0xC0, 0xB0, 0xA0, 1, 2, 0xEF, 0xBE]);
+    assert_eq!(
+        b,
+        [
+            95, 3, 0x08, 0x08, 4, 3, 2, 1, 0xD0, 0xC0, 0xB0, 0xA0, 1, 2, 0xEF, 0xBE
+        ]
+    );
     assert_eq!(Verdict::from_bytes(&b), Ok(v));
     let mut bad = b;
     bad[3] = 0x10;
-    assert_eq!(Verdict::from_bytes(&bad), Err(VerdictError::ReservedFlags(0x1008)));
+    assert_eq!(
+        Verdict::from_bytes(&bad),
+        Err(VerdictError::ReservedFlags(0x1008))
+    );
     let mut bad = b;
     bad[1] = 6;
     assert!(Verdict::from_bytes(&bad).is_err());
@@ -529,18 +726,54 @@ fn confidence_penalties() {
 
 #[test]
 fn invalid_config_rejected() {
-    let bad = SeriesConfig { window_ns: 0, ..SeriesConfig::default() };
-    assert_eq!(ThresholdTable::builder(1).default_config(bad).build().unwrap_err(), ConfigError::WindowNs(None));
-    let bad = SeriesConfig { sample_keep: 0, ..SeriesConfig::default() };
-    assert_eq!(ThresholdTable::builder(1).series(5, bad).build().unwrap_err(), ConfigError::SampleKeep(Some(5)));
+    let bad = SeriesConfig {
+        window_ns: 0,
+        ..SeriesConfig::default()
+    };
+    assert_eq!(
+        ThresholdTable::builder(1)
+            .default_config(bad)
+            .build()
+            .unwrap_err(),
+        ConfigError::WindowNs(None)
+    );
+    let bad = SeriesConfig {
+        sample_keep: 0,
+        ..SeriesConfig::default()
+    };
+    assert_eq!(
+        ThresholdTable::builder(1)
+            .series(5, bad)
+            .build()
+            .unwrap_err(),
+        ConfigError::SampleKeep(Some(5))
+    );
 }
 
 #[test]
 fn per_series_config_lookup() {
     let t = ThresholdTable::builder(1)
-        .series(5, SeriesConfig { kind: Kind::Counter, ..SeriesConfig::default() })
-        .series(5, SeriesConfig { kind: Kind::Delta, ..SeriesConfig::default() })
-        .series(6, SeriesConfig { budget: 3, ..SeriesConfig::default() })
+        .series(
+            5,
+            SeriesConfig {
+                kind: Kind::Counter,
+                ..SeriesConfig::default()
+            },
+        )
+        .series(
+            5,
+            SeriesConfig {
+                kind: Kind::Delta,
+                ..SeriesConfig::default()
+            },
+        )
+        .series(
+            6,
+            SeriesConfig {
+                budget: 3,
+                ..SeriesConfig::default()
+            },
+        )
         .build()
         .unwrap();
     assert_eq!(t.lookup(5).config.kind, Kind::Delta, "last entry wins");
@@ -554,14 +787,30 @@ fn shared_table_sync() {
     let shared = SharedTable::new(t1.clone());
     let mut f = Filter::new(t1);
     assert!(!f.sync(&shared));
-    shared.publish(Arc::new(ThresholdTable::builder(9).default_config(quiet()).build().unwrap()));
+    shared.publish(Arc::new(
+        ThresholdTable::builder(9)
+            .default_config(quiet())
+            .build()
+            .unwrap(),
+    ));
     assert!(f.sync(&shared));
-    assert_eq!(obs(&mut f, smp(1, 0, 0, 0, 1.0))[0].verdict().threshold_version, 9);
+    assert_eq!(
+        obs(&mut f, smp(1, 0, 0, 0, 1.0))[0]
+            .verdict()
+            .threshold_version,
+        9
+    );
 }
 
 #[test]
 fn infrequent_warmup_uses_pre_sample_count() {
-    let c = SeriesConfig { expected_interval_ns: S, infrequent_factor: 2, warmup: 2, stale_factor: 1000, ..SeriesConfig::default() };
+    let c = SeriesConfig {
+        expected_interval_ns: S,
+        infrequent_factor: 2,
+        warmup: 2,
+        stale_factor: 1000,
+        ..SeriesConfig::default()
+    };
     let mut f = Filter::new(table(c));
     let i = |f: &mut Filter, t: i64| flags_of(f, smp(1, t, t, 0, t as f64)) & INFREQUENT != 0;
     assert!(!i(&mut f, 0));
@@ -571,7 +820,13 @@ fn infrequent_warmup_uses_pre_sample_count() {
 
 #[test]
 fn rev2_missing_gap_not_fed_into_interval_ewma() {
-    let c = SeriesConfig { expected_interval_ns: S, stale_factor: 3, infrequent_factor: 2, warmup: 0, ..SeriesConfig::default() };
+    let c = SeriesConfig {
+        expected_interval_ns: S,
+        stale_factor: 3,
+        infrequent_factor: 2,
+        warmup: 0,
+        ..SeriesConfig::default()
+    };
     let mut f = Filter::new(table(c));
     let mut out = Vec::new();
     for k in 0..5 {
@@ -581,15 +836,26 @@ fn rev2_missing_gap_not_fed_into_interval_ewma() {
     // 60 s gap: reported missing at 7 s, then the sample carries MISSING but
     // not INFREQUENT (the gap is not fed into the EWMA), nor do the next ones.
     f.observe(&smp(1, 64 * S, 64 * S, 0, 1.0), &mut out);
-    assert!(matches!(out[0], Record::Missing(MissingRecord { deadline_ns, .. }) if deadline_ns == 7 * S));
+    assert!(
+        matches!(out[0], Record::Missing(MissingRecord { deadline_ns, .. }) if deadline_ns == 7 * S)
+    );
     assert_eq!(out[1].verdict().flags & (MISSING | INFREQUENT), MISSING);
-    assert_eq!(flags_of(&mut f, smp(1, 65 * S, 65 * S, 0, 1.0)) & INFREQUENT, 0);
+    assert_eq!(
+        flags_of(&mut f, smp(1, 65 * S, 65 * S, 0, 1.0)) & INFREQUENT,
+        0
+    );
     // Without a missing report (tick-free, but deadline far), a long gap does raise INFREQUENT.
-    let mut g = Filter::new(table(SeriesConfig { stale_factor: 1000, ..c }));
+    let mut g = Filter::new(table(SeriesConfig {
+        stale_factor: 1000,
+        ..c
+    }));
     for k in 0..5 {
         g.observe(&smp(1, k * S, k * S, 0, 1.0), &mut out);
     }
-    assert_ne!(flags_of(&mut g, smp(1, 64 * S, 64 * S, 0, 1.0)) & INFREQUENT, 0);
+    assert_ne!(
+        flags_of(&mut g, smp(1, 64 * S, 64 * S, 0, 1.0)) & INFREQUENT,
+        0
+    );
 }
 
 #[test]
@@ -598,18 +864,30 @@ fn rev2_future_timestamp_does_not_advance_last_event() {
     assert_eq!(flags_of(&mut f, smp(1, 10 * S, 10 * S, 0, 1.0)), 0);
     // event 1 hour in the future: CORRUPT, but last_event stays at 10 s
     assert_eq!(flags_of(&mut f, smp(1, 3600 * S, 11 * S, 0, 2.0)), CORRUPT);
-    assert_eq!(flags_of(&mut f, smp(1, 12 * S, 12 * S, 0, 3.0)) & OUT_OF_ORDER, 0);
+    assert_eq!(
+        flags_of(&mut f, smp(1, 12 * S, 12 * S, 0, 3.0)) & OUT_OF_ORDER,
+        0
+    );
 }
 
 #[test]
 fn rev2_out_of_order_sample_does_not_replace_value_or_overflow_counter() {
-    let mut f = Filter::new(table(SeriesConfig { kind: Kind::Counter, ..quiet() }));
+    let mut f = Filter::new(table(SeriesConfig {
+        kind: Kind::Counter,
+        ..quiet()
+    }));
     assert_eq!(flags_of(&mut f, smp(1, 10 * S, 10 * S, 2, 100.0)), 0);
     // held-back counter sample: OOO, not OVERFLOW
-    assert_eq!(flags_of(&mut f, smp(1, 9 * S, 11 * S, 1, 90.0)), OUT_OF_ORDER);
+    assert_eq!(
+        flags_of(&mut f, smp(1, 9 * S, 11 * S, 1, 90.0)),
+        OUT_OF_ORDER
+    );
     // last_value is still 100: 95 is a decrease (OVERFLOW), 105 is fine
     assert_eq!(flags_of(&mut f, smp(1, 12 * S, 12 * S, 3, 105.0)), 0);
-    let mut g = Filter::new(table(SeriesConfig { kind: Kind::Counter, ..quiet() }));
+    let mut g = Filter::new(table(SeriesConfig {
+        kind: Kind::Counter,
+        ..quiet()
+    }));
     flags_of(&mut g, smp(1, 10 * S, 10 * S, 2, 100.0));
     flags_of(&mut g, smp(1, 9 * S, 11 * S, 1, 90.0));
     assert_eq!(flags_of(&mut g, smp(1, 12 * S, 12 * S, 3, 95.0)), OVERFLOW);
@@ -617,7 +895,13 @@ fn rev2_out_of_order_sample_does_not_replace_value_or_overflow_counter() {
 
 #[test]
 fn rev3_held_flags_carried_and_held_run_on_missing() {
-    let c = SeriesConfig { budget: 1, sample_keep: 3, window_ns: 100 * S, expected_interval_ns: S, ..SeriesConfig::default() };
+    let c = SeriesConfig {
+        budget: 1,
+        sample_keep: 3,
+        window_ns: 100 * S,
+        expected_interval_ns: S,
+        ..SeriesConfig::default()
+    };
     let mut f = Filter::new(table(c));
     let mut out = Vec::new();
     // 1 pass, 2..=4 dedup, 5..=16 summarise, 17.. sample (counter from 1)
@@ -634,7 +918,11 @@ fn rev3_held_flags_carried_and_held_run_on_missing() {
     assert_eq!(out.len(), 1);
     let v = out[0].verdict();
     assert_eq!((v.action, v.suppressed), (Action::Sample, 2));
-    assert_ne!(v.flags & CORRUPT, 0, "held flags carried by the next kept sample");
+    assert_ne!(
+        v.flags & CORRUPT,
+        0,
+        "held flags carried by the next kept sample"
+    );
     out.clear();
     f.observe(&smp(1, 20, 20, 0, f64::NAN), &mut out); // dropped
     // Staleness: held run (after any pending) then Missing.
@@ -642,14 +930,25 @@ fn rev3_held_flags_carried_and_held_run_on_missing() {
     assert_eq!(out.len(), 2, "{out:?}");
     let Record::Run(h) = out[0] else { panic!() };
     assert!(h.value.is_nan());
-    assert_eq!((h.count, h.verdict.rung, h.verdict.action), (1, Rung::Sample, Action::Sample));
-    assert_eq!(h.verdict.flags & (CORRUPT | SUMMARISED), CORRUPT | SUMMARISED);
+    assert_eq!(
+        (h.count, h.verdict.rung, h.verdict.action),
+        (1, Rung::Sample, Action::Sample)
+    );
+    assert_eq!(
+        h.verdict.flags & (CORRUPT | SUMMARISED),
+        CORRUPT | SUMMARISED
+    );
     assert!(matches!(out[1], Record::Missing(_)));
 }
 
 #[test]
 fn rev3_sample_counter_resets_on_entering_sample_rung() {
-    let c = SeriesConfig { budget: 1, sample_keep: 4, window_ns: S, ..quiet() };
+    let c = SeriesConfig {
+        budget: 1,
+        sample_keep: 4,
+        window_ns: S,
+        ..quiet()
+    };
     let mut f = Filter::new(table(c));
     let mut out = Vec::new();
     // Window 0: 18 samples: 17, 18 at sample rung (counters 1, 2).
@@ -665,71 +964,161 @@ fn rev3_sample_counter_resets_on_entering_sample_rung() {
         f.observe(&smp(1, 3 * S + k, 3 * S + k, 0, 1.0), &mut out);
     }
     let last = out.last().unwrap().verdict();
-    assert_eq!((last.action, last.rung, last.suppressed), (Action::Sample, Rung::Sample, 0), "{out:?}");
+    assert_eq!(
+        (last.action, last.rung, last.suppressed),
+        (Action::Sample, Rung::Sample, 0),
+        "{out:?}"
+    );
 }
 
 #[test]
 fn rev3_publish_rejects_non_increasing_version() {
     let mut f = Filter::new(table(quiet())); // version 7
     let same = Arc::new(ThresholdTable::builder(7).build().unwrap());
-    assert_eq!(f.publish(same), Err(PublishError::StaleVersion { current: 7, offered: 7 }));
+    assert_eq!(
+        f.publish(same),
+        Err(PublishError::StaleVersion {
+            current: 7,
+            offered: 7
+        })
+    );
     assert_eq!(f.stats().rejected_tables, 1);
     assert_eq!(f.table().version(), 7);
     let shared = SharedTable::new(Arc::new(ThresholdTable::builder(3).build().unwrap()));
     assert!(!f.sync(&shared));
-    assert!(!f.sync(&shared), "a rejected shared table is not re-offered");
+    assert!(
+        !f.sync(&shared),
+        "a rejected shared table is not re-offered"
+    );
     assert_eq!(f.stats().rejected_tables, 2);
 }
 
 #[test]
 fn rev3_neg_infinity_is_overflow_only() {
-    let mut f = Filter::new(table(SeriesConfig { min: 0.0, ..quiet() }));
-    assert_eq!(flags_of(&mut f, smp(1, S, S, 0, f64::NEG_INFINITY)), OVERFLOW);
+    let mut f = Filter::new(table(SeriesConfig {
+        min: 0.0,
+        ..quiet()
+    }));
+    assert_eq!(
+        flags_of(&mut f, smp(1, S, S, 0, f64::NEG_INFINITY)),
+        OVERFLOW
+    );
 }
 
 #[test]
 fn rev3_cold_bits_applied_at_emission_to_runs_and_missing() {
     let entry = SeriesEntry {
-        config: SeriesConfig { budget: 1, window_ns: 100 * S, expected_interval_ns: S, ..SeriesConfig::default() },
+        config: SeriesConfig {
+            budget: 1,
+            window_ns: 100 * S,
+            expected_interval_ns: S,
+            ..SeriesConfig::default()
+        },
         cold_flags: DEGRADATION,
         cold_valid_until_ns: 2 * S,
     };
-    let t = Arc::new(ThresholdTable::builder(1).cold_enabled(true).series_entry(1, entry).build().unwrap());
+    let t = Arc::new(
+        ThresholdTable::builder(1)
+            .cold_enabled(true)
+            .series_entry(1, entry)
+            .build()
+            .unwrap(),
+    );
     let mut f = Filter::new(t);
     let mut out = Vec::new();
     f.observe(&smp(1, 0, 0, 0, 1.0), &mut out);
     f.observe(&smp(1, 1, 1, 0, 1.0), &mut out); // dedup run, built while cold flags valid
     f.tick(5 * S, &mut out); // run flushed at 5 s (expired): UNCHECKED, not DEGRADATION
     let fl: Vec<u16> = out.iter().map(|r| r.verdict().flags).collect();
-    assert_eq!(fl, vec![DEGRADATION, SUMMARISED | TOO_RAPID | UNCHECKED, MISSING | UNCHECKED]);
+    assert_eq!(
+        fl,
+        vec![
+            DEGRADATION,
+            SUMMARISED | TOO_RAPID | UNCHECKED,
+            MISSING | UNCHECKED
+        ]
+    );
 }
 
 #[test]
 fn rev4_nan_bounds_invalid() {
     for c in [
-        SeriesConfig { min: f64::NAN, ..SeriesConfig::default() },
-        SeriesConfig { max: f64::NAN, ..SeriesConfig::default() },
-        SeriesConfig { max_step: f64::NAN, ..SeriesConfig::default() },
+        SeriesConfig {
+            min: f64::NAN,
+            ..SeriesConfig::default()
+        },
+        SeriesConfig {
+            max: f64::NAN,
+            ..SeriesConfig::default()
+        },
+        SeriesConfig {
+            max_step: f64::NAN,
+            ..SeriesConfig::default()
+        },
     ] {
-        assert_eq!(ThresholdTable::builder(1).series(4, c).build().unwrap_err(), ConfigError::NanBound(Some(4)));
+        assert_eq!(
+            ThresholdTable::builder(1).series(4, c).build().unwrap_err(),
+            ConfigError::NanBound(Some(4))
+        );
     }
-    let c = SeriesConfig { min: 2.0, max: 1.0, ..SeriesConfig::default() };
-    assert_eq!(ThresholdTable::builder(1).default_config(c).build().unwrap_err(), ConfigError::MinMax(None));
-    let c = SeriesConfig { budget: 0, ..SeriesConfig::default() };
-    assert_eq!(ThresholdTable::builder(1).default_config(c).build().unwrap_err(), ConfigError::Budget(None));
-    let c = SeriesConfig { expected_interval_ns: 0, ..SeriesConfig::default() };
-    assert_eq!(ThresholdTable::builder(1).default_config(c).build().unwrap_err(), ConfigError::ExpectedInterval(None));
+    let c = SeriesConfig {
+        min: 2.0,
+        max: 1.0,
+        ..SeriesConfig::default()
+    };
+    assert_eq!(
+        ThresholdTable::builder(1)
+            .default_config(c)
+            .build()
+            .unwrap_err(),
+        ConfigError::MinMax(None)
+    );
+    let c = SeriesConfig {
+        budget: 0,
+        ..SeriesConfig::default()
+    };
+    assert_eq!(
+        ThresholdTable::builder(1)
+            .default_config(c)
+            .build()
+            .unwrap_err(),
+        ConfigError::Budget(None)
+    );
+    let c = SeriesConfig {
+        expected_interval_ns: 0,
+        ..SeriesConfig::default()
+    };
+    assert_eq!(
+        ThresholdTable::builder(1)
+            .default_config(c)
+            .build()
+            .unwrap_err(),
+        ConfigError::ExpectedInterval(None)
+    );
 }
 
 #[test]
 fn rev4_window_length_change_keeps_window_start() {
-    let c = SeriesConfig { budget: 2, window_ns: S, ..quiet() };
+    let c = SeriesConfig {
+        budget: 2,
+        window_ns: S,
+        ..quiet()
+    };
     let mut f = Filter::new(table(c));
     let mut out = Vec::new();
     f.observe(&smp(1, 0, 0, 0, 1.0), &mut out); // window [0, 1s)
     f.observe(&smp(1, 1, 1, 0, 2.0), &mut out);
-    let c10 = SeriesConfig { window_ns: 10 * S, ..c };
-    f.publish(Arc::new(ThresholdTable::builder(8).default_config(c10).build().unwrap())).unwrap();
+    let c10 = SeriesConfig {
+        window_ns: 10 * S,
+        ..c
+    };
+    f.publish(Arc::new(
+        ThresholdTable::builder(8)
+            .default_config(c10)
+            .build()
+            .unwrap(),
+    ))
+    .unwrap();
     // 1.5 s < 0 + 10 s: same window, so the third sample exceeds the budget.
     out.clear();
     f.observe(&smp(1, S + S / 2, S + S / 2, 0, 3.0), &mut out);
@@ -740,19 +1129,28 @@ fn rev4_window_length_change_keeps_window_start() {
 }
 
 fn ep(series: u64, t: i64, seq: u64, value: f64, start_ns: i64) -> Sample {
-    Sample { start_ns, ..smp(series, t, t, seq, value) }
+    Sample {
+        start_ns,
+        ..smp(series, t, t, seq, value)
+    }
 }
 
 #[test]
 fn rev6_epoch_change_resets_counter_and_seq() {
-    let mut f = Filter::new(table(SeriesConfig { kind: Kind::Counter, ..quiet() }));
+    let mut f = Filter::new(table(SeriesConfig {
+        kind: Kind::Counter,
+        ..quiet()
+    }));
     assert_eq!(flags_of(&mut f, ep(1, S, 10, 100.0, 5)), 0);
     assert_eq!(flags_of(&mut f, ep(1, 2 * S, 11, 110.0, 5)), 0);
     // Restart: newer epoch, counter and seq start again: neither OVERFLOW nor OUT_OF_ORDER.
     assert_eq!(flags_of(&mut f, ep(1, 3 * S, 1, 3.0, 7)), 0);
     assert_eq!(flags_of(&mut f, ep(1, 4 * S, 2, 4.0, 7)), 0);
     // A late sample from the old epoch is out of order.
-    assert_eq!(flags_of(&mut f, ep(1, 5 * S, 12, 120.0, 5)) & OUT_OF_ORDER, OUT_OF_ORDER);
+    assert_eq!(
+        flags_of(&mut f, ep(1, 5 * S, 12, 120.0, 5)) & OUT_OF_ORDER,
+        OUT_OF_ORDER
+    );
     // Without a declared epoch a decrease is still OVERFLOW.
     assert_ne!(flags_of(&mut f, ep(1, 6 * S, 3, 1.0, 0)) & OVERFLOW, 0);
     // Epoch change with seq 0 resets last_seq to 0.
@@ -762,8 +1160,19 @@ fn rev6_epoch_change_resets_counter_and_seq() {
 
 #[test]
 fn rev6_retire_flushes_frees_and_emits_no_missing() {
-    let c = SeriesConfig { budget: 1, window_ns: 100 * S, expected_interval_ns: S, ..SeriesConfig::default() };
-    let t = Arc::new(ThresholdTable::builder(1).default_config(c).max_series(2).build().unwrap());
+    let c = SeriesConfig {
+        budget: 1,
+        window_ns: 100 * S,
+        expected_interval_ns: S,
+        ..SeriesConfig::default()
+    };
+    let t = Arc::new(
+        ThresholdTable::builder(1)
+            .default_config(c)
+            .max_series(2)
+            .build()
+            .unwrap(),
+    );
     let mut f = Filter::new(t);
     let mut out = Vec::new();
     f.observe(&smp(1, 0, 0, 0, 1.0), &mut out);
@@ -772,7 +1181,14 @@ fn rev6_retire_flushes_frees_and_emits_no_missing() {
     out.clear();
     f.retire(1, &mut out);
     assert_eq!(out.len(), 1);
-    assert!(matches!(out[0], Record::Run(RunRecord { series: 1, count: 1, .. })));
+    assert!(matches!(
+        out[0],
+        Record::Run(RunRecord {
+            series: 1,
+            count: 1,
+            ..
+        })
+    ));
     assert_eq!(f.stats().series_count, 1);
     f.retire(1, &mut out); // unknown: nothing
     f.retire(99, &mut out);
@@ -788,13 +1204,23 @@ fn rev6_retire_flushes_frees_and_emits_no_missing() {
     let fl = flags_of(&mut f, smp(1, 101 * S, 101 * S, 0, 1.0));
     assert_eq!(fl, UNCHECKED, "cap: 2 and 3 live");
     f.retire(3, &mut out);
-    assert_eq!(flags_of(&mut f, smp(1, 102 * S, 102 * S, 0, 1.0)), 0, "new series, no MISSING");
+    assert_eq!(
+        flags_of(&mut f, smp(1, 102 * S, 102 * S, 0, 1.0)),
+        0,
+        "new series, no MISSING"
+    );
 }
 
 #[test]
 fn rev6_retire_churn_keeps_index_consistent() {
     // Many creates and retires through a small table exercise backward-shift deletion.
-    let t = Arc::new(ThresholdTable::builder(1).default_config(quiet()).max_series(16).build().unwrap());
+    let t = Arc::new(
+        ThresholdTable::builder(1)
+            .default_config(quiet())
+            .max_series(16)
+            .build()
+            .unwrap(),
+    );
     let mut f = Filter::new(t);
     let mut live: std::collections::BTreeSet<u64> = Default::default();
     let mut x = 0x2545_f491_4f6c_dd1du64;
@@ -810,9 +1236,16 @@ fn rev6_retire_churn_keeps_index_consistent() {
         } else {
             out.clear();
             f.observe(&smp(id, step, step, 0, 1.0), &mut out);
-            let s = out.iter().find(|r| matches!(r, Record::Sample { .. })).unwrap();
+            let s = out
+                .iter()
+                .find(|r| matches!(r, Record::Sample { .. }))
+                .unwrap();
             if live.contains(&id) {
-                assert_ne!(s.verdict().flags, UNCHECKED, "existing series must be found");
+                assert_ne!(
+                    s.verdict().flags,
+                    UNCHECKED,
+                    "existing series must be found"
+                );
             } else if live.len() < 16 {
                 assert_ne!(s.verdict().flags, UNCHECKED);
                 live.insert(id);
@@ -829,16 +1262,44 @@ fn rev6_class_configuration() {
     let t = Arc::new(
         ThresholdTable::builder(1)
             .default_config(quiet())
-            .class(3, SeriesConfig { max: 10.0, ..quiet() })
-            .series(7, SeriesConfig { max: 1000.0, ..quiet() })
+            .class(
+                3,
+                SeriesConfig {
+                    max: 10.0,
+                    ..quiet()
+                },
+            )
+            .series(
+                7,
+                SeriesConfig {
+                    max: 1000.0,
+                    ..quiet()
+                },
+            )
             .build()
             .unwrap(),
     );
     let mut f = Filter::new(t);
-    let s = |id, class| Sample { class, ..smp(id, S, S, 0, 50.0) };
+    let s = |id, class| Sample {
+        class,
+        ..smp(id, S, S, 0, 50.0)
+    };
     assert_eq!(flags_of(&mut f, s(1, 3)), OVERFLOW, "class entry");
     assert_eq!(flags_of(&mut f, s(2, 4)), 0, "class without entry: default");
-    assert_eq!(flags_of(&mut f, s(7, 3)), 0, "per-series entry wins over class");
-    let bad = SeriesConfig { window_ns: 0, ..quiet() };
-    assert_eq!(ThresholdTable::builder(1).class(5, bad).build().unwrap_err(), ConfigError::Class(5));
+    assert_eq!(
+        flags_of(&mut f, s(7, 3)),
+        0,
+        "per-series entry wins over class"
+    );
+    let bad = SeriesConfig {
+        window_ns: 0,
+        ..quiet()
+    };
+    assert_eq!(
+        ThresholdTable::builder(1)
+            .class(5, bad)
+            .build()
+            .unwrap_err(),
+        ConfigError::Class(5)
+    );
 }

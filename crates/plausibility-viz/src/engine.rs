@@ -6,7 +6,10 @@
 //! from a recorded output interleaved by its emission clock (replay).
 
 use crate::convert;
-use crate::protocol::{Batch, CanaryEvent, ColdHealth, ColdTuple, F, Health, InTuple, Latency, RecTuple, RungTuple, SeriesMeta};
+use crate::protocol::{
+    Batch, CanaryEvent, ColdHealth, ColdTuple, F, Health, InTuple, Latency, RecTuple, RungTuple,
+    SeriesMeta,
+};
 use crate::run::{Run, unknown_series};
 use plausibility_core as pc;
 use plausibility_corpus::InputRecord;
@@ -112,7 +115,10 @@ impl Engine {
         let r = &self.run;
         self.t_cursor >= r.truth_events.len()
             && self.in_cursor >= r.data.input.len()
-            && r.data.output.as_ref().is_none_or(|o| self.out_cursor >= o.len())
+            && r.data
+                .output
+                .as_ref()
+                .is_none_or(|o| self.out_cursor >= o.len())
             && self.ctl_cursor >= r.data.layers.control.len()
             && self.model_cursor >= r.data.layers.model.len()
             && self.canary_cursor >= r.data.layers.canaries.len()
@@ -281,7 +287,12 @@ impl Engine {
                 break;
             }
             let s = self.idx(c.series, b);
-            b.cn.push(CanaryEvent { s, at_ns: c.at_ns, failure: c.failure.clone(), path: c.path.clone() });
+            b.cn.push(CanaryEvent {
+                s,
+                at_ns: c.at_ns,
+                failure: c.failure.clone(),
+                path: c.path.clone(),
+            });
             self.cold.canary_failures += 1;
             self.canary_cursor += 1;
         }
@@ -316,7 +327,13 @@ impl Engine {
                 }
             }
         }
-        let gone: Vec<u32> = self.cold.flags.keys().filter(|i| !seen.contains(i)).copied().collect();
+        let gone: Vec<u32> = self
+            .cold
+            .flags
+            .keys()
+            .filter(|i| !seen.contains(i))
+            .copied()
+            .collect();
         for i in gone {
             self.cold.flags.remove(&i);
             b.c.push(ColdTuple(i, at, 0));
@@ -366,7 +383,9 @@ impl Engine {
             t: self.clock,
             samples_in: self.samples_in,
             records_out: self.records_out,
-            series: stats.map(|s| s.series_count as u64).unwrap_or((self.run.meta.series.len() + self.extra_meta.len()) as u64),
+            series: stats
+                .map(|s| s.series_count as u64)
+                .unwrap_or((self.run.meta.series.len() + self.extra_meta.len()) as u64),
             by_action: self.by_action,
             by_kind: self.by_kind,
             suppressed: self.suppressed,
@@ -375,7 +394,11 @@ impl Engine {
                 .run
                 .layers
                 .cold
-                .then(|| self.cold.last_table_ns.map(|l| (self.clock - l).max(0) as u64 / 1_000_000))
+                .then(|| {
+                    self.cold
+                        .last_table_ns
+                        .map(|l| (self.clock - l).max(0) as u64 / 1_000_000)
+                })
                 .flatten(),
             cold: self.run.layers.cold.then(|| ColdHealth {
                 up: self.cold.valid_until_ns.is_some_and(|v| self.clock < v),

@@ -8,7 +8,11 @@ use plausibility_sim::{Scenario, score};
 use std::path::Path;
 
 fn root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap()
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
 }
 
 fn simulate(name: &str, seed: u64) -> (Vec<TruthRecord>, Vec<OutputRecord>) {
@@ -43,7 +47,10 @@ fn wrong_bottleneck_is_a_model_mismatch() {
         .unwrap();
     assert_eq!(v.target, "fraud.b");
     let e = v.expected.as_ref().unwrap();
-    assert_eq!((e.signal.as_str(), e.zone.as_str()), ("api.latency_ms", "b"));
+    assert_eq!(
+        (e.signal.as_str(), e.zone.as_str()),
+        ("api.latency_ms", "b")
+    );
     assert!(v.energy.unwrap() >= 0.25);
     assert_eq!(s.flagged_clean, 0);
 }

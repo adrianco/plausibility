@@ -54,10 +54,20 @@ type St = AxState<Arc<Config>>;
 
 fn asset(cfg: &Config, name: &str, ctype: &'static str) -> Response {
     match std::fs::read(cfg.assets.join(name)) {
-        Ok(b) => ([(header::CONTENT_TYPE, ctype), (header::CACHE_CONTROL, "no-cache")], b).into_response(),
+        Ok(b) => (
+            [
+                (header::CONTENT_TYPE, ctype),
+                (header::CACHE_CONTROL, "no-cache"),
+            ],
+            b,
+        )
+            .into_response(),
         Err(e) => (
             StatusCode::NOT_FOUND,
-            format!("{}: {e}\nBuild the app first: cd viz && npm ci && npm run build\n", cfg.assets.join(name).display()),
+            format!(
+                "{}: {e}\nBuild the app first: cd viz && npm ci && npm run build\n",
+                cfg.assets.join(name).display()
+            ),
         )
             .into_response(),
     }
@@ -88,7 +98,12 @@ pub fn list_scenarios(dir: &std::path::Path) -> Vec<ScenarioInfo> {
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|x| x == "toml"))
         .filter_map(|p| plausibility_sim::Scenario::load(&p).ok())
-        .map(|s| ScenarioInfo { name: s.name, description: s.description, duration_s: s.duration_s, seed: s.seed.unwrap_or(1) })
+        .map(|s| ScenarioInfo {
+            name: s.name,
+            description: s.description,
+            duration_s: s.duration_s,
+            seed: s.seed.unwrap_or(1),
+        })
         .collect();
     v.sort_by(|a, b| a.name.cmp(&b.name));
     v
@@ -103,7 +118,10 @@ pub fn list_runs(dir: &std::path::Path) -> Vec<String> {
         .into_iter()
         .flatten()
         .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| crate::run::INPUT_NAMES.iter().any(|n| p.join(n).is_file()) && p.join("truth.jsonl").is_file())
+        .filter(|p| {
+            crate::run::INPUT_NAMES.iter().any(|n| p.join(n).is_file())
+                && p.join("truth.jsonl").is_file()
+        })
         .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
         .collect();
     v.sort();
@@ -151,7 +169,10 @@ pub fn load(cfg: &Config, q: &WsQuery) -> Result<(String, RunData), String> {
         "replay" => {
             let name = q.run.as_deref().ok_or("replay needs run=NAME")?;
             let dir = child_dir(&cfg.runs, name).ok_or_else(|| format!("unknown run {name}"))?;
-            Ok(("replay".into(), RunData::load_dir(&dir, !q.compute.unwrap_or(false))?))
+            Ok((
+                "replay".into(),
+                RunData::load_dir(&dir, !q.compute.unwrap_or(false))?,
+            ))
         }
         m => Err(format!("unknown mode {m}")),
     }
@@ -173,7 +194,10 @@ async fn export_run(AxState(c): St, Query(q): Query<ExportQuery>) -> Response {
         Ok(Ok((name, html))) => (
             [
                 (header::CONTENT_TYPE, "text/html; charset=utf-8".to_string()),
-                (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}.html\"")),
+                (
+                    header::CONTENT_DISPOSITION,
+                    format!("attachment; filename=\"{name}.html\""),
+                ),
             ],
             html,
         )
@@ -184,7 +208,8 @@ async fn export_run(AxState(c): St, Query(q): Query<ExportQuery>) -> Response {
 }
 
 async fn ws(AxState(c): St, Query(q): Query<WsQuery>, up: WebSocketUpgrade) -> Response {
-    up.max_message_size(1 << 20).on_upgrade(move |sock| session(sock, c, q))
+    up.max_message_size(1 << 20)
+        .on_upgrade(move |sock| session(sock, c, q))
 }
 
 async fn send(sock: &mut WebSocket, m: &ServerMsg) -> bool {
@@ -205,7 +230,13 @@ pub struct Pacer {
 impl Pacer {
     pub fn new(engine: Engine, speed: f64) -> Pacer {
         let t = engine.start_ns() as f64;
-        Pacer { engine, playing: true, speed: clamp_speed(speed), t, end_sent: false }
+        Pacer {
+            engine,
+            playing: true,
+            speed: clamp_speed(speed),
+            t,
+            end_sent: false,
+        }
     }
 
     fn duration(&self) -> i64 {
@@ -220,7 +251,11 @@ impl Pacer {
             return b;
         }
         self.t += wall.as_secs_f64() * self.speed * 1e9;
-        let target = if self.t as i64 >= self.duration() { i64::MAX } else { self.t as i64 };
+        let target = if self.t as i64 >= self.duration() {
+            i64::MAX
+        } else {
+            self.t as i64
+        };
         self.engine.advance(target, &mut b);
         b.t = (self.t as i64).min(self.duration());
         b
@@ -235,7 +270,10 @@ impl Pacer {
         let mut t = self.engine.start_ns();
         loop {
             t = (t + SEEK_CHUNK_NS).min(t_ns);
-            let mut b = Batch { ff: true, ..Batch::default() };
+            let mut b = Batch {
+                ff: true,
+                ..Batch::default()
+            };
             self.engine.advance(t, &mut b);
             b.t = t;
             out.push(b);
@@ -248,7 +286,12 @@ impl Pacer {
     }
 
     pub fn state(&self) -> State {
-        State { playing: self.playing, speed: self.speed, t: (self.t as i64).min(self.duration()), done: self.engine.is_done() }
+        State {
+            playing: self.playing,
+            speed: self.speed,
+            t: (self.t as i64).min(self.duration()),
+            done: self.engine.is_done(),
+        }
     }
 
     /// Apply a control message; returns batches to send (seek) .
@@ -273,7 +316,8 @@ impl Pacer {
 
 async fn session(mut sock: WebSocket, cfg: Arc<Config>, q: WsQuery) {
     let speed = q.speed.unwrap_or(30.0);
-    let loaded = tokio::task::spawn_blocking(move || load(&cfg, &q).map(|(m, d)| (m, Run::new(d)))).await;
+    let loaded =
+        tokio::task::spawn_blocking(move || load(&cfg, &q).map(|(m, d)| (m, Run::new(d)))).await;
     let (mode, run) = match loaded {
         Ok(Ok(x)) => x,
         Ok(Err(e)) => {
@@ -281,7 +325,13 @@ async fn session(mut sock: WebSocket, cfg: Arc<Config>, q: WsQuery) {
             return;
         }
         Err(e) => {
-            send(&mut sock, &ServerMsg::Error { message: e.to_string() }).await;
+            send(
+                &mut sock,
+                &ServerMsg::Error {
+                    message: e.to_string(),
+                },
+            )
+            .await;
             return;
         }
     };
@@ -302,7 +352,8 @@ async fn session(mut sock: WebSocket, cfg: Arc<Config>, q: WsQuery) {
         description: d.description.clone(),
         layers: run.layers,
     });
-    if !send(&mut sock, &hello).await || !send(&mut sock, &ServerMsg::Meta(run.meta.clone())).await {
+    if !send(&mut sock, &hello).await || !send(&mut sock, &ServerMsg::Meta(run.meta.clone())).await
+    {
         return;
     }
     if !send(&mut sock, &ServerMsg::State(p.state())).await {

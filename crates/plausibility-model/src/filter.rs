@@ -878,9 +878,7 @@ impl<C: Contradiction, L: EffectLearner> ModelFilter<C, L> {
                     true,
                 )
             });
-            let z = cusum
-                .z(fed)
-                .clamp(-cfg.cusum_clip, cfg.cusum_clip);
+            let z = cusum.z(fed).clamp(-cfg.cusum_clip, cfg.cusum_clip);
             ce.upper = (ce.upper + z - cfg.cusum_k).max(0.0);
             if cusum.update(fed).is_some() {
                 flags |= mf::DEGRADATION;
@@ -953,7 +951,9 @@ impl<C: Contradiction, L: EffectLearner> ModelFilter<C, L> {
                     self.cfg.min_samples,
                 );
                 match (base.filter(|b| *b != 0.0), obs) {
-                    (Some(b), Some(x)) => changes[i] = (((x - b) / b.abs()) as f32).clamp(-1.0, 1.0),
+                    (Some(b), Some(x)) => {
+                        changes[i] = (((x - b) / b.abs()) as f32).clamp(-1.0, 1.0)
+                    }
                     _ => ok = false,
                 }
             }
@@ -1000,10 +1000,7 @@ impl<C: Contradiction, L: EffectLearner> ModelFilter<C, L> {
                 if !st.reported && now - since >= self.cfg.input_sustain_ns {
                     st.reported = true;
                     let what = if n == 0 {
-                        format!(
-                            "no record for {} s",
-                            last.map_or(0, |l| (now - l) / SEC)
-                        )
+                        format!("no record for {} s", last.map_or(0, |l| (now - l) / SEC))
                     } else {
                         format!(
                             "{low} of {n} records in the last {} s below confidence {min}",
@@ -1027,7 +1024,9 @@ impl<C: Contradiction, L: EffectLearner> ModelFilter<C, L> {
                 &place_of(&name, &zone),
                 VerdictSource::Timer,
                 mf::MISSING_INPUTS,
-                vec![format!("model_missing_inputs: {id} reads {name} in {zone}: {what}")],
+                vec![format!(
+                    "model_missing_inputs: {id} reads {name} in {zone}: {what}"
+                )],
             );
             self.out.push(v);
         }

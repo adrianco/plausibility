@@ -1,7 +1,9 @@
 //! `plausibility-model`: the model filter over a simulated run (ADR 15).
 
 use plausibility_control::contract;
-use plausibility_corpus::{InputRecord, JsonlWriter, OutputRecord, TruthRecord, read_file, read_records};
+use plausibility_corpus::{
+    InputRecord, JsonlWriter, OutputRecord, TruthRecord, read_file, read_records,
+};
 use plausibility_memory::closed_loop::{self, LoopOptions};
 use plausibility_model::{ModelConfig, simrun};
 use plausibility_sim::{Scenario, score};
@@ -157,7 +159,10 @@ fn cmd_assess(args: &[String]) -> Result<(), String> {
         "scenario", "model hazard", "detected", "worst ttd s"
     );
     for ((sc, h), (d, n, ttd)) in &det {
-        let worst = ttd.iter().max().map_or("-".to_string(), |t| format!("{}", t / 1000));
+        let worst = ttd
+            .iter()
+            .max()
+            .map_or("-".to_string(), |t| format!("{}", t / 1000));
         println!("{sc:<26} {h:<26} {:>10} {worst:>12}", format!("{d}/{n}"));
     }
     if !other.is_empty() {
@@ -174,8 +179,11 @@ fn cmd_assess(args: &[String]) -> Result<(), String> {
         let by: Vec<String> = by.iter().map(|(k, n)| format!("{k} {n}")).collect();
         println!("{sc:<26} {:>18}  {}", format!("{a}/{b}"), by.join(", "));
     }
-    println!("
-{:<26} {:>18} {:>16}", "scenario", "outcomes recorded", "learned judged");
+    println!(
+        "
+{:<26} {:>18} {:>16}",
+        "scenario", "outcomes recorded", "learned judged"
+    );
     for (sc, (a, b)) in &learned {
         println!("{sc:<26} {a:>18} {b:>16}");
     }

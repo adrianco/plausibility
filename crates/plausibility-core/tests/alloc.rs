@@ -49,7 +49,11 @@ fn traffic(f: &mut Filter, sink: &mut CountingSink, n_series: u64, rounds: u64, 
                     1 => -1.0,
                     _ => ((x >> 8) % 4) as f64,
                 };
-                let ev = if x.is_multiple_of(97) { t - 5000 * MS } else { t };
+                let ev = if x.is_multiple_of(97) {
+                    t - 5000 * MS
+                } else {
+                    t
+                };
                 f.observe(&Sample::new(s, ev, t + k, r * 64 + k as u64 + 1, v), sink);
             }
         }
@@ -63,8 +67,20 @@ fn traffic(f: &mut Filter, sink: &mut CountingSink, n_series: u64, rounds: u64, 
 
 #[test]
 fn zero_allocations_per_sample_in_steady_state() {
-    let cfg = SeriesConfig { expected_interval_ns: 50 * MS, budget: 2, sample_keep: 4, window_ns: 100 * MS, ..SeriesConfig::default() };
-    let table = Arc::new(ThresholdTable::builder(1).default_config(cfg).max_series(5_000).build().unwrap());
+    let cfg = SeriesConfig {
+        expected_interval_ns: 50 * MS,
+        budget: 2,
+        sample_keep: 4,
+        window_ns: 100 * MS,
+        ..SeriesConfig::default()
+    };
+    let table = Arc::new(
+        ThresholdTable::builder(1)
+            .default_config(cfg)
+            .max_series(5_000)
+            .build()
+            .unwrap(),
+    );
     let mut f = Filter::new(table);
     let mut sink = CountingSink::default();
     // Warm-up: create every series (still allocation-free by construction, but excluded).
@@ -78,5 +94,10 @@ fn zero_allocations_per_sample_in_steady_state() {
     assert_eq!(st.series_count, 5_000);
     assert!(st.overflow_series > 0);
     assert!(sink.records > 100_000);
-    assert_eq!(after - before, 0, "allocations during {} records", sink.records);
+    assert_eq!(
+        after - before,
+        0,
+        "allocations during {} records",
+        sink.records
+    );
 }

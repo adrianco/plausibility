@@ -85,7 +85,10 @@ fn learned_effect_is_used_and_marked() {
     let v = judged[0];
     let e = v.expected.as_ref().unwrap();
     assert_eq!(e.origin, EffectOrigin::Learned);
-    assert_eq!((e.signal.as_str(), e.direction.as_str()), ("payment.cpu_pct", "up"));
+    assert_eq!(
+        (e.signal.as_str(), e.direction.as_str()),
+        ("payment.cpu_pct", "up")
+    );
     assert!((e.magnitude - 0.15).abs() < 0.01, "{}", e.magnitude);
     assert_eq!(v.at_ns, 1320 * SEC);
     assert!(v.flags & model_flags::MISMATCH != 0);

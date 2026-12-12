@@ -27,7 +27,9 @@ model.jsonl (plausibility-model run); see viz/README.md for the commands.
 ";
 
 fn arg(args: &[String], name: &str) -> Option<String> {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1).cloned())
 }
 
 fn dir_arg(args: &[String], name: &str, default: &str) -> PathBuf {
@@ -38,7 +40,9 @@ fn dir_arg(args: &[String], name: &str, default: &str) -> PathBuf {
     if here.exists() {
         return here;
     }
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(default)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(default)
 }
 
 async fn serve(args: &[String]) -> Result<(), String> {
@@ -48,28 +52,50 @@ async fn serve(args: &[String]) -> Result<(), String> {
         assets: dir_arg(args, "--assets", "viz/dist"),
     };
     let host = arg(args, "--host").unwrap_or_else(|| "127.0.0.1".into());
-    let port: u16 = arg(args, "--port").map(|p| p.parse().map_err(|_| format!("bad --port {p}"))).transpose()?.unwrap_or(8077);
-    let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await.map_err(|e| format!("bind {host}:{port}: {e}"))?;
+    let port: u16 = arg(args, "--port")
+        .map(|p| p.parse().map_err(|_| format!("bad --port {p}")))
+        .transpose()?
+        .unwrap_or(8077);
+    let listener = tokio::net::TcpListener::bind((host.as_str(), port))
+        .await
+        .map_err(|e| format!("bind {host}:{port}: {e}"))?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     if !cfg.assets.join("index.html").is_file() {
-        eprintln!("warning: {} has no index.html; build it with: cd viz && npm ci && npm run build", cfg.assets.display());
+        eprintln!(
+            "warning: {} has no index.html; build it with: cd viz && npm ci && npm run build",
+            cfg.assets.display()
+        );
     }
     println!("plausibility-viz listening on http://{addr}/");
-    println!("  scenarios {}  runs {}  assets {}", cfg.scenarios.display(), cfg.runs.display(), cfg.assets.display());
-    axum::serve(listener, router(cfg)).await.map_err(|e| e.to_string())
+    println!(
+        "  scenarios {}  runs {}  assets {}",
+        cfg.scenarios.display(),
+        cfg.runs.display(),
+        cfg.assets.display()
+    );
+    axum::serve(listener, router(cfg))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 fn export_cmd(args: &[String]) -> Result<(), String> {
     let out = PathBuf::from(arg(args, "--out").ok_or("missing --out")?);
     let assets = dir_arg(args, "--assets", "viz/dist");
-    let max_mb: f64 = arg(args, "--max-mb").map(|s| s.parse().map_err(|_| format!("bad --max-mb {s}"))).transpose()?.unwrap_or(15.0);
+    let max_mb: f64 = arg(args, "--max-mb")
+        .map(|s| s.parse().map_err(|_| format!("bad --max-mb {s}")))
+        .transpose()?
+        .unwrap_or(15.0);
     let data = if let Some(dir) = arg(args, "--run") {
         RunData::load_dir(Path::new(&dir), !args.iter().any(|a| a == "--compute"))?
     } else if let Some(sc) = arg(args, "--scenario") {
-        let seed = arg(args, "--seed").map(|s| s.parse::<u64>().map_err(|_| format!("bad --seed {s}"))).transpose()?;
+        let seed = arg(args, "--seed")
+            .map(|s| s.parse::<u64>().map_err(|_| format!("bad --seed {s}")))
+            .transpose()?;
         RunData::simulate(Path::new(&sc), seed)?
     } else {
-        return Err(format!("export needs --run DIR or --scenario FILE\n\n{USAGE}"));
+        return Err(format!(
+            "export needs --run DIR or --scenario FILE\n\n{USAGE}"
+        ));
     };
     let run = Arc::new(Run::new(data));
     let (html, rep) = export::build_html(run, &assets, (max_mb * 1024.0 * 1024.0) as usize)?;

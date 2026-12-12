@@ -67,7 +67,10 @@ impl<T> Shared<T> {
     /// True if `cached` is the current value (one acquire load).
     #[inline]
     pub fn is_current(&self, cached: &Arc<T>) -> bool {
-        ptr::eq(self.ptr.load(Ordering::Acquire) as *const T, Arc::as_ptr(cached))
+        ptr::eq(
+            self.ptr.load(Ordering::Acquire) as *const T,
+            Arc::as_ptr(cached),
+        )
     }
 
     /// Replace the current value. Waits for readers inside `load`'s bracket,

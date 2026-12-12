@@ -2,7 +2,9 @@
 //! recorded filter output, plus the derived series index and truth schedule.
 
 use crate::protocol::{ControllerMeta, EdgeMeta, Layers, Meta, SeriesMeta, TruthEvent};
-use plausibility_corpus::{ControlVerdict, InputRecord, ModelVerdict, OutputRecord, TruthRecord, read_file, read_records};
+use plausibility_corpus::{
+    ControlVerdict, InputRecord, ModelVerdict, OutputRecord, TruthRecord, read_file, read_records,
+};
 use plausibility_sim::Scenario;
 use std::collections::HashMap;
 use std::io::BufReader;
@@ -62,18 +64,31 @@ pub struct LayerFiles {
 /// model records and canary failures, each sorted by time (stable).
 pub fn load_layers(dir: &Path) -> Result<LayerFiles, String> {
     let p = dir.join(CONTROL_NAME);
-    let mut control: Vec<ControlVerdict> =
-        if p.is_file() { read_file(&p).map_err(|e| format!("{}: {e}", p.display()))? } else { Vec::new() };
+    let mut control: Vec<ControlVerdict> = if p.is_file() {
+        read_file(&p).map_err(|e| format!("{}: {e}", p.display()))?
+    } else {
+        Vec::new()
+    };
     control.sort_by_key(|v| v.at_ns);
     let p = dir.join(MODEL_NAME);
-    let mut model: Vec<ModelVerdict> =
-        if p.is_file() { read_file(&p).map_err(|e| format!("{}: {e}", p.display()))? } else { Vec::new() };
+    let mut model: Vec<ModelVerdict> = if p.is_file() {
+        read_file(&p).map_err(|e| format!("{}: {e}", p.display()))?
+    } else {
+        Vec::new()
+    };
     model.sort_by_key(|v| v.at_ns);
     let p = dir.join(CANARY_NAME);
-    let mut canaries: Vec<CanaryLine> =
-        if p.is_file() { read_values(&p)?.iter().filter_map(canary_line).collect() } else { Vec::new() };
+    let mut canaries: Vec<CanaryLine> = if p.is_file() {
+        read_values(&p)?.iter().filter_map(canary_line).collect()
+    } else {
+        Vec::new()
+    };
     canaries.sort_by_key(|c| c.at_ns);
-    Ok(LayerFiles { control, model, canaries })
+    Ok(LayerFiles {
+        control,
+        model,
+        canaries,
+    })
 }
 
 pub struct RunData {
@@ -123,11 +138,14 @@ impl RunData {
     /// `truth.jsonl`, when `use_output` the first of [`OUTPUT_NAMES`]
     /// present, and the optional layers ([`load_layers`]).
     pub fn load_dir(dir: &Path, use_output: bool) -> Result<RunData, String> {
-        let in_name = INPUT_NAMES.into_iter().find(|n| dir.join(n).is_file()).unwrap_or("input.jsonl");
-        let input: Vec<InputRecord> =
-            read_file(dir.join(in_name)).map_err(|e| format!("{}/{in_name}: {e}", dir.display()))?;
-        let truth: Vec<TruthRecord> =
-            read_file(dir.join("truth.jsonl")).map_err(|e| format!("{}/truth.jsonl: {e}", dir.display()))?;
+        let in_name = INPUT_NAMES
+            .into_iter()
+            .find(|n| dir.join(n).is_file())
+            .unwrap_or("input.jsonl");
+        let input: Vec<InputRecord> = read_file(dir.join(in_name))
+            .map_err(|e| format!("{}/{in_name}: {e}", dir.display()))?;
+        let truth: Vec<TruthRecord> = read_file(dir.join("truth.jsonl"))
+            .map_err(|e| format!("{}/truth.jsonl: {e}", dir.display()))?;
         let mut output = None;
         let mut files = vec![in_name];
         if use_output {
@@ -153,7 +171,10 @@ impl RunData {
         let source = format!("{} ({})", dir.display(), files.join(", "));
         let (mut scenario, seed) = meta_of(&truth);
         if scenario.is_empty() {
-            scenario = dir.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            scenario = dir
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
         }
         Ok(RunData {
             duration_ns: duration(&truth, &input),
@@ -237,7 +258,16 @@ impl Run {
         let mut controllers = Vec::new();
         for r in &data.truth {
             match r {
-                TruthRecord::Series { series: id, name, zone, component, signal, metric_kind, expected_interval_ns, .. } => {
+                TruthRecord::Series {
+                    series: id,
+                    name,
+                    zone,
+                    component,
+                    signal,
+                    metric_kind,
+                    expected_interval_ns,
+                    ..
+                } => {
                     if index.contains_key(&id.0) {
                         continue;
                     }
@@ -254,24 +284,37 @@ impl Run {
                         interval_ns: *expected_interval_ns,
                     });
                 }
-                TruthRecord::Edge { from, to, relation } => {
-                    edges.push(EdgeMeta { from: from.clone(), to: to.clone(), relation: relation.clone() })
-                }
-                TruthRecord::Controller { controller, controller_kind, version, runbook_version, .. } => {
-                    controllers.push(ControllerMeta {
-                        controller: controller.clone(),
-                        controller_kind: controller_kind.clone(),
-                        version: version.clone(),
-                        runbook_version: runbook_version.clone(),
-                    })
-                }
+                TruthRecord::Edge { from, to, relation } => edges.push(EdgeMeta {
+                    from: from.clone(),
+                    to: to.clone(),
+                    relation: relation.clone(),
+                }),
+                TruthRecord::Controller {
+                    controller,
+                    controller_kind,
+                    version,
+                    runbook_version,
+                    ..
+                } => controllers.push(ControllerMeta {
+                    controller: controller.clone(),
+                    controller_kind: controller_kind.clone(),
+                    version: version.clone(),
+                    runbook_version: runbook_version.clone(),
+                }),
                 _ => {}
             }
         }
         let mut truth_events = Vec::new();
         for r in &data.truth {
             match r {
-                TruthRecord::Injection { id, hazard, series: ids, start_ns, end_ns, params } => {
+                TruthRecord::Injection {
+                    id,
+                    hazard,
+                    series: ids,
+                    start_ns,
+                    end_ns,
+                    params,
+                } => {
                     let idxs = ids
                         .iter()
                         .map(|s| {
@@ -288,11 +331,20 @@ impl Run {
                         series: idxs,
                         start_ns: *start_ns,
                         end_ns: *end_ns,
-                        derived: params.get("derived").and_then(|d| d.as_bool()).unwrap_or(false),
+                        derived: params
+                            .get("derived")
+                            .and_then(|d| d.as_bool())
+                            .unwrap_or(false),
                         params: params.clone(),
                     });
                 }
-                TruthRecord::Action { controller, action, target, at_ns, params } => truth_events.push(TruthEvent::Action {
+                TruthRecord::Action {
+                    controller,
+                    action,
+                    target,
+                    at_ns,
+                    params,
+                } => truth_events.push(TruthEvent::Action {
                     controller: controller.clone(),
                     action: action.clone(),
                     target: target.clone(),
@@ -335,11 +387,26 @@ impl Run {
             .max(data.layers.model.last().map(|v| v.at_ns).unwrap_or(0))
             .max(data.layers.canaries.last().map(|c| c.at_ns).unwrap_or(0));
         let layers = Layers {
-            cold: data.input.iter().any(|r| matches!(r, InputRecord::Config(t) if t.cold_enabled)),
+            cold: data
+                .input
+                .iter()
+                .any(|r| matches!(r, InputRecord::Config(t) if t.cold_enabled)),
             control: !data.layers.control.is_empty(),
             model: !data.layers.model.is_empty(),
         };
-        Run { data, meta: Meta { series, edges, controllers }, index, truth_events, out_clock, end_ns, layers }
+        Run {
+            data,
+            meta: Meta {
+                series,
+                edges,
+                controllers,
+            },
+            index,
+            truth_events,
+            out_clock,
+            end_ns,
+            layers,
+        }
     }
 
     /// Whether verdicts are computed in-process.

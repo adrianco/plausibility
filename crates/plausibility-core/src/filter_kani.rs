@@ -151,7 +151,11 @@ impl Core {
         let mut deadline = [0i64; C];
         let mut missing = [false; C];
         let mut pos = [0u32; C];
-        let mut he = [crate::timer::Entry { deadline: 0, series: 0, idx: 0 }; C];
+        let mut he = [crate::timer::Entry {
+            deadline: 0,
+            series: 0,
+            idx: 0,
+        }; C];
         let mut fs = [0u32; C];
         let mut ffs = [0u32; C];
         let mut sflags_ok = [false; C];
@@ -184,7 +188,8 @@ impl Core {
                 missing[k] = sr.missing_reported;
                 if sr.live {
                     nlive += 1;
-                } else if sr.pending != Pending::None || sr.held_suppressed != 0 || pos[k] != NO_POS {
+                } else if sr.pending != Pending::None || sr.held_suppressed != 0 || pos[k] != NO_POS
+                {
                     // Retired: nothing pending, not armed.
                     return false;
                 }
@@ -298,7 +303,9 @@ impl Core {
                 if i >= n || pos[i] as usize != k {
                     return false;
                 }
-                if k > 0 && (e.deadline, e.series) < (he[(k - 1) / 2].deadline, he[(k - 1) / 2].series) {
+                if k > 0
+                    && (e.deadline, e.series) < (he[(k - 1) / 2].deadline, he[(k - 1) / 2].series)
+                {
                     return false;
                 }
                 if !live[i] || e.series != id[i] || e.deadline > deadline[i] || missing[i] {
@@ -330,7 +337,15 @@ impl Core {
     }
 
     #[allow(dead_code)] // used only through `kani::stub`
-    fn kani_window_step_pre<S: Sink + ?Sized>(&mut self, i: usize, _t: &ThresholdTable, _e: &crate::config::SeriesEntry, _c: &SeriesConfig, arrival: i64, _out: &mut S) -> u32 {
+    fn kani_window_step_pre<S: Sink + ?Sized>(
+        &mut self,
+        i: usize,
+        _t: &ThresholdTable,
+        _e: &crate::config::SeriesEntry,
+        _c: &SeriesConfig,
+        arrival: i64,
+        _out: &mut S,
+    ) -> u32 {
         self.kani_phase_pre(i, arrival);
         let wc: u32 = kani::any();
         kani::assume(wc >= 1);
@@ -339,7 +354,16 @@ impl Core {
 
     #[allow(dead_code)] // used only through `kani::stub`
     #[allow(clippy::too_many_arguments)]
-    fn kani_check_update_pre(&mut self, i: usize, _t: &ThresholdTable, _s: &Sample, _c: &SeriesConfig, arrival: i64, _lag: i64, _wc: u32) -> (u16, u32) {
+    fn kani_check_update_pre(
+        &mut self,
+        i: usize,
+        _t: &ThresholdTable,
+        _s: &Sample,
+        _c: &SeriesConfig,
+        arrival: i64,
+        _lag: i64,
+        _wc: u32,
+    ) -> (u16, u32) {
         self.kani_phase_pre(i, arrival);
         let f: u16 = kani::any();
         kani::assume(f & !flags::DEFINED == 0);
@@ -348,7 +372,19 @@ impl Core {
 
     #[allow(dead_code)] // used only through `kani::stub`
     #[allow(clippy::too_many_arguments)]
-    fn kani_ladder_pre<S: Sink + ?Sized>(&mut self, i: usize, _t: &ThresholdTable, _e: &crate::config::SeriesEntry, _c: &SeriesConfig, _s: &Sample, f: u16, _lms: u32, arrival: i64, now: i64, _out: &mut S) {
+    fn kani_ladder_pre<S: Sink + ?Sized>(
+        &mut self,
+        i: usize,
+        _t: &ThresholdTable,
+        _e: &crate::config::SeriesEntry,
+        _c: &SeriesConfig,
+        _s: &Sample,
+        f: u16,
+        _lms: u32,
+        arrival: i64,
+        now: i64,
+        _out: &mut S,
+    ) {
         self.kani_phase_pre(i, arrival);
         assert!(now == arrival && f & !flags::DEFINED == 0);
     }
@@ -513,7 +549,9 @@ fn op_window(sh: C1) {
     let entry = t.lookup(0);
     let cfg = t.resolve(0, 0);
     let arrival = f.core.now;
-    let wc = f.core.window_step(0, &t, entry, cfg, arrival, &mut NullSink);
+    let wc = f
+        .core
+        .window_step(0, &t, entry, cfg, arrival, &mut NullSink);
     assert!(wc >= 1);
     assert!(f.core.kani_inv::<1, 2>());
 }
@@ -526,7 +564,9 @@ fn op_check(sh: C1) {
     let cfg = t.resolve(0, 0);
     let s = any_sample(f.core.series[0].id);
     let arrival = f.core.now;
-    let (fl, _lms) = f.core.check_update(0, &t, &s, cfg, arrival, kani::any(), kani::any());
+    let (fl, _lms) = f
+        .core
+        .check_update(0, &t, &s, cfg, arrival, kani::any(), kani::any());
     assert_eq!(fl & !flags::DEFINED, 0);
     assert!(f.core.kani_inv::<1, 2>());
 }
@@ -542,7 +582,18 @@ fn op_ladder(sh: C1) {
     let fl: u16 = kani::any();
     kani::assume(fl & !flags::DEFINED == 0);
     let now = f.core.now;
-    f.core.ladder(0, &t, entry, cfg, &s, fl, kani::any(), now, now, &mut NullSink);
+    f.core.ladder(
+        0,
+        &t,
+        entry,
+        cfg,
+        &s,
+        fl,
+        kani::any(),
+        now,
+        now,
+        &mut NullSink,
+    );
     assert!(f.core.kani_inv::<1, 2>());
 }
 
@@ -552,7 +603,11 @@ fn op_ladder(sh: C1) {
 /// existing, new, or rejected at the cap.
 fn op_observe_glue(sh: C1) {
     let Some(mut f) = c1_state(sh) else { return };
-    let id: u64 = if kani::any() && sh.series == 2 { f.core.series[0].id } else { kani::any() };
+    let id: u64 = if kani::any() && sh.series == 2 {
+        f.core.series[0].id
+    } else {
+        kani::any()
+    };
     f.observe(&any_sample(id), &mut NullSink);
     assert!(f.core.kani_inv::<1, 2>());
     kani::cover!(f.core.overflow_series > 0, "overflow path");
@@ -636,16 +691,56 @@ macro_rules! c1_observe_harnesses {
     )* };
 }
 
-const EMPTY: C1 = C1 { series: 0, pool: (0, 0), armed: false };
-const EMPTY_SFREE: C1 = C1 { series: 0, pool: (1, 1), armed: false };
-const DEAD: C1 = C1 { series: 1, pool: (0, 0), armed: false };
-const DEAD_SFREE: C1 = C1 { series: 1, pool: (1, 1), armed: false };
-const LIVE: C1 = C1 { series: 2, pool: (0, 0), armed: false };
-const LIVE_ARMED: C1 = C1 { series: 2, pool: (0, 0), armed: true };
-const LIVE_SFREE: C1 = C1 { series: 2, pool: (1, 1), armed: false };
-const LIVE_SFREE_ARMED: C1 = C1 { series: 2, pool: (1, 1), armed: true };
-const LIVE_SUM: C1 = C1 { series: 2, pool: (1, 0), armed: false };
-const LIVE_SUM_ARMED: C1 = C1 { series: 2, pool: (1, 0), armed: true };
+const EMPTY: C1 = C1 {
+    series: 0,
+    pool: (0, 0),
+    armed: false,
+};
+const EMPTY_SFREE: C1 = C1 {
+    series: 0,
+    pool: (1, 1),
+    armed: false,
+};
+const DEAD: C1 = C1 {
+    series: 1,
+    pool: (0, 0),
+    armed: false,
+};
+const DEAD_SFREE: C1 = C1 {
+    series: 1,
+    pool: (1, 1),
+    armed: false,
+};
+const LIVE: C1 = C1 {
+    series: 2,
+    pool: (0, 0),
+    armed: false,
+};
+const LIVE_ARMED: C1 = C1 {
+    series: 2,
+    pool: (0, 0),
+    armed: true,
+};
+const LIVE_SFREE: C1 = C1 {
+    series: 2,
+    pool: (1, 1),
+    armed: false,
+};
+const LIVE_SFREE_ARMED: C1 = C1 {
+    series: 2,
+    pool: (1, 1),
+    armed: true,
+};
+const LIVE_SUM: C1 = C1 {
+    series: 2,
+    pool: (1, 0),
+    armed: false,
+};
+const LIVE_SUM_ARMED: C1 = C1 {
+    series: 2,
+    pool: (1, 0),
+    armed: true,
+};
 
 // observe: the glue on all ten capacity-1 shapes; each phase on the six
 // shapes with a live series (the phases run only on a live slot).

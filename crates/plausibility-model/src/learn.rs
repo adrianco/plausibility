@@ -86,7 +86,10 @@ impl EffectLearner for SonaLearner {
         let mut b = self.sona.begin_trajectory(q);
         b.add_step(act, vec![], 1.0);
         self.sona.end_trajectory(b, 1.0);
-        self.by_key.entry(key.to_string()).or_default().push(changes);
+        self.by_key
+            .entry(key.to_string())
+            .or_default()
+            .push(changes);
         self.dirty = true;
         self.recorded += 1;
     }

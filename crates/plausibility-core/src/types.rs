@@ -42,7 +42,13 @@ pub mod flags {
 #[inline]
 pub fn confidence(f: u16) -> u8 {
     // Straight-line (no loop) so that bounded model checking needs no unwinding.
-    let p = |bit: usize| if f & (1 << bit) != 0 { flags::PENALTY[bit] as u32 } else { 0 };
+    let p = |bit: usize| {
+        if f & (1 << bit) != 0 {
+            flags::PENALTY[bit] as u32
+        } else {
+            0
+        }
+    };
     let sum = p(0) + p(1) + p(2) + p(3) + p(4) + p(5) + p(6) + p(7) + p(8) + p(9) + p(10) + p(11);
     255u32.saturating_sub(sum) as u8
 }
@@ -65,7 +71,15 @@ pub struct Sample {
 impl Sample {
     /// A sample without epoch or class.
     pub const fn new(series: u64, event_ns: i64, arrival_ns: i64, seq: u64, value: f64) -> Sample {
-        Sample { series, event_ns, arrival_ns, seq, value, start_ns: 0, class: 0 }
+        Sample {
+            series,
+            event_ns,
+            arrival_ns,
+            seq,
+            value,
+            start_ns: 0,
+            class: 0,
+        }
     }
 }
 

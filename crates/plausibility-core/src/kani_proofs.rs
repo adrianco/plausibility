@@ -28,18 +28,35 @@ fn mix_total() {
 fn lookup_resolve(n: u8) {
     let mut b = ThresholdTable::builder(1);
     for _ in 0..n {
-        b = b.series(kani::any(), SeriesConfig { budget: kani::any(), ..SeriesConfig::default() });
-        b = b.class(kani::any(), SeriesConfig { budget: kani::any(), ..SeriesConfig::default() });
+        b = b.series(
+            kani::any(),
+            SeriesConfig {
+                budget: kani::any(),
+                ..SeriesConfig::default()
+            },
+        );
+        b = b.class(
+            kani::any(),
+            SeriesConfig {
+                budget: kani::any(),
+                ..SeriesConfig::default()
+            },
+        );
     }
     let Ok(t) = b.build() else { return };
     let id: u64 = kani::any();
     let class: u32 = kani::any();
     let e = t.lookup(id);
     let c = t.resolve(id, class);
-    assert!(core::ptr::eq(e, t.default_entry()) || t.kani_entries().iter().any(|x| core::ptr::eq(&x.1, e)));
+    assert!(
+        core::ptr::eq(e, t.default_entry())
+            || t.kani_entries().iter().any(|x| core::ptr::eq(&x.1, e))
+    );
     assert!(
         core::ptr::eq(c, &t.default_entry().config)
-            || t.kani_entries().iter().any(|x| core::ptr::eq(&x.1.config, c))
+            || t.kani_entries()
+                .iter()
+                .any(|x| core::ptr::eq(&x.1.config, c))
             || t.kani_classes().iter().any(|x| core::ptr::eq(&x.1, c))
     );
     assert_eq!(e.cold_flags & !flags::COLD_MASK, 0);

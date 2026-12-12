@@ -27,7 +27,10 @@ fn simulated() -> RunData {
     let dir = std::env::temp_dir().join(format!("plausibility-viz-test-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let p = dir.join(format!("viz-test-{}.toml", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let p = dir.join(format!(
+        "viz-test-{}.toml",
+        N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     std::fs::write(&p, SCENARIO).unwrap();
     RunData::simulate(&p, Some(7)).unwrap()
 }
@@ -42,7 +45,11 @@ fn all(run: Arc<Run>) -> Batch {
 
 /// Compute the filter output for a run and convert it back into recorded
 /// `OutputRecord`s, so the recorded path can be compared with the computed one.
-fn recorded_from(data: &RunData, records: &[plausibility_viz::protocol::RecTuple], ids: &[u64]) -> Vec<OutputRecord> {
+fn recorded_from(
+    data: &RunData,
+    records: &[plausibility_viz::protocol::RecTuple],
+    ids: &[u64],
+) -> Vec<OutputRecord> {
     let _ = data;
     records
         .iter()
@@ -52,19 +59,48 @@ fn recorded_from(data: &RunData, records: &[plausibility_viz::protocol::RecTuple
             let series = SeriesId(ids[a[0].as_u64().unwrap() as usize]);
             let verdict = plausibility_corpus::Verdict {
                 confidence: a[5].as_u64().unwrap() as u8,
-                action: serde_json::from_value(Value::String(["pass", "annotate", "dedup", "summarise", "sample", "missing"][a[6].as_u64().unwrap() as usize].into())).unwrap(),
+                action: serde_json::from_value(Value::String(
+                    [
+                        "pass",
+                        "annotate",
+                        "dedup",
+                        "summarise",
+                        "sample",
+                        "missing",
+                    ][a[6].as_u64().unwrap() as usize]
+                        .into(),
+                ))
+                .unwrap(),
                 flags: a[7].as_u64().unwrap() as u16,
                 suppressed: a[8].as_u64().unwrap() as u32,
                 lag_ms: a[10].as_u64().unwrap() as u32,
                 format_version: 1,
-                rung: serde_json::from_value(Value::String(["pass", "dedup", "summarise", "sample"][a[9].as_u64().unwrap() as usize].into())).unwrap(),
+                rung: serde_json::from_value(Value::String(
+                    ["pass", "dedup", "summarise", "sample"][a[9].as_u64().unwrap() as usize]
+                        .into(),
+                ))
+                .unwrap(),
                 threshold_version: 1,
             };
             let f = |x: &Value| x.as_f64().unwrap_or(f64::NAN);
             let (t0, t1) = (a[2].as_i64().unwrap(), a[3].as_i64().unwrap());
             match a[1].as_u64().unwrap() {
-                0 => OutputRecord::Sample { series, event_ns: t0, arrival_ns: t0, seq: 0, value: f(&a[4]), verdict },
-                1 => OutputRecord::Run { series, value: f(&a[4]), count: 1 + verdict.suppressed as u64, first_ns: t0, last_ns: t1, verdict },
+                0 => OutputRecord::Sample {
+                    series,
+                    event_ns: t0,
+                    arrival_ns: t0,
+                    seq: 0,
+                    value: f(&a[4]),
+                    verdict,
+                },
+                1 => OutputRecord::Run {
+                    series,
+                    value: f(&a[4]),
+                    count: 1 + verdict.suppressed as u64,
+                    first_ns: t0,
+                    last_ns: t1,
+                    verdict,
+                },
                 2 => OutputRecord::Summary {
                     series,
                     count: 1 + verdict.suppressed as u64,
@@ -77,7 +113,11 @@ fn recorded_from(data: &RunData, records: &[plausibility_viz::protocol::RecTuple
                     sketch: Default::default(),
                     verdict,
                 },
-                _ => OutputRecord::Missing { series, deadline_ns: t0, verdict },
+                _ => OutputRecord::Missing {
+                    series,
+                    deadline_ns: t0,
+                    verdict,
+                },
             }
         })
         .collect()
@@ -110,7 +150,11 @@ fn live_run_streams_in_time_order() {
         }
         for r in &b.r {
             // A record never ends after the time it was produced at.
-            assert!(r.t1() <= t.max(run.data.duration_ns), "record ends at {} after clock {t}", r.t1());
+            assert!(
+                r.t1() <= t.max(run.data.duration_ns),
+                "record ends at {} after clock {t}",
+                r.t1()
+            );
             if r.7 & 1 != 0 {
                 saw_missing_flag = true;
             }
@@ -118,9 +162,14 @@ fn live_run_streams_in_time_order() {
         }
         for tr in &b.tr {
             assert!(tr.time() <= t, "truth event not before its time");
-            injections += matches!(tr, plausibility_viz::protocol::TruthEvent::Injection { .. }) as usize;
+            injections +=
+                matches!(tr, plausibility_viz::protocol::TruthEvent::Injection { .. }) as usize;
         }
-        t = if t >= run.data.duration_ns { i64::MAX } else { t + 3_000_000_000 };
+        t = if t >= run.data.duration_ns {
+            i64::MAX
+        } else {
+            t + 3_000_000_000
+        };
     }
     assert!(n_in > 1000, "{n_in} samples");
     assert!(n_rec > 0);
@@ -139,8 +188,16 @@ fn replay_of_recorded_output_matches_computed_order() {
     let data = simulated();
     let run = Arc::new(Run::new(data));
     let computed = all(run.clone());
-    let ids: Vec<u64> = run.meta.series.iter().map(|m| m.id.parse().unwrap()).collect();
-    assert!(computed.ns.is_empty(), "every streamed series is declared in the truth");
+    let ids: Vec<u64> = run
+        .meta
+        .series
+        .iter()
+        .map(|m| m.id.parse().unwrap())
+        .collect();
+    assert!(
+        computed.ns.is_empty(),
+        "every streamed series is declared in the truth"
+    );
     let out = recorded_from(&run.data, &computed.r, &ids);
 
     let mut data2 = simulated();
@@ -164,9 +221,15 @@ fn replay_of_recorded_output_matches_computed_order() {
     }
     assert_eq!(got.len(), computed.r.len());
     for (a, b) in got.iter().zip(&computed.r) {
-        assert_eq!((a.0, a.1, a.2, a.3, a.5, a.7, a.8, a.9), (b.0, b.1, b.2, b.3, b.5, b.7, b.8, b.9));
+        assert_eq!(
+            (a.0, a.1, a.2, a.3, a.5, a.7, a.8, a.9),
+            (b.0, b.1, b.2, b.3, b.5, b.7, b.8, b.9)
+        );
     }
-    assert!(e.health(0.0).latency.is_none(), "no latency for recorded verdicts");
+    assert!(
+        e.health(0.0).latency.is_none(),
+        "no latency for recorded verdicts"
+    );
 }
 
 #[test]
@@ -201,15 +264,37 @@ fn seek_matches_straight_run() {
 fn message_schema() {
     let run = Arc::new(Run::new(simulated()));
     let msgs = export::messages(run.clone(), "export");
-    let json: Vec<Value> = msgs.iter().map(|m| serde_json::to_value(m).unwrap()).collect();
+    let json: Vec<Value> = msgs
+        .iter()
+        .map(|m| serde_json::to_value(m).unwrap())
+        .collect();
     assert_eq!(json[0]["type"], "hello");
     assert_eq!(json[1]["type"], "meta");
     assert_eq!(json.last().unwrap()["type"], "end");
-    for k in ["protocol", "mode", "scenario", "seed", "start_ns", "duration_ns", "speed", "computed", "source"] {
+    for k in [
+        "protocol",
+        "mode",
+        "scenario",
+        "seed",
+        "start_ns",
+        "duration_ns",
+        "speed",
+        "computed",
+        "source",
+    ] {
         assert!(json[0].get(k).is_some(), "hello.{k}");
     }
     let s0 = &json[1]["series"][0];
-    for k in ["idx", "id", "name", "zone", "component", "signal", "metric_kind", "interval_ns"] {
+    for k in [
+        "idx",
+        "id",
+        "name",
+        "zone",
+        "component",
+        "signal",
+        "metric_kind",
+        "interval_ns",
+    ] {
         assert!(s0.get(k).is_some(), "series.{k}");
     }
     assert!(s0["id"].is_string(), "u64 ids are strings");
@@ -229,7 +314,12 @@ fn message_schema() {
             for r in m["r"].as_array().unwrap() {
                 let a = r.as_array().unwrap();
                 assert_eq!(a.len(), 13);
-                assert!(a[1].as_u64().unwrap() <= 3 && a[5].as_u64().unwrap() <= 255 && a[6].as_u64().unwrap() <= 5 && a[9].as_u64().unwrap() <= 3);
+                assert!(
+                    a[1].as_u64().unwrap() <= 3
+                        && a[5].as_u64().unwrap() <= 255
+                        && a[6].as_u64().unwrap() <= 5
+                        && a[9].as_u64().unwrap() <= 3
+                );
                 saw.1 = true;
             }
             for g in m["g"].as_array().unwrap() {
@@ -242,27 +332,56 @@ fn message_schema() {
             }
         }
         if ty == "health" {
-            for k in ["samples_in", "records_out", "series", "by_action", "by_kind", "latency", "cold_lag_ms", "sim_rate"] {
+            for k in [
+                "samples_in",
+                "records_out",
+                "series",
+                "by_action",
+                "by_kind",
+                "latency",
+                "cold_lag_ms",
+                "sim_rate",
+            ] {
                 assert!(m.get(k).is_some(), "health.{k}");
             }
             assert_eq!(m["by_action"].as_array().unwrap().len(), 6);
         }
     }
     assert!(saw.0 && saw.1 && saw.3, "inputs, records and truth seen");
-    assert_eq!(kinds.into_iter().collect::<Vec<_>>(), ["batch", "end", "health", "hello", "meta"]);
+    assert_eq!(
+        kinds.into_iter().collect::<Vec<_>>(),
+        ["batch", "end", "health", "hello", "meta"]
+    );
 
     // Non-finite values use the formats.md strings.
     let b = ServerMsg::Batch(Batch {
-        s: vec![plausibility_viz::protocol::InTuple(0, 1, 2, plausibility_viz::protocol::F(f64::NAN))],
+        s: vec![plausibility_viz::protocol::InTuple(
+            0,
+            1,
+            2,
+            plausibility_viz::protocol::F(f64::NAN),
+        )],
         ..Batch::default()
     });
-    assert!(serde_json::to_string(&b).unwrap().contains(r#"[0,1,2,"NaN"]"#));
+    assert!(
+        serde_json::to_string(&b)
+            .unwrap()
+            .contains(r#"[0,1,2,"NaN"]"#)
+    );
     // Control messages.
     for (s, m) in [
         (r#"{"type":"play"}"#, ClientMsg::Play),
         (r#"{"type":"pause"}"#, ClientMsg::Pause),
-        (r#"{"type":"speed","factor":100}"#, ClientMsg::Speed { factor: 100.0 }),
-        (r#"{"type":"seek","t_ns":5000000000}"#, ClientMsg::Seek { t_ns: 5_000_000_000 }),
+        (
+            r#"{"type":"speed","factor":100}"#,
+            ClientMsg::Speed { factor: 100.0 },
+        ),
+        (
+            r#"{"type":"seek","t_ns":5000000000}"#,
+            ClientMsg::Seek {
+                t_ns: 5_000_000_000,
+            },
+        ),
     ] {
         assert_eq!(serde_json::from_str::<ClientMsg>(s).unwrap(), m);
     }
@@ -278,8 +397,28 @@ fn export_encoding() {
     assert_eq!(export::base64(b"foobar"), "Zm9vYmFy");
     let run = Arc::new(Run::new(simulated()));
     let mut msgs = export::messages(run, "export");
-    let count = |m: &[ServerMsg]| m.iter().map(|x| if let ServerMsg::Batch(b) = x { b.s.len() } else { 0 }).sum::<usize>();
-    let recs = |m: &[ServerMsg]| m.iter().map(|x| if let ServerMsg::Batch(b) = x { b.r.len() } else { 0 }).sum::<usize>();
+    let count = |m: &[ServerMsg]| {
+        m.iter()
+            .map(|x| {
+                if let ServerMsg::Batch(b) = x {
+                    b.s.len()
+                } else {
+                    0
+                }
+            })
+            .sum::<usize>()
+    };
+    let recs = |m: &[ServerMsg]| {
+        m.iter()
+            .map(|x| {
+                if let ServerMsg::Batch(b) = x {
+                    b.r.len()
+                } else {
+                    0
+                }
+            })
+            .sum::<usize>()
+    };
     let (n, r) = (count(&msgs), recs(&msgs));
     export::downsample(&mut msgs, 4);
     assert!(count(&msgs) <= n / 4 + 200 && count(&msgs) >= n / 4 - 200);
@@ -290,7 +429,8 @@ fn export_encoding() {
 
 #[test]
 fn export_html_is_self_contained() {
-    let assets = std::env::temp_dir().join(format!("plausibility-viz-assets-{}", std::process::id()));
+    let assets =
+        std::env::temp_dir().join(format!("plausibility-viz-assets-{}", std::process::id()));
     std::fs::create_dir_all(&assets).unwrap();
     std::fs::write(assets.join("index.html"), "<html><head><link rel=\"stylesheet\" href=\"app.css\"></head><body><script src=\"app.js\"></script></body></html>").unwrap();
     std::fs::write(assets.join("app.css"), "body{}").unwrap();
@@ -328,5 +468,10 @@ fn truth_injections_reference_series() {
             assert!(series.iter().all(|&i| i < n));
         }
     }
-    assert!(run.data.truth.iter().any(|t| matches!(t, TruthRecord::Meta { .. })));
+    assert!(
+        run.data
+            .truth
+            .iter()
+            .any(|t| matches!(t, TruthRecord::Meta { .. }))
+    );
 }

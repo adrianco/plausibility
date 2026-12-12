@@ -33,9 +33,21 @@ impl Rng {
 fn workload() -> (Arc<ThresholdTable>, Vec<Sample>, i64) {
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     let ids: Vec<u64> = (0..SERIES).map(|_| rng.next()).collect();
-    let gauge = SeriesConfig { expected_interval_ns: 1_000 * MS, min: 0.0, max: 1e6, max_step: 1e5, budget: 10, ..SeriesConfig::default() };
-    let counter = SeriesConfig { kind: Kind::Counter, ..gauge };
-    let mut b = ThresholdTable::builder(1).default_config(gauge).max_series(SERIES + SERIES / 10);
+    let gauge = SeriesConfig {
+        expected_interval_ns: 1_000 * MS,
+        min: 0.0,
+        max: 1e6,
+        max_step: 1e5,
+        budget: 10,
+        ..SeriesConfig::default()
+    };
+    let counter = SeriesConfig {
+        kind: Kind::Counter,
+        ..gauge
+    };
+    let mut b = ThresholdTable::builder(1)
+        .default_config(gauge)
+        .max_series(SERIES + SERIES / 10);
     for id in ids.iter().step_by(20) {
         b = b.series(*id, counter);
     }
@@ -114,7 +126,12 @@ impl Replay {
 fn setup() -> (Filter, Replay) {
     let (table, samples, end) = workload();
     let mut f = Filter::new(table);
-    let mut r = Replay { samples, period: end + SLOT_NS, pass: 0, pos: 0 };
+    let mut r = Replay {
+        samples,
+        period: end + SLOT_NS,
+        pass: 0,
+        pos: 0,
+    };
     let mut sink = CountingSink::default();
     // Warm up: two full passes (creates every series, fills the timer heap and pools).
     for _ in 0..2 * r.samples.len() {

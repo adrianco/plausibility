@@ -71,7 +71,11 @@ pub struct SeriesEntry {
 
 impl Default for SeriesEntry {
     fn default() -> Self {
-        SeriesEntry { config: SeriesConfig::default(), cold_flags: 0, cold_valid_until_ns: i64::MIN }
+        SeriesEntry {
+            config: SeriesConfig::default(),
+            cold_flags: 0,
+            cold_valid_until_ns: i64::MIN,
+        }
     }
 }
 
@@ -202,7 +206,14 @@ impl TableBuilder {
     /// Full (already merged) configuration for one series. A later call for the
     /// same id replaces the earlier one.
     pub fn series(mut self, id: u64, config: SeriesConfig) -> Self {
-        self.entries.push((id, SeriesEntry { config, cold_flags: 0, cold_valid_until_ns: i64::MIN }));
+        self.entries.push((
+            id,
+            SeriesEntry {
+                config,
+                cold_flags: 0,
+                cold_valid_until_ns: i64::MIN,
+            },
+        ));
         self
     }
     /// Full configuration and cold-path results for one series.
@@ -255,7 +266,9 @@ impl TableBuilder {
 
 impl Default for ThresholdTable {
     fn default() -> Self {
-        TableBuilder::new(1).build().expect("default table is valid")
+        TableBuilder::new(1)
+            .build()
+            .expect("default table is valid")
     }
 }
 

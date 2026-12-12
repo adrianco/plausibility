@@ -36,7 +36,10 @@ pub(crate) struct TimerHeap {
 
 impl TimerHeap {
     pub fn with_capacity(n: usize) -> Self {
-        TimerHeap { heap: Vec::with_capacity(n), pos: vec![NO_POS; n] }
+        TimerHeap {
+            heap: Vec::with_capacity(n),
+            pos: vec![NO_POS; n],
+        }
     }
 
     #[inline]
@@ -53,7 +56,11 @@ impl TimerHeap {
     #[inline]
     pub fn scheduled(&self, idx: u32) -> Option<i64> {
         let p = self.pos[idx as usize];
-        if p == NO_POS { None } else { Some(self.heap[p as usize].deadline) }
+        if p == NO_POS {
+            None
+        } else {
+            Some(self.heap[p as usize].deadline)
+        }
     }
 
     #[inline]
@@ -85,7 +92,11 @@ impl TimerHeap {
                 break;
             }
             let r = l + 1;
-            let c = if r < n && self.heap[r].lt(&self.heap[l]) { r } else { l };
+            let c = if r < n && self.heap[r].lt(&self.heap[l]) {
+                r
+            } else {
+                l
+            };
             if !self.heap[c].lt(&e) {
                 break;
             }
@@ -100,7 +111,11 @@ impl TimerHeap {
     pub fn push(&mut self, idx: u32, series: u64, deadline: i64) {
         debug_assert_eq!(self.pos[idx as usize], NO_POS);
         let i = self.heap.len();
-        self.heap.push(Entry { deadline, series, idx });
+        self.heap.push(Entry {
+            deadline,
+            series,
+            idx,
+        });
         self.pos[idx as usize] = i as u32;
         self.sift_up(i);
     }
@@ -174,7 +189,9 @@ impl TimerHeap {
         }
         for i in 0..self.pos.len() {
             let p = self.pos[i];
-            if p != NO_POS && (i >= n_series || p as usize >= n || self.heap[p as usize].idx as usize != i) {
+            if p != NO_POS
+                && (i >= n_series || p as usize >= n || self.heap[p as usize].idx as usize != i)
+            {
                 return false;
             }
         }
@@ -210,6 +227,9 @@ mod tests {
         while let Some(e) = h.pop() {
             out.push((e.deadline, e.series));
         }
-        assert_eq!(out, std::vec![(0, 0), (1, 2), (1, 9), (3, 3), (5, 1), (5, 3)]);
+        assert_eq!(
+            out,
+            std::vec![(0, 0), (1, 2), (1, 9), (3, 3), (5, 1), (5, 3)]
+        );
     }
 }

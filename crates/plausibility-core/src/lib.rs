@@ -25,9 +25,13 @@ mod types;
 #[cfg(kani)]
 mod kani_proofs;
 
-pub use config::{ConfigError, DEFAULT_MAX_SERIES, Kind, SeriesConfig, SeriesEntry, TableBuilder, ThresholdTable};
+pub use config::{
+    ConfigError, DEFAULT_MAX_SERIES, Kind, SeriesConfig, SeriesEntry, TableBuilder, ThresholdTable,
+};
 pub use filter::{Filter, PublishError, Stats};
-pub use record::{CountingSink, Disposition, FnSink, MissingRecord, Record, RunRecord, Sink, SummaryRecord, Trace};
+pub use record::{
+    CountingSink, Disposition, FnSink, MissingRecord, Record, RunRecord, Sink, SummaryRecord, Trace,
+};
 pub use shared::{Shared, SharedTable};
 pub use sketch::{MAX_BINS, Sketch, bin_index};
 pub use sync::Arc;

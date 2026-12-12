@@ -386,7 +386,12 @@ impl StreamingChild {
             let _ = w.flush();
         }); // dropping the writer closes the child's stdin
         let out = std::io::BufReader::with_capacity(1 << 16, child.stdout.take().unwrap());
-        Ok(StreamingChild { child, out, writer: Some(writer), line: String::new() })
+        Ok(StreamingChild {
+            child,
+            out,
+            writer: Some(writer),
+            line: String::new(),
+        })
     }
 
     /// The output records of the next stream, up to its `{"kind":"end"}` line.
@@ -395,7 +400,12 @@ impl StreamingChild {
         let mut v = Vec::new();
         loop {
             self.line.clear();
-            if self.out.read_line(&mut self.line).map_err(|e| e.to_string())? == 0 {
+            if self
+                .out
+                .read_line(&mut self.line)
+                .map_err(|e| e.to_string())?
+                == 0
+            {
                 return Err("output ended before the stream's end record".into());
             }
             if self.line.contains("\"kind\":\"end\"") {
@@ -434,7 +444,15 @@ fn check_chunk(
     let (mut ok, mut bad, mut recs, mut go_bad, mut ex) = (0, 0, 0, 0, Vec::new());
     let mut lean = match StreamingChild::spawn(&lean_path(), cseed, n) {
         Ok(l) => l,
-        Err(e) => return (0, n, 0, 0, vec![format!("chunk {c} (seed {cseed}): lean error: {e}")]),
+        Err(e) => {
+            return (
+                0,
+                n,
+                0,
+                0,
+                vec![format!("chunk {c} (seed {cseed}): lean error: {e}")],
+            );
+        }
     };
     let mut go = match go_bin.map(|b| StreamingChild::spawn(b, cseed, n)) {
         Some(Err(e)) => {
@@ -453,7 +471,9 @@ fn check_chunk(
             Ok(l) => l,
             Err(e) => {
                 bad += n - i;
-                ex.push(format!("chunk {c} (seed {cseed}) stream {i}: lean error: {e}"));
+                ex.push(format!(
+                    "chunk {c} (seed {cseed}) stream {i}: lean error: {e}"
+                ));
                 lean_failed = true;
                 break;
             }
@@ -470,7 +490,9 @@ fn check_chunk(
                 }
                 Err(e) => {
                     go_bad += n - i;
-                    ex.push(format!("chunk {c} (seed {cseed}) stream {i}: go error: {e}"));
+                    ex.push(format!(
+                        "chunk {c} (seed {cseed}) stream {i}: go error: {e}"
+                    ));
                     let _ = go.take().unwrap().finish(true);
                 }
             }
@@ -479,7 +501,9 @@ fn check_chunk(
             None => {
                 bad += 1;
                 if ex.len() < 2 {
-                    ex.push(format!("chunk {c} (seed {cseed}) stream {i}: rust panicked"));
+                    ex.push(format!(
+                        "chunk {c} (seed {cseed}) stream {i}: rust panicked"
+                    ));
                 }
             }
             Some(mine) => {

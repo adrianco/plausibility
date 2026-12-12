@@ -33,7 +33,14 @@ pub fn bin_index(v: f64) -> u16 {
 
 impl Sketch {
     pub const fn new() -> Self {
-        Sketch { zero: 0, negative: 0, nonfinite: 0, len: 0, index: [0; MAX_BINS], count: [0; MAX_BINS] }
+        Sketch {
+            zero: 0,
+            negative: 0,
+            nonfinite: 0,
+            len: 0,
+            index: [0; MAX_BINS],
+            count: [0; MAX_BINS],
+        }
     }
 
     /// Number of bins in use.
@@ -49,15 +56,28 @@ impl Sketch {
     /// Bins as `(index, count)`, sorted by index.
     pub fn bins(&self) -> impl Iterator<Item = (u16, u32)> + '_ {
         let n = self.len();
-        self.index[..n].iter().copied().zip(self.count[..n].iter().copied())
+        self.index[..n]
+            .iter()
+            .copied()
+            .zip(self.count[..n].iter().copied())
     }
 
     /// Construct from parts (for decoders); bins must be sorted, unique, at most 64.
-    pub fn from_parts(zero: u32, negative: u32, nonfinite: u32, bins: &[(u16, u32)]) -> Option<Sketch> {
+    pub fn from_parts(
+        zero: u32,
+        negative: u32,
+        nonfinite: u32,
+        bins: &[(u16, u32)],
+    ) -> Option<Sketch> {
         if bins.len() > MAX_BINS || bins.windows(2).any(|w| w[0].0 >= w[1].0) {
             return None;
         }
-        let mut s = Sketch { zero, negative, nonfinite, ..Sketch::new() };
+        let mut s = Sketch {
+            zero,
+            negative,
+            nonfinite,
+            ..Sketch::new()
+        };
         for (i, (ix, c)) in bins.iter().enumerate() {
             s.index[i] = *ix;
             s.count[i] = *c;
@@ -165,7 +185,17 @@ mod tests {
     #[test]
     fn classifies() {
         let mut s = Sketch::new();
-        for v in [0.0, -0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1.0, 1.0, 2.0] {
+        for v in [
+            0.0,
+            -0.0,
+            -1.0,
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            1.0,
+            1.0,
+            2.0,
+        ] {
             s.insert(v);
         }
         assert_eq!((s.zero, s.negative, s.nonfinite), (2, 1, 3));

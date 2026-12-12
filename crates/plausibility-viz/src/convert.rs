@@ -71,10 +71,31 @@ pub fn sample(s: &InputSample) -> pc::Sample {
 pub fn core_record(idx: u32, r: &pc::Record) -> RecTuple {
     let v = r.verdict();
     let (k, t0, t1, val, min, max) = match r {
-        pc::Record::Sample { sample, .. } => (kind::SAMPLE, sample.arrival_ns, sample.arrival_ns, Some(sample.value), None, None),
+        pc::Record::Sample { sample, .. } => (
+            kind::SAMPLE,
+            sample.arrival_ns,
+            sample.arrival_ns,
+            Some(sample.value),
+            None,
+            None,
+        ),
         pc::Record::Run(x) => (kind::RUN, x.first_ns, x.last_ns, Some(x.value), None, None),
-        pc::Record::Summary(x) => (kind::SUMMARY, x.first_ns, x.last_ns, Some(x.last), Some(x.min), Some(x.max)),
-        pc::Record::Missing(x) => (kind::MISSING, x.deadline_ns, x.deadline_ns, None, None, None),
+        pc::Record::Summary(x) => (
+            kind::SUMMARY,
+            x.first_ns,
+            x.last_ns,
+            Some(x.last),
+            Some(x.min),
+            Some(x.max),
+        ),
+        pc::Record::Missing(x) => (
+            kind::MISSING,
+            x.deadline_ns,
+            x.deadline_ns,
+            None,
+            None,
+            None,
+        ),
     };
     RecTuple(
         idx,
@@ -100,7 +121,9 @@ pub fn output_record(idx: u32, r: &OutputRecord) -> RecTuple {
     let (k, val, min, max) = match r {
         OutputRecord::Sample { value, .. } => (kind::SAMPLE, Some(*value), None, None),
         OutputRecord::Run { value, .. } => (kind::RUN, Some(*value), None, None),
-        OutputRecord::Summary { last, min, max, .. } => (kind::SUMMARY, Some(*last), Some(*min), Some(*max)),
+        OutputRecord::Summary { last, min, max, .. } => {
+            (kind::SUMMARY, Some(*last), Some(*min), Some(*max))
+        }
         OutputRecord::Missing { .. } => (kind::MISSING, None, None, None),
     };
     RecTuple(

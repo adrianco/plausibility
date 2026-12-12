@@ -17,10 +17,17 @@ static DROPS: AtomicUsize = AtomicUsize::new(0);
 
 impl Tracked {
     fn new(v: u64) -> Arc<Tracked> {
-        Arc::new(Tracked { v, live: AtomicUsize::new(0xA11CE) })
+        Arc::new(Tracked {
+            v,
+            live: AtomicUsize::new(0xA11CE),
+        })
     }
     fn read(&self) -> u64 {
-        assert_eq!(self.live.load(Ordering::SeqCst), 0xA11CE, "read of a dropped table");
+        assert_eq!(
+            self.live.load(Ordering::SeqCst),
+            0xA11CE,
+            "read of a dropped table"
+        );
         self.v
     }
 }
@@ -93,7 +100,9 @@ fn filter_sync_across_threads() {
         let w = {
             let shared = shared.clone();
             thread::spawn(move || {
-                shared.publish(Arc::new(ThresholdTable::builder(2).max_series(2).build().unwrap()));
+                shared.publish(Arc::new(
+                    ThresholdTable::builder(2).max_series(2).build().unwrap(),
+                ));
             })
         };
         let mut f = Filter::new(t1);
