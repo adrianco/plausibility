@@ -1,0 +1,15 @@
+name = "never-appears"
+description = "Issue #1: a contracted signal (payment.latency_ms in zone c, read by the AI SRE agent) and zone c's canary never report. The hot path has no state for a series it has never seen, so expect no MISSING; the generated absent() rules (deploy/prometheus/rules) fire."
+duration_s = 1800
+
+[[injection]]
+hazard = "missing"
+select = { name = "payment.latency_ms", zone = "c" }
+start_s = 0
+duration_s = 1800
+
+[[injection]]
+hazard = "missing"
+select = { name = "canary.value", zone = "c" }
+start_s = 0
+duration_s = 1800

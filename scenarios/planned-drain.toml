@@ -1,0 +1,24 @@
+name = "planned-drain"
+description = "Issue #1: planned drains announced by the operator. Zone b is evacuated (shift_traffic zone.b) at 300 s and restored at 600 s; payment in zone a alone is drained (shift_traffic payment.a) at 800 s while api and fraud in zone a keep their traffic and send it to payment in zones b and c, and restored at 1100 s; fraud in zone c is scaled to zero (scale_to_zero fraud.c; its series stop reporting 15 s later, its pods' termination grace period) at 1300 s and scaled out again at 1550 s. Expect no unexplained flags and no absent() alert."
+duration_s = 1800
+
+[[drain]]
+zone = "b"
+start_s = 300
+duration_s = 300
+deadline_s = 900
+
+[[drain]]
+zone = "a"
+component = "payment"
+start_s = 800
+duration_s = 300
+deadline_s = 900
+
+[[drain]]
+zone = "c"
+component = "fraud"
+start_s = 1300
+duration_s = 250
+deadline_s = 900
+scale_to_zero = true

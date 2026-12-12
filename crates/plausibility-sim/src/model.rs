@@ -33,6 +33,9 @@ pub struct Comp {
     /// Log lines this step, by template (timeout, error_5xx).
     pub lines: [u64; 2],
     pub cooldown_until_ns: i64,
+    /// Drained by a planned single-service drain: offered load goes to the
+    /// same component in the other zones (one step later).
+    pub drained: bool,
 }
 
 impl Comp {
@@ -61,6 +64,8 @@ pub struct Zone {
     pub window_fresh: f64,
     pub strikes: u32,
     pub shifted: bool,
+    /// Shifted by a planned drain (the operator does not restore it).
+    pub planned_drain: bool,
     pub agent_exported: u64,
     pub agent_queue: f64,
 }
@@ -73,6 +78,10 @@ pub struct Model {
     pub diurnal_amplitude: f64,
     pub max_retries: usize,
     pub gateway_exported: u64,
+    /// Load a drained component handed off this step, by zone and component.
+    spill_out: [[f64; 3]; 3],
+    /// Handed-off load arriving at each zone's component this step.
+    spill_in: [[f64; 3]; 3],
     rng: Rng,
 }
 
@@ -106,6 +115,7 @@ impl Model {
                 latency_factor: 1.0,
                 lines: [0, 0],
                 cooldown_until_ns: 0,
+                drained: false,
             }
         };
         let mut rng = rng;
@@ -131,6 +141,7 @@ impl Model {
                     window_fresh: 0.0,
                     strikes: 0,
                     shifted: false,
+                    planned_drain: false,
                     agent_exported: rng.below(10_000_000),
                     agent_queue: 0.0,
                 }
@@ -144,6 +155,8 @@ impl Model {
             diurnal_amplitude,
             max_retries: max_retries as usize,
             gateway_exported: rng.below(100_000_000),
+            spill_out: [[0.0; 3]; 3],
+            spill_in: [[0.0; 3]; 3],
             rng,
         }
     }
@@ -175,6 +188,26 @@ impl Model {
         for z in 0..3 {
             self.step_zone(z);
         }
+        self.hand_off();
+    }
+
+    /// Load handed off by drained components this step arrives at the same
+    /// component in the zones that are not drained, in equal parts, next step.
+    fn hand_off(&mut self) {
+        self.spill_in = [[0.0; 3]; 3];
+        for c in 0..3 {
+            let out: f64 = (0..3).map(|z| self.spill_out[z][c]).sum();
+            if out == 0.0 {
+                continue;
+            }
+            let to: Vec<usize> = (0..3)
+                .filter(|&z| !self.zones[z].comps[c].drained && self.zones[z].weight > 0.0)
+                .collect();
+            for &z in &to {
+                self.spill_in[z][c] = out / to.len() as f64;
+            }
+        }
+        self.spill_out = [[0.0; 3]; 3];
     }
 
     fn step_zone(&mut self, z: usize) {
@@ -188,9 +221,25 @@ impl Model {
         let total_in: f64 = classes.iter().sum();
 
         let [api, fraud, payment] = &mut zone.comps;
-        let fa = process(api, total_in, rng);
-        let ff = process(fraud, fa.ok, rng);
-        let fp = process(payment, ff.ok, rng);
+        let spill_in = self.spill_in[z];
+        let spill_out = &mut self.spill_out[z];
+        // A drained component is offered nothing from its own zone; what it
+        // would have been offered is handed to its peers in other zones.
+        // Without drains this is exactly `process(c, offered)`.
+        let mut offer = |c: usize, comp: &mut Comp, offered: f64, rng: &mut Rng| {
+            let mut x = offered;
+            if comp.drained {
+                spill_out[c] += x;
+                x = 0.0;
+            }
+            if spill_in[c] != 0.0 {
+                x += spill_in[c];
+            }
+            (x, process(comp, x, rng))
+        };
+        let (_, fa) = offer(0, api, total_in, rng);
+        let (fraud_in, ff) = offer(1, fraud, fa.ok, rng);
+        let (payment_in, fp) = offer(2, payment, ff.ok, rng);
 
         let total_fail =
             fa.timeouts + fa.errors + ff.timeouts + ff.errors + fp.timeouts + fp.errors;
@@ -235,7 +284,7 @@ impl Model {
                 rng.round_count(final_fail + fa.errors).min(LOG_CAP),
             ];
         }
-        for (c, flow, offered) in [(fraud, &ff, fa.ok), (payment, &fp, ff.ok)] {
+        for (c, flow, offered) in [(fraud, &ff, fraud_in), (payment, &fp, payment_in)] {
             if c.down {
                 c.lines = [0, 0];
                 continue;

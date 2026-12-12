@@ -231,6 +231,9 @@ pub struct Sim<'a, WI: Write, WT: Write> {
     scripted: Vec<ScriptedAction>,
     /// The AI SRE agent ignores a zone: (zone, start, end) (`not_provided`).
     ai_sre_mute: Vec<(usize, i64, i64)>,
+    /// Component instances scaled to zero by a planned drain: (zone, component).
+    /// Their series stop reporting.
+    silenced: Vec<(usize, usize)>,
     input: JsonlWriter<WI>,
     truth: JsonlWriter<WT>,
     end_ns: i64,
@@ -248,6 +251,10 @@ pub struct Sim<'a, WI: Write, WT: Write> {
     next_event_id: u64,
     otlp: Option<OtlpWriter<'a>>,
 }
+
+/// A component scaled to zero stops reporting this long after the
+/// announcement (its pods' termination grace period).
+const DRAIN_GRACE_NS: i64 = 15 * SEC;
 
 fn zone_index(z: &str) -> Option<usize> {
     ZONES.iter().position(|x| *x == z)
@@ -323,6 +330,7 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
             faults: Vec::new(),
             scripted: Vec::new(),
             ai_sre_mute: Vec::new(),
+            silenced: Vec::new(),
             input: JsonlWriter::new(input),
             truth: JsonlWriter::new(truth),
             end_ns: secs(sc.duration_s),
@@ -1321,7 +1329,110 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
         })
     }
 
+    fn is_silenced(&self, s: usize) -> bool {
+        !self.silenced.is_empty()
+            && self.series[s].zone_idx.is_some_and(|z| {
+                comp_index(&self.series[s].component)
+                    .is_some_and(|c| self.silenced.contains(&(z, c)))
+            })
+    }
+
+    /// Planned drains starting or ending during [t, t+1s).
+    fn drains(&mut self, t: i64) -> io::Result<()> {
+        for i in 0..self.sc.drains.len() {
+            let d = &self.sc.drains[i];
+            let z = zone_index(&d.zone).unwrap_or(0);
+            let c = d.component.as_deref().and_then(comp_index);
+            let target = match &d.component {
+                Some(c) => format!("{c}.{}", d.zone),
+                None => format!("zone.{}", d.zone),
+            };
+            let start = secs(d.start_s);
+            let end = d.duration_s.map(|x| start + secs(x));
+            let deadline = d.deadline_s;
+            let to_zero = d.scale_to_zero;
+            if t >= start && t < start + SEC {
+                match c {
+                    Some(c) => self.model.zones[z].comps[c].drained = true,
+                    None => {
+                        let zone = &mut self.model.zones[z];
+                        zone.shifted = true;
+                        zone.planned_drain = true;
+                        zone.weight = 0.0;
+                    }
+                }
+                let (action, mut params) = if to_zero {
+                    (
+                        "scale_to_zero",
+                        json!({"replicas": 0, "reason": "planned drain"}),
+                    )
+                } else {
+                    (
+                        "shift_traffic",
+                        json!({"weight": 0.0, "reason": "planned drain"}),
+                    )
+                };
+                if let Some(dl) = deadline {
+                    params["deadline_s"] = json!(dl);
+                }
+                self.action("operator", action, target.clone(), t, params)?;
+            }
+            // Traffic moves at the announcement; the pods stop a
+            // termination grace period later.
+            if let Some(c) = c
+                && to_zero
+                && t >= start + DRAIN_GRACE_NS
+                && t < start + DRAIN_GRACE_NS + SEC
+                && end.is_none_or(|e| t < e)
+            {
+                self.silenced.push((z, c));
+                // The pods are gone: the host retires their series (as a
+                // Prometheus receiver's staleness marker would), once the
+                // last samples in flight have arrived.
+                for i in 0..self.series.len() {
+                    if self.is_silenced(i) {
+                        self.q.schedule(t + SEC, Ev::Retire(i as u32));
+                    }
+                }
+            }
+            if let Some(end) = end
+                && t >= end
+                && t < end + SEC
+            {
+                match c {
+                    Some(c) => {
+                        self.model.zones[z].comps[c].drained = false;
+                        self.silenced.retain(|&x| x != (z, c));
+                    }
+                    None => {
+                        let zone = &mut self.model.zones[z];
+                        zone.shifted = false;
+                        zone.planned_drain = false;
+                        zone.weight = 1.0;
+                        zone.strikes = 0;
+                    }
+                }
+                if to_zero {
+                    let n = c.map_or(0, |c| self.model.zones[z].comps[c].instances);
+                    self.action("operator", "scale_out", target, t, json!({"replicas": n}))?;
+                } else {
+                    self.action(
+                        "operator",
+                        "restore_traffic",
+                        target,
+                        t,
+                        json!({"weight": 1.0}),
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn step(&mut self, t: i64) -> io::Result<()> {
+        if !self.sc.drains.is_empty() {
+            self.drains(t)?;
+        }
         // Apply faults active during [t, t+1s).
         for zone in &mut self.model.zones {
             zone.load_factor = 1.0;
@@ -1474,7 +1585,7 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
         if self.rt[s].ended {
             return Ok(());
         }
-        if t >= self.rt[s].suppress_until {
+        if t >= self.rt[s].suppress_until && !self.is_silenced(s) {
             let v = self.read_value(s);
             self.emit(s, t, v)?;
         }
@@ -1703,10 +1814,15 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
     fn autoscaler(&mut self, t: i64) -> io::Result<()> {
         for (z, zname) in ZONES.iter().enumerate() {
             for (c, cname) in COMPONENTS.iter().enumerate() {
+                // A planned drain pauses scale-in of what it drains (as
+                // drain runbooks pin replicas), so the restore finds the
+                // capacity it left.
+                let held = self.model.zones[z].planned_drain;
                 let comp = &mut self.model.zones[z].comps[c];
                 if comp.down || t < comp.cooldown_until_ns {
                     continue;
                 }
+                let held = held || comp.drained;
                 let u = comp.util;
                 let inst = comp.instances;
                 let (action, delta) = if u > 0.65 {
@@ -1714,7 +1830,7 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
                         "scale_out",
                         ((f64::from(inst) * (u / 0.5 - 1.0)).ceil() as i32).clamp(1, 20),
                     )
-                } else if u < 0.2 && inst > 2 {
+                } else if u < 0.2 && inst > 2 && !held {
                     ("scale_in", -1)
                 } else {
                     continue;
@@ -1763,7 +1879,7 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
 
     fn operator(&mut self, t: i64) -> io::Result<()> {
         for (z, zname) in ZONES.iter().enumerate() {
-            if !self.model.zones[z].shifted {
+            if !self.model.zones[z].shifted || self.model.zones[z].planned_drain {
                 continue;
             }
             let faulty = self
