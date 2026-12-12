@@ -9,6 +9,7 @@
 //! - [`gate`]: ruVector's coherence gate (`mcp-gate`, `cognitum-gate-tilezero`,
 //!   `cognitum-gate-kernel`) behind the `Gate` and `Evidence` traits
 //! - [`proxy`]: the MCP proxy in front of an agent's tools
+//! - [`rules`]: Prometheus absent() and drain rules from contracts and topology
 //! - [`simrun`]: the simulator's controller actions through the filter
 
 pub mod contract;
@@ -17,6 +18,7 @@ pub mod filter;
 pub mod gate;
 pub mod import;
 pub mod proxy;
+pub mod rules;
 pub mod signals;
 pub mod simrun;
 
