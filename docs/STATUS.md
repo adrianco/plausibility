@@ -186,7 +186,7 @@ Milestones 1 to 8 are done to the acceptance criteria with the caveats above. Re
 | `schemas/`, `contracts/` | Control contract schema and simulated controllers' contracts |
 | `corpus/`, `scripts/` | Golden manifest; `golden.sh`, `memcap.sh` |
 | `deploy/` | Prometheus and Grafana validation |
-| `scenarios/` | 26 scenario files (the golden corpus covers the first 23) |
+| `scenarios/` | 26 scenario files (all in the golden manifest) |
 
 ## Branches
 
