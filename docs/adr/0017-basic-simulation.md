@@ -10,13 +10,13 @@ The existing simulator and visualizer stay as they are. This ADR adds a second, 
 
 ## Decision
 
-**Scope.** One filter: a single `ClosedLoop` (`plausibility-memory/src/closed_loop.rs`), which owns one hot-path `Filter` and one `ColdPath`. Each of the ten sensor-metric hazards can be generated on its own, plus a clean baseline. The run shows, at every step, the samples going in, the records coming out, and the state behind them.
+**Scope.** One filter: a single `ClosedLoop` (`plausibility-memory/src/closed_loop.rs`), which owns one hot-path `Filter` and one `ColdPath`. Each of the ten sensor-metric hazards can be generated on its own, plus a clean baseline and two compound cases: a metric stuck after a relabel, and a planned drain. The run shows, at every step, the samples going in, the records coming out, and the state behind them.
 
 **Real code only.** Input is fed through `ClosedLoop::step` as `InputRecord`s (the ADR 4 stream format), so the hot/cold sequence, micro-batch boundaries and table publication are the production ones. There is no reimplementation of any check, and no mock behind any of the `plausibility-memory` traits: the ruVector-backed implementations (`GraphTopology`, `SheafCoherence`, `RestartAbsence`, `VectorClusterer`, the `ruvector-cusum` drift) are the ones in use.
 
 **Packaging.** A new crate, `crates/plausibility-basic`, with one binary. It depends on `plausibility-core` and `plausibility-memory`, **not** on `plausibility-sim`, so it brings in none of the model system, zones, PRNG or scorer. The cases are plain Rust functions that return a `Vec<InputRecord>`, one function per hazard, readable in one file.
 
-**Topology.** Seven hazards need only the subject signal. Hazards 2, 4 and 9 cannot be detected without relationships, so every case declares the same smallest topology, in the form the simulator already emits for the cold path (ADR 12, "Topology"):
+**Topology and context.** Seven hazards need only the subject signal. Hazards 2, 4 and 9 cannot be detected without relationships, so every case declares the same smallest topology. It is passed to `ClosedLoop::new` as a hand-written list of `TruthRecord`s holding only what the cold path's `Context` reads: series, edges, attributes (versions and labels), deploy events and control actions. There are no `injection` records, which `Context` ignores anyway (ADR 12, "Topology"):
 
 | Series | Role |
 | --- | --- |
@@ -25,6 +25,7 @@ The existing simulator and visualizer stay as they are. This ADR adds a second, 
 | `down.rps` | downstream neighbour |
 | `svc.rps.twin` | redundant measure of the subject (hazard 4) |
 | `canary.value` | synthetic canary with a known value (hazard 10) |
+| `svc.rps` (relabelled) | the subject's data under its new label set; appears only in case 11 |
 
 The neighbours run clean in every case. The hot-path cases show them only as context.
 
@@ -43,6 +44,18 @@ The neighbours run clean in every case. The hot-path cases show them only as con
 | 8 | Updates delayed | Event-to-arrival lag rises over the per-hop baseline |
 | 9 | Coordination problems | `down.rps` reports a different schema or unit version |
 | 10 | Degradation over time | Learned baseline, then a slow ramp that CUSUM picks up; variant: canary off its known value |
+| 11 | Stuck after relabel | A relabel changes the subject's labels. The live data moves to a new series, and the old series keeps reporting its last value at its normal interval |
+| 12 | Planned drain | A declared `shift_traffic` takes the subject and `down.rps` to zero while `up.rps` keeps its traffic, then a `restore_traffic` brings them back |
+
+**Cases 11 and 12** combine hazards, so each case names the flags it expects and the summary line reports what the current code actually does. A miss or a false flag here is a finding to record, not a reason to change the case.
+
+- *Stuck after relabel.* This is a stuck-at fault. Like hazard 2 it is a value that stops tracking its neighbours, except the value is the last good one, not zero. It arrives on time and in bounds, so no hot-path check fires. Expected:
+  - `COORDINATION` at the relabel, because the subject's label attributes now differ from the series it relates to;
+  - `DEGRADATION` as the flat line persists, from drift against the learned baseline and growing coherence energy on the subject's edges while `up` and `down` keep moving;
+  - the relabelled series is seen as a new series with no history.
+
+  The step table shows the `prime-radiant` edge energies and the `ruvector-perception` score beside the zeroed case, so the two can be compared directly. Nothing in the code checks for stuck-at values today (12 December 2026). If neither flag fires, a stuck-at check (zero variance while related signals vary) becomes a follow-up issue.
+- *Planned drain.* The drain is announced, so the correct result is **no unexplained flag**: the zeros are expected, and baselines are learned again on restore (`h10_control` already does this for `shift_traffic` and `restore_traffic`). Today a drain has no expected-zero window (issue #1), so `ZEROED` and flow-coherence flags are likely during it. The case records that gap as its baseline, and becomes the regression test once issue #1 lands. A variant with no `restore_traffic` is the forgotten drain, which should eventually be reported as overdue.
 
 Case 10 needs a long baseline. The output therefore collapses runs of identical steps into one line with a count.
 
@@ -79,4 +92,5 @@ Snapshots are taken only between steps and allocate freely. With the feature off
 - There is a second way to drive the filter, small enough to read in one sitting and to use when explaining a verdict.
 - The `inspect` feature adds API surface on `Filter`, `ColdPath` and the ruVector adapters. It is a debugging interface, not a stable one, and the expected files will change when internals change.
 - Cold-path verdicts arrive at the next micro-batch boundary, after the hot-path record for the same sample. The step table shows that delay openly, which is accurate and worth explaining, but means the cold-path cases read over several steps.
+- Cases 11 and 12 may show misses or false flags against current code. They are kept as written, with their current results in the expected files, so a later fix appears as a reviewed change to those files.
 - If a ruVector crate exposes no read access to the state we want to show, the adapter keeps its own copy of the inputs it passed in. Where that is not enough, it is a candidate upstream contribution (ADR 16).
