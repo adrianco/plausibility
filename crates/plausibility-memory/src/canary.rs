@@ -67,7 +67,7 @@ pub struct Canary {
     /// The path it travels (the zone's agent, then the gateway).
     pub path: String,
     pub interval_ns: i64,
-    last_seq: u64,
+    pub(crate) last_seq: u64,
     last_event: i64,
     last_arrival: i64,
     /// Recent outcomes `(arrival time, delivery failed)`, newest last.

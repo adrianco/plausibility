@@ -64,6 +64,11 @@ jobs:
       - name: Golden corpus
         run: scripts/golden.sh verify
 
+      # The basic simulation page's traces (ADR 17) must match the code.
+      # Regenerate with `cargo run -p plausibility-basic --release`.
+      - name: Basic simulation traces
+        run: cargo run -q -p plausibility-basic --release -- --check --out docs/basic/traces
+
       - name: Keep divergent outputs
         if: failure()
         uses: actions/upload-artifact@v4

@@ -1,0 +1,20 @@
+[package]
+name = "plausibility-basic"
+description = "Basic simulation: one filter, each hazard on its own, traces of the real hot and cold path with their internal state (ADR 17)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "plausibility-basic"
+path = "src/main.rs"
+
+[dependencies]
+plausibility-core = { path = "../plausibility-core", features = ["inspect"] }
+plausibility-corpus = { path = "../plausibility-corpus" }
+plausibility-memory = { path = "../plausibility-memory", features = ["inspect"] }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = { version = "1.0.150", features = ["float_roundtrip"] }

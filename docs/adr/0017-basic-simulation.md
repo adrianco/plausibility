@@ -1,6 +1,6 @@
 # 17. Basic simulation page: one filter, ten hazards, visible state
 
-Status: proposed · 12 December 2026 · issue #2
+Status: accepted · 12 December 2026 · issue #2 (implemented; see "As built")
 
 ## Context
 
@@ -110,3 +110,41 @@ Design follows the project's existing pages (`docs/index.html`, `docs/zone-failu
 - Cases 11 and 12 may show misses or false flags against current code. They are kept as written, with their current results in the committed traces, so a later fix appears as a reviewed change to those traces.
 - Replaying recorded traces means the page can't run a case it has no trace for. Editing a case means regenerating its trace, until a live mode or WebAssembly exists.
 - If a ruVector crate exposes no read access to the state we want to show, the adapter keeps its own copy of the inputs it passed in. Where that is not enough, it is a candidate upstream contribution (ADR 16).
+
+## As built, 12 December 2026
+
+Implemented in `crates/plausibility-basic` (cases, runner, trace writer), the `inspect` features of `plausibility-core` (`Filter::inspect`, `SeriesView`) and `plausibility-memory` (`ColdPath::inspect`, `inspect.rs`), and the page at `docs/index.html`, which is now the site's front page. Where the build differs from the decision above, the build is what holds:
+
+- **Topology.** The five-series sketch above does not match what the real checks read, so it was replaced by the smallest shape they can judge: `up.load_rps{a}` calls `svc.a`, which calls `down.throughput_rps{a}`; `svc.a` has the subject `svc.throughput_rps{a}`, its request counter `svc.requests_total{a}` (the redundant measure: the hazard 4 triad is request rate, throughput and the caller's load) and a colocated gauge `svc.latency_ms{a}`; `svc.throughput_rps` in zones b and c are the subject's peers (hazard 9 and hazard 10's value drift compare a series with its peers); and `canary.value{a}` on zone a's agent. Case 11 adds the relabelled series. Eight series, nine in case 11.
+- **Values.** No fixed ten-step jitter: a pattern that repeats every ten seconds makes about one reading in ten equal its predecessor, which real rates do not do and which hides a stuck value. Noise is a SplitMix64 hash of (second, series): integer arithmetic, identical on every machine.
+- **Case 9** changes the subject's own unit, schema and agent version (zone a's agent upgraded, reporting per minute), not `down`'s, so that every fault is on the subject.
+- **Case 10b** (canary values off the published contract) is a case of its own rather than a variant inside case 10.
+- **Stuck-at check.** Case 11 against the code as it stood flagged `COORDINATION` on one record at the relabel and `DEGRADATION` 49 s later, from value drift: noticed, but weakly. The follow-up check was built here rather than in a separate issue (`plausibility-memory/src/stuck.rs`, cold-path.md "Stuck-at values"). A gauge that normally varies, reporting exactly the same non-zero value for `stuck_run` (10) readings while a related series keeps moving, gets `DEGRADATION`, and also `COORDINATION` if the run began within 10 s of a change to the series' own attributes. With it, case 11 gets `COORDINATION` from the relabel onward and `DEGRADATION` 10 s after the freeze. On the 11 cold-path scenarios × 5 seeds, detection and false positives are identical with and without the check.
+- **Trace format.** Snapshots are flattened to leaves; each path is listed once in `keys`, and each step stores `set` (`[key, value, ...]`) and `del` against the previous step. Times are seconds at millisecond precision and floats keep six significant digits, which keeps the 14 traces at 12 MB (1.7 MB compressed) and stable against last-bit differences in platform maths. Snapshots are not stored whole: the page replays from the start with checkpoints every 50 steps. `schemas/basic-trace.schema.json` describes the format.
+- **Timeline.** One step per second, scrubbed directly; no compressed segments. Case 10 is 780 steps, which a scrubber handles.
+- **Tests.** `crates/plausibility-basic/tests/basic.rs`: every case gives the same output records as `closed_loop::run` (so `inspect` snapshots do not disturb the loop); replayed patches rebuild the snapshots; runs are deterministic; every case except the drain behaves as expected. CI runs `plausibility-basic --check`. The page was checked by rendering it in headless Chrome; there is no automated browser test.
+- **Cross-platform.** The traces are generated on macOS arm64 and checked on Linux x86-64 in CI. The cold path uses platform `log10`; the rounding above should absorb last-bit differences, but if CI disagrees, the check is the place to look first.
+
+**Results** (current code; time to detect from the fault's start; side effects are other flags raised during the fault or its 30 s grace):
+
+| # | Case | Detected | Side effects | As expected |
+| --- | --- | --- | --- | --- |
+| 0 | Clean | none expected, none raised | – | yes |
+| 1 | Missing updates | missing (hot, 2.1 s) | – | yes |
+| 2 | Zeroed | zeroed (cold, 2.1 s) | corrupt (hot) on the two step changes, 200 to 0 and back, which exceed `max_step` | yes |
+| 3 | Overflowed | overflow (hot, 0.1 s) | corrupt (hot) and coordination (cold) on the 2.5 million readings | yes |
+| 4 | Corrupted | corrupt: hot at the out-of-range reading (0.1 s), cold 1.1 s after the in-range 40% error begins (62 records) | – | yes |
+| 5 | Out of order | out of order (hot, 1.1 s) | – | yes |
+| 6 | Updates too rapid | too rapid (hot, 0.2 s), ladder to `sample` | – | yes |
+| 7 | Updates infrequent | infrequent (hot, 22.6 s, while the interval EWMA climbs) | – | yes |
+| 8 | Updates delayed | delayed (hot, 2.5 s) | missing and out of order where the lag starts and ends | yes |
+| 9 | Coordination problems | coordination (cold, 0.1 s) | corrupt (hot) on 121 records: per-minute values step by more than `max_step` | yes |
+| 10 | Degradation over time | degradation (cold, 112 s) | corrupt (cold) after the ramp ends | yes |
+| 10b | Degradation: canary | degradation (cold, 1.2 s) | – | yes |
+| 11 | Stuck after relabel | coordination (cold, 0.1 s), degradation (cold, 10.1 s) | – | yes |
+| 12 | Planned drain | none expected | zeroed (cold, 119 records), and corrupt (hot) on the step to zero and back on the subject and `down` | no, see below |
+
+Two findings beyond the cases' own hazards:
+
+- A planned drain also trips the hot path: the step from about 200 to 0 exceeds the subject's absolute `max_step`. Issue #1's expected-zero window explains cold flags only, so these two hot `CORRUPT` records per series stay unless `max_step` is relaxed for series in an announced drain.
+- The cold path's learned baselines keep learning from a stuck value (the stuck series' baselines track the frozen reading), as they do for any coherent-looking series. The stuck check does not depend on them.

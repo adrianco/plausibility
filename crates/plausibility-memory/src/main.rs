@@ -27,7 +27,7 @@ USAGE:
 OPTIONS:
   --cold-down-at S      stop the cold path at stream time S seconds
   --no-deploy-policy    do not raise staleness tolerance for announced deploys
-  --checks LIST         subset of zeroed,coordination,metadata,redundant,canary,drift,state
+  --checks LIST         subset of zeroed,coordination,metadata,redundant,canary,drift,stuck,state
                         (default all but state)
 ";
 
@@ -55,6 +55,7 @@ fn options(args: &[String]) -> Result<LoopOptions, String> {
         cold.h10.check_canary = has("canary");
         cold.h10.check_drift = has("drift");
         cold.h10.check_state = has("state");
+        cold.check_stuck = has("stuck");
     }
     let cold_down_at_ns = match arg(args, "--cold-down-at") {
         Some(s) => Some(

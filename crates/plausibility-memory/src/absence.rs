@@ -29,6 +29,20 @@ fn t(ns: i64) -> u64 {
 }
 
 impl RestartAbsence {
+    /// Every expectation: `(series, stop, deadline, cause, gaps, overdue)`.
+    pub fn expectations(&self) -> Vec<(Sid, i64, i64, u64, Vec<i64>, bool)> {
+        let mut v: Vec<_> = self
+            .by_series
+            .iter()
+            .flat_map(|(&s, es)| {
+                es.iter()
+                    .map(move |e| (s, e.stop, e.deadline, e.cause, e.gaps.clone(), e.overdue))
+            })
+            .collect();
+        v.sort_by_key(|x| (x.0, x.1, x.3));
+        v
+    }
+
     fn covering(&mut self, series: Sid, at: i64) -> Option<&mut Expectation> {
         self.by_series
             .get_mut(&series)?

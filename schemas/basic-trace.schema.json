@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/adrianco/plausibility/schemas/basic-trace.schema.json",
+  "title": "Basic simulation trace",
+  "description": "One case of the basic simulation (ADR 17), recorded by `plausibility-basic` from the production hot and cold path and replayed by docs/index.html. Times are seconds unless a field name ends in _ns.",
+  "type": "object",
+  "required": ["format", "case", "series", "edges", "context", "keys", "steps", "outcome"],
+  "properties": {
+    "format": { "const": 1 },
+    "case": { "$ref": "#/$defs/meta" },
+    "series": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "zone", "component", "kind", "signal", "role"],
+        "properties": {
+          "id": { "type": "integer" },
+          "name": { "type": "string" },
+          "zone": { "type": "string" },
+          "component": { "type": "string" },
+          "kind": { "enum": ["gauge", "counter", "delta"] },
+          "signal": { "enum": ["metric", "log", "canary"] },
+          "role": { "type": "string", "description": "What the series is for in the basic model, e.g. subject, peer, redundant measure." }
+        }
+      }
+    },
+    "edges": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["from", "to", "relation"],
+        "properties": { "from": { "type": "string" }, "to": { "type": "string" }, "relation": { "type": "string" } }
+      }
+    },
+    "context": {
+      "description": "The case's own context records (attribute changes and controller actions), in the truth format (docs/spec/cold-path.md).",
+      "type": "array",
+      "items": { "type": "object", "required": ["kind"] }
+    },
+    "keys": {
+      "description": "Every state leaf path, listed once; steps refer to them by index. Paths join object keys and array indices with dots; an empty object or array is itself a leaf.",
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "steps": {
+      "description": "One per second of stream time.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["t", "in", "out", "set"],
+        "properties": {
+          "t": { "type": "number", "description": "The step's tick." },
+          "in": {
+            "description": "Input records in this step. Samples are {s, e, a, q, v}: series, event time, arrival time, sequence number, value. Other records are {tick}, {config: version}, {retire}, {flush}.",
+            "type": "array",
+            "items": { "type": "object" }
+          },
+          "out": {
+            "description": "Output records emitted in this step.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["k", "s", "t", "c", "act", "tv", "lag"],
+              "properties": {
+                "k": { "enum": ["sample", "run", "summary", "missing"] },
+                "s": { "type": "integer" },
+                "t": { "type": "number", "description": "Arrival for a sample, last time for a run or summary, deadline for missing." },
+                "v": { "type": ["number", "string", "null"], "description": "Value (last value for a summary); non-finite values as strings." },
+                "c": { "type": "integer", "minimum": 0, "maximum": 255, "description": "Confidence." },
+                "act": { "enum": ["pass", "annotate", "dedup", "summarise", "sample", "missing"] },
+                "tv": { "type": "integer", "description": "Threshold table version in force." },
+                "f": { "type": "array", "items": { "type": "string" }, "description": "Flag names." },
+                "p": { "type": "object", "additionalProperties": { "enum": ["hot", "cold"] }, "description": "The path that set each hazard flag." },
+                "n": { "type": "integer", "description": "Samples a run or summary stands for." },
+                "sup": { "type": "integer", "description": "Suppressed samples beyond the record itself." },
+                "rung": { "enum": ["dedup", "summarise", "sample"] },
+                "lag": { "type": "integer", "description": "Lag of the last sample, ms." }
+              }
+            }
+          },
+          "set": {
+            "description": "Changed leaves since the previous step, as [key index, value, key index, value, ...]. Step 0 sets every leaf.",
+            "type": "array"
+          },
+          "del": { "type": "array", "items": { "type": "integer" }, "description": "Key indices of leaves removed since the previous step." },
+          "tables": {
+            "description": "Threshold tables the cold path published in this step, with the cold flags each carries per series.",
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["threshold_version", "cold_flags"],
+              "properties": {
+                "threshold_version": { "type": "integer" },
+                "cold_flags": { "type": "object", "additionalProperties": { "type": "array", "items": { "type": "string" } } }
+              }
+            }
+          },
+          "batch": { "const": true, "description": "A cold-path micro-batch boundary passed in this step." }
+        }
+      }
+    },
+    "outcome": {
+      "type": "object",
+      "required": ["expected", "detected", "missed", "side_effects", "false_flags", "pass", "grace_s"],
+      "properties": {
+        "expected": { "type": "array", "items": { "type": "string" } },
+        "detected": { "type": "array", "items": { "type": "object" } },
+        "missed": { "type": "array", "items": { "type": "string" } },
+        "side_effects": { "type": "array", "items": { "type": "object" }, "description": "Other flags during the fault or its grace period." },
+        "false_flags": { "type": "array", "items": { "type": "object" }, "description": "Flags outside the fault and its grace period." },
+        "pass": { "type": "boolean" },
+        "grace_s": { "type": "integer" }
+      }
+    }
+  },
+  "$defs": {
+    "meta": {
+      "type": "object",
+      "required": ["slug", "number", "title", "expect", "on", "fault", "duration_s", "description", "watch"],
+      "properties": {
+        "slug": { "type": "string" },
+        "number": { "type": "string" },
+        "title": { "type": "string" },
+        "expect": { "type": "array", "items": { "type": "string" } },
+        "on": { "type": "array", "items": { "type": "integer" } },
+        "fault": { "type": ["array", "null"], "items": { "type": "integer" }, "minItems": 2, "maxItems": 2 },
+        "duration_s": { "type": "integer" },
+        "description": { "type": "string" },
+        "watch": { "type": "string" }
+      }
+    }
+  }
+}

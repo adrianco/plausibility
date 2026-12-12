@@ -19,6 +19,7 @@ Everything below is committed and pushed. `main` and `mission/plausibility` poin
 | M7 Control filter | Done: contract schema and importers (HPA, OpenSLO), `plausibility-control` MCP proxy on `mcp-gate`; 60/60 control hazards on tuning and held-out seeds; gate kernel under wazero 317 ns per decision (`docs/spec/control-filter.md`) |
 | M8 Model filter | Done: `plausibility-model`; wrong-bottleneck detected on 10 of 10 seeds; model hazards 5/5 on tuning seeds, 5/5 held-out except degradation 4/5 (`docs/spec/model-filter.md`) |
 | Grafana and Prometheus validation | Done: `deploy/check.sh`, per-flag Prometheus counts equal the reference on 9 scenarios; provisioned dashboard |
+| Basic simulation (ADR 17, issue #2) | Done 12 December 2026: `plausibility-basic` runs 14 cases (clean, hazards 1 to 10, canary, stuck after relabel, planned drain) through the production loop and records traces with `inspect` snapshots of the hot path and the ruVector-backed cold path; `docs/index.html` replays them and is the site's front page. All cases behave as expected except the planned drain (issue #1). New cold-path stuck-at check (`stuck.rs`) |
 | ruVector fork and PRs | Fork `adrianco/RuVector`; draft PRs ruvnet/RuVector#1574 (CUSUM), #1575 (quantile sketch), #1576 (prime-radiant deadlock), #1577 (sona features) |
 
 ## Verified results
@@ -170,7 +171,8 @@ Milestones 1 to 8 are done to the acceptance criteria with the caveats above. Re
 
 | Path | Contents |
 | --- | --- |
-| `docs/` | Design, PRFAQ, acceptance criteria, ADRs, specs, this file, the published demo (`index.html`, `zone-failure-demo.html`) |
+| `docs/` | Design, PRFAQ, acceptance criteria, ADRs, specs, this file, the published site: basic simulation (`index.html`, traces in `basic/traces/`), `zone-failure-demo.html`, `about.html` |
+| `crates/plausibility-basic` | Basic simulation (ADR 17): cases, runner, trace writer; `--check` in CI |
 | `crates/plausibility-core` | Rust hot path (no dependencies, `no_std`), loom tests, Kani harnesses, benches |
 | `crates/plausibility-corpus` | JSONL formats, comparison by bit pattern |
 | `crates/plausibility-sim` | Simulator, scorer, OTLP export (`--features grpc` for live playback) |

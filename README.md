@@ -4,7 +4,7 @@ A plausibility filter for observability data: it attaches a confidence verdict t
 
 Status: in development. See [docs/STATUS.md](docs/STATUS.md) for progress and handoff notes.
 
-**[Live demo: zone-failure retry storm](https://adrianco.github.io/plausibility/zone-failure-demo.html)** (simulated data, runs in the browser)
+**[Live demo: basic simulation](https://adrianco.github.io/plausibility/)**: one filter, each hazard on its own, replayed from traces of the real Rust hot and cold path with ruVector's internal state at every step. Also: **[zone-failure retry storm](https://adrianco.github.io/plausibility/zone-failure-demo.html)** (simulated data, runs in the browser)
 
 ## Documents
 

@@ -135,7 +135,7 @@ impl Default for H10Config {
 
 /// Per-series hazard 10 state (held in the cold path's series table).
 pub(crate) struct H10Series {
-    trk: [Tracker; 4],
+    pub(crate) trk: [Tracker; 4],
     iv_first: i64,
     iv_last: i64,
     iv_n: u32,
@@ -144,9 +144,9 @@ pub(crate) struct H10Series {
     /// Largest |z| per metric (lag, interval, value) in the state window.
     win_z: [Option<f64>; 3],
     win_flags: u16,
-    drift_until: i64,
+    pub(crate) drift_until: i64,
     state_until: i64,
-    value_alarm_ns: i64,
+    pub(crate) value_alarm_ns: i64,
     after_deploy: bool,
     /// The metrics that alarmed most recently (for reports).
     pub(crate) last_metric: Option<&'static str>,
@@ -204,9 +204,9 @@ pub struct H10Stats {
 
 pub struct Hazard10 {
     pub cfg: H10Config,
-    canaries: HashMap<Sid, Canary>,
+    pub(crate) canaries: HashMap<Sid, Canary>,
     gate: ProofGate,
-    path_until: HashMap<String, i64>,
+    pub(crate) path_until: HashMap<String, i64>,
     state: HnswStateMemory,
     state_next_ns: Option<i64>,
     state_start_ns: Option<i64>,

@@ -49,6 +49,12 @@ pub struct ColdConfig {
     pub deploy_policy: bool,
     /// Hazard 10 (degradation.rs).
     pub h10: crate::degradation::H10Config,
+    /// Stuck-at values (stuck.rs).
+    pub check_stuck: bool,
+    /// Consecutive identical readings before a gauge is stuck.
+    pub stuck_run: u32,
+    /// A run starting this close to an attribute change is also coordination.
+    pub stuck_attrs_window_ns: i64,
 }
 
 impl Default for ColdConfig {
@@ -72,6 +78,9 @@ impl Default for ColdConfig {
             check_redundant: true,
             deploy_policy: true,
             h10: crate::degradation::H10Config::default(),
+            check_stuck: true,
+            stuck_run: 10,
+            stuck_attrs_window_ns: 10 * SEC,
         }
     }
 }
@@ -128,6 +137,8 @@ pub(crate) struct St {
     pub(crate) flow_flag_since: Option<i64>,
     /// Hazard 10 state (degradation.rs).
     pub(crate) h10: crate::degradation::H10Series,
+    /// Stuck-at state (stuck.rs).
+    pub(crate) stuck: crate::stuck::StuckState,
 }
 
 impl St {
@@ -151,6 +162,7 @@ impl St {
             last_gap: None,
             flow_flag_since: None,
             h10: crate::degradation::H10Series::default(),
+            stuck: crate::stuck::StuckState::default(),
         }
     }
     pub(crate) fn active(&self, now: i64) -> bool {
@@ -202,21 +214,21 @@ pub struct ColdPath {
     pub h10: crate::degradation::Hazard10,
     ctx: Context,
     pub(crate) topo: GraphTopology,
-    zero_eng: SheafCoherence,
-    coord_eng: SheafCoherence,
-    flow_eng: SheafCoherence,
-    absence: RestartAbsence,
-    clusterer: VectorClusterer,
+    pub(crate) zero_eng: SheafCoherence,
+    pub(crate) coord_eng: SheafCoherence,
+    pub(crate) flow_eng: SheafCoherence,
+    pub(crate) absence: RestartAbsence,
+    pub(crate) clusterer: VectorClusterer,
     pub(crate) series: HashMap<Sid, St>,
     /// Cached neighbour lists, cleared when the topology changes.
     zero_nbrs: HashMap<Sid, Vec<Sid>>,
     peers: HashMap<Sid, Vec<Sid>>,
     triads: Option<Vec<(Sid, Sid, Sid)>>,
-    clusters: BTreeMap<SeriesId, u32>,
+    pub(crate) clusters: BTreeMap<SeriesId, u32>,
     base: Option<ThresholdTable>,
     base_changed: bool,
-    version: u16,
-    last_pub_ns: i64,
+    pub(crate) version: u16,
+    pub(crate) last_pub_ns: i64,
     published: HashMap<Sid, (u16, Option<u32>)>,
     pending_gaps: Vec<(Sid, &'static str, i64, i64)>,
     pub gaps: Vec<GapRecord>,
@@ -305,10 +317,15 @@ impl ColdPath {
                 self.topo.add_relation(&from, &to, &relation);
                 self.topology_changed();
             }
-            Ctx::Attrs { series, attrs } => {
+            Ctx::Attrs {
+                series,
+                attrs,
+                at_ns,
+            } => {
                 for id in series {
                     if let Some(s) = self.series.get_mut(&id) {
                         s.info.attrs.extend(attrs.clone());
+                        s.stuck.attrs_changed_ns = Some(at_ns);
                     }
                 }
             }
@@ -356,6 +373,9 @@ impl ColdPath {
             return;
         }
         s.samples = s.samples.saturating_add(1);
+        if s.info.is_gauge() {
+            s.stuck.observe(s.has.then_some(s.last_v), v, t);
+        }
         if v == 0.0 {
             s.zeros = s.zeros.saturating_add(1);
             s.zero_run = s.zero_run.saturating_add(1);
@@ -472,6 +492,9 @@ impl ColdPath {
             self.check_redundant(now, &mut new_flags);
         }
         self.check_degradation(now, &mut new_flags);
+        if self.cfg.check_stuck {
+            self.check_stuck(now, &mut new_flags);
+        }
         for (id, s) in self.series.iter_mut() {
             let f = new_flags.get(id).copied().unwrap_or(0);
             if f & !s.flags != 0 {

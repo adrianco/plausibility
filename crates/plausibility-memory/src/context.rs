@@ -23,6 +23,7 @@ pub enum Ctx {
     Attrs {
         series: Vec<Sid>,
         attrs: BTreeMap<String, String>,
+        at_ns: i64,
     },
     /// A deploy-system event, at its start.
     Deploy {
@@ -105,6 +106,7 @@ impl Context {
                     Ctx::Attrs {
                         series: series.iter().map(|s| s.0).collect(),
                         attrs: attrs.clone(),
+                        at_ns: *at_ns,
                     },
                 ),
                 TruthRecord::Event {

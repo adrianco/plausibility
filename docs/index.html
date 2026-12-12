@@ -5,37 +5,584 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Plausibility</title>
 <style>
-:root { color-scheme: light dark; --bg:#f6f5f2; --ink:#0b0b0b; --muted:#5f5e5a; --accent:#2a78d6; --border:#d6d4cc; }
-@media (prefers-color-scheme: dark) { :root { --bg:#141413; --ink:#ecebe6; --muted:#a3a19a; --accent:#6aa5ec; --border:#3a3936; } }
-body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
-main { max-width:44rem; margin:0 auto; padding:3rem 1.25rem; }
-h1 { font-size:2rem; margin:0 0 .25rem; }
-p.lede { color:var(--muted); margin:0 0 2rem; }
+:root {
+  color-scheme: light dark;
+  --bg:#f6f5f2; --surface:#ffffff; --ink:#0b0b0b; --muted:#5f5e5a; --accent:#2a78d6; --border:#d6d4cc;
+  --grid:#e7e7e7; --axis:#c2c2c2; --band:rgba(220,60,61,0.08); --changed:rgba(251,179,21,0.35);
+  --good:#0aac23; --warning:#fbb315; --critical:#dc3c3d; --unchecked:#8a8880; --good-text:#006c10;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg:#141413; --surface:#191919; --ink:#ecebe6; --muted:#a3a19a; --accent:#6aa5ec; --border:#3a3936;
+          --grid:#303030; --axis:#474747; --band:rgba(220,60,61,0.16); --changed:rgba(251,179,21,0.28);
+          --good-text:#53c556; }
+}
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { display:flex; align-items:baseline; gap:1.25rem; flex-wrap:wrap; padding:.8rem 1.25rem; border-bottom:1px solid var(--border); }
+header h1 { font-size:1.2rem; margin:0; }
+header .sub { color:var(--muted); }
+header nav { margin-left:auto; display:flex; gap:1rem; }
 a { color:var(--accent); }
-.demo { display:block; border:1px solid var(--border); border-radius:8px; padding:1rem 1.25rem; text-decoration:none; color:inherit; margin-bottom:2rem; }
-.demo strong { color:var(--accent); }
-ul { padding-left:1.2rem; }
+.layout { display:grid; grid-template-columns:15rem 1fr; gap:0; min-height:calc(100vh - 3rem); }
+aside { border-right:1px solid var(--border); padding:.75rem; }
+aside h2 { font-size:.8rem; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:.25rem 0 .5rem; }
+.case { display:grid; grid-template-columns:2.2rem 1fr auto; gap:.3rem; align-items:baseline; width:100%; text-align:left;
+        background:none; border:1px solid transparent; border-radius:6px; padding:.35rem .4rem; color:inherit; font:inherit; cursor:pointer; }
+.case:hover { background:var(--surface); }
+.case[aria-current="true"] { border-color:var(--accent); background:var(--surface); }
+.case .n { color:var(--muted); font-variant-numeric:tabular-nums; }
+.badge { font-size:.75rem; white-space:nowrap; }
+.badge.pass { color:var(--good-text); }
+.badge.fail { color:var(--critical); }
+main { padding:1rem 1.25rem 3rem; min-width:0; }
+.intro { max-width:60rem; }
+.intro h2 { margin:0 0 .3rem; font-size:1.25rem; }
+.intro p { margin:.2rem 0; }
+.muted { color:var(--muted); }
+.outcome { display:flex; flex-wrap:wrap; gap:.5rem 1.5rem; margin:.6rem 0; padding:.6rem .8rem; background:var(--surface); border:1px solid var(--border); border-radius:8px; }
+.outcome div { min-width:12rem; }
+.controls { position:sticky; top:0; z-index:5; background:var(--bg); padding:.5rem 0; display:flex; flex-wrap:wrap; align-items:center; gap:.5rem; border-bottom:1px solid var(--border); }
+.controls button, .controls select { font:inherit; padding:.25rem .6rem; border:1px solid var(--border); border-radius:6px; background:var(--surface); color:inherit; cursor:pointer; }
+.controls .time { font-variant-numeric:tabular-nums; min-width:12rem; }
+#scrub { flex:1; min-width:12rem; }
+.timeline { width:100%; height:22px; display:block; }
+.grid2 { display:grid; grid-template-columns:minmax(0,1.1fr) minmax(0,1fr); gap:1rem; margin-top:1rem; }
+@media (max-width:1100px) { .grid2 { grid-template-columns:1fr; } .layout { grid-template-columns:1fr; } aside { border-right:0; border-bottom:1px solid var(--border); } }
+section.panel { background:var(--surface); border:1px solid var(--border); border-radius:8px; padding:.6rem .8rem; margin-top:1rem; min-width:0; }
+section.panel h3 { font-size:.95rem; margin:.1rem 0 .4rem; }
+section.panel h3 .muted { font-weight:normal; font-size:.85rem; }
+svg text { fill:var(--ink); font:12px system-ui, sans-serif; }
+svg .muted { fill:var(--muted); }
+.box { fill:none; stroke:var(--border); }
+.call { stroke:var(--axis); stroke-width:1.5; fill:none; }
+.energy { stroke:var(--muted); fill:none; stroke-dasharray:4 3; }
+.energy.hot { stroke:var(--critical); stroke-dasharray:none; }
+.chart .gridline { stroke:var(--grid); }
+.chart .axis { stroke:var(--axis); }
+.chart .line { fill:none; stroke:var(--accent); stroke-width:2; }
+.chart .band { fill:var(--band); }
+.chart .cursor { stroke:var(--ink); stroke-width:1; opacity:.6; }
+.charts { display:grid; grid-template-columns:repeat(auto-fill,minmax(250px,1fr)); gap:.25rem .75rem; }
+.charts figure { margin:0; }
+.charts figcaption { font-size:.8rem; color:var(--muted); display:flex; flex-direction:column; }
+table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
+th, td { text-align:left; padding:.15rem .4rem; border-bottom:1px solid var(--grid); white-space:nowrap; }
+th { color:var(--muted); font-weight:500; font-size:.8rem; position:sticky; top:0; background:var(--surface); }
+td.changed { background:var(--changed); }
+.scroll { overflow:auto; max-height:22rem; }
+.flags { white-space:normal; }
+.flag { display:inline-block; font-size:.75rem; border:1px solid var(--border); border-radius:4px; padding:0 .3rem; margin:0 .2rem .1rem 0; }
+.flag.cold { border-style:dashed; }
+.conf { font-weight:600; }
+.conf.good { color:var(--good-text); }
+.conf.warn { color:var(--ink); }
+.conf.bad { color:var(--critical); }
+.tip { position:fixed; pointer-events:none; background:var(--surface); border:1px solid var(--border); border-radius:6px; padding:.35rem .5rem; font-size:.8rem; z-index:20; display:none; box-shadow:0 2px 8px rgba(0,0,0,.15); }
+details summary { cursor:pointer; color:var(--muted); }
+.legend { display:flex; flex-wrap:wrap; gap:.25rem 1rem; font-size:.8rem; color:var(--muted); margin:.3rem 0; }
+.sw { display:inline-block; width:.75rem; height:.75rem; border-radius:50%; vertical-align:-1px; margin-right:.25rem; }
+.compare { display:grid; grid-template-columns:1fr 1fr; gap:1rem; }
+.err { color:var(--critical); }
 </style>
 </head>
 <body>
+<header>
+  <h1>Plausibility: basic simulation</h1>
+  <span class="sub">One filter, one hazard at a time, running the real code</span>
+  <nav>
+    <a href="zone-failure-demo.html">Zone-failure demo</a>
+    <a href="about.html">About and documents</a>
+    <a href="https://github.com/adrianco/plausibility">GitHub</a>
+  </nav>
+</header>
+<div class="layout">
+<aside>
+  <h2>Cases</h2>
+  <div id="cases" role="list"></div>
+  <p class="muted" style="font-size:.8rem;margin-top:1rem">Each case is replayed from a trace recorded by running the production hot path (<code>plausibility-core</code>) and cold path (<code>plausibility-memory</code>, on ruVector) in Rust. The page computes nothing; it shows what the code computed. <a href="https://github.com/adrianco/plausibility/blob/main/docs/adr/0017-basic-simulation.md">ADR 17</a>.</p>
+</aside>
 <main>
-<h1>Plausibility</h1>
-<p class="lede">A plausibility filter for observability data: every telemetry sample gets a confidence verdict, so controllers (automated, AI and human) can refuse to act on data that does not make sense.</p>
-
-<a class="demo" href="zone-failure-demo.html">
-<strong>Zone-failure retry storm demo →</strong><br>
-A simulated three-zone payment system loses a zone and triggers a retry storm. Watch the filter flag zeroed and too-rapid signals, shed load down the spike ladder while reporting what it suppressed, and score itself against ground truth. Self-contained; runs offline in the browser.
-</a>
-
-<h2>Documents</h2>
-<ul>
-<li><a href="https://github.com/adrianco/plausibility/blob/main/docs/PRFAQ.md">PRFAQ</a>: the product as released</li>
-<li><a href="https://github.com/adrianco/plausibility/blob/main/docs/DESIGN.md">Design</a>: research, architecture and milestones</li>
-<li><a href="https://github.com/adrianco/plausibility/blob/main/docs/spec/hot-path.md">Hot-path specification</a></li>
-<li><a href="https://github.com/adrianco/plausibility/tree/main/docs/adr">Architecture decision records</a></li>
-<li><a href="https://github.com/adrianco/plausibility">Repository</a> (MIT)</li>
-</ul>
-<p class="lede">Status: in development. The demo uses simulated data.</p>
+  <div class="intro" id="intro"><p class="muted">Loading…</p></div>
+  <div class="controls" role="group" aria-label="Playback">
+    <button id="first" title="Start">⏮</button>
+    <button id="back" title="Step back (←)">◀</button>
+    <button id="play" title="Play or pause (space)">▶ Play</button>
+    <button id="fwd" title="Step forward (→)">▶|</button>
+    <button id="jump" title="Jump to the fault">Jump to fault</button>
+    <label>Speed <select id="speed"><option value="1">1×</option><option value="4" selected>4×</option><option value="10">10×</option><option value="30">30×</option></select></label>
+    <span class="time" id="time"></span>
+    <input id="scrub" type="range" min="0" max="0" value="0" aria-label="Time">
+  </div>
+  <svg class="timeline" id="timeline" aria-hidden="true"></svg>
+  <div class="grid2">
+    <section class="panel">
+      <h3>Topology <span class="muted">nodes coloured by the confidence of each series' latest record; dashed lines are prime-radiant coherence edges, thicker for higher energy</span></h3>
+      <label class="muted">Coherence engine <select id="engine"><option value="zeroed">zeroed (hazard 2)</option><option value="coordination">coordination (hazard 9)</option><option value="redundant">redundant measure (hazard 4)</option></select></label>
+      <svg id="topo" viewBox="0 0 720 370" style="width:100%;height:auto" role="img" aria-label="Topology"></svg>
+      <div class="legend"><span><span class="sw" style="background:var(--good)"></span>✓ confidence 255, no flags</span><span><span class="sw" style="background:var(--warning)"></span>! flagged, confidence 128 to 254</span><span><span class="sw" style="background:var(--critical)"></span>✕ confidence below 128</span><span><span class="sw" style="background:var(--unchecked)"></span>? unchecked or no record yet</span></div>
+    </section>
+    <section class="panel">
+      <h3>This step <span class="muted" id="stepnote"></span></h3>
+      <div class="scroll" style="max-height:15rem"><table id="outputs"></table></div>
+      <details style="margin-top:.4rem"><summary>Inputs in this step</summary><div class="scroll" style="max-height:12rem"><table id="inputs"></table></div></details>
+      <div id="tables" class="muted" style="margin-top:.4rem"></div>
+    </section>
+  </div>
+  <section class="panel">
+    <h3>Signals <span class="muted">value against time; the shaded band is the fault; ticks along the bottom mark flagged records (amber: confidence 128 to 254, red: below 128); hover for detail</span></h3>
+    <div class="charts" id="charts"></div>
+  </section>
+  <section class="panel">
+    <h3>Hot path state <span class="muted">plausibility-core per-series state after this step; highlighted cells changed in it</span></h3>
+    <div class="scroll"><table id="hot"></table></div>
+    <p class="muted" id="hotstats"></p>
+  </section>
+  <section class="panel">
+    <h3>Cold path state <span class="muted">plausibility-memory per-series judgement and learned baselines</span></h3>
+    <div class="scroll"><table id="cold"></table></div>
+    <p class="muted" id="coldnote"></p>
+  </section>
+  <div class="grid2">
+    <section class="panel">
+      <h3>Drift trackers <span class="muted">ruvector-cusum, hazard 10</span></h3>
+      <label class="muted">Series <select id="driftseries"></select></label>
+      <div class="scroll"><table id="drift"></table></div>
+    </section>
+    <section class="panel">
+      <h3>Coherence engine <span class="muted" id="enginename"></span></h3>
+      <div class="scroll"><table id="edges"></table></div>
+    </section>
+  </div>
+  <div class="grid2">
+    <section class="panel">
+      <h3>Topology graph and absence <span class="muted">ruvector-graph relations, ruvector-perception restart expectations</span></h3>
+      <div class="scroll"><table id="relations"></table></div>
+      <div id="absence" class="muted"></div>
+    </section>
+    <section class="panel">
+      <h3>Canaries, clusters and gaps <span class="muted">hazard 10 canary checks, ruvector-core template clusters, gap verdicts</span></h3>
+      <div id="misc"></div>
+    </section>
+  </div>
+  <section class="panel">
+    <h3>Compare <span class="muted">another case on the same clock, for example zeroed against stuck after relabel</span></h3>
+    <label class="muted">Compare with <select id="cmp"><option value="">(none)</option></select></label>
+    <div id="cmpview" class="compare"></div>
+  </section>
 </main>
+</div>
+<div class="tip" id="tip"></div>
+<script>
+"use strict";
+const BASE = "basic/traces/";
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const HAZARD_NAMES = {missing:"missing", zeroed:"zeroed", overflow:"overflow", corrupt:"corrupt", out_of_order:"out of order",
+  too_rapid:"too rapid", infrequent:"infrequent", delayed:"delayed", coordination:"coordination", degradation:"degradation",
+  unchecked:"unchecked", summarised:"summarised"};
+const FLAG_BITS = ["missing","zeroed","overflow","corrupt","out_of_order","too_rapid","infrequent","delayed","coordination","degradation","unchecked","summarised"];
+const bitsToNames = f => FLAG_BITS.filter((_, i) => f & (1 << i));
+const fmtT = s => s == null ? "–" : (+s).toFixed(3) + " s";
+const num = v => v == null ? "–" : typeof v === "number" ? (Math.abs(v) >= 1e6 || (v !== 0 && Math.abs(v) < 1e-3) ? v.toExponential(3) : +v.toPrecision(6)) : esc(v);
+const axisNum = v => Math.abs(v) >= 1e6 ? (v / 1e6).toPrecision(4) + "M" : Math.abs(v) >= 1e4 ? (v / 1e3).toPrecision(4) + "k" : +v.toPrecision(4);
+
+let manifest = null, trace = null, cur = 0, timer = null, cmpTrace = null;
+
+// ----- trace decoding -----
+// Each step sets and deletes leaves of a flat state; checkpoints every 50
+// steps make scrubbing cheap.
+function prepare(t) {
+  t.checkpoints = [];
+  let flat = new Map();
+  t.steps.forEach((s, i) => {
+    applyStep(flat, t, s);
+    if (i % 50 === 0) t.checkpoints[i / 50] = new Map(flat);
+  });
+  t.byId = new Map(t.series.map(s => [s.id, s]));
+  // Per-series points and the last record per step.
+  t.points = new Map(t.series.map(s => [s.id, []]));
+  t.lastRec = [];
+  let last = new Map();
+  t.steps.forEach((s, i) => {
+    for (const o of s.out) {
+      if (t.points.has(o.s)) t.points.get(o.s).push(o);
+      last.set(o.s, o);
+    }
+    t.lastRec[i] = new Map(last);
+  });
+  t.flagMarks = [];
+  t.steps.forEach((s, i) => { if (s.out.some(o => (o.f || []).some(f => f !== "unchecked" && f !== "summarised"))) t.flagMarks.push(i); });
+  return t;
+}
+function applyStep(flat, t, s) {
+  for (const k of s.del || []) flat.delete(t.keys[k]);
+  for (let j = 0; j < s.set.length; j += 2) flat.set(t.keys[s.set[j]], s.set[j + 1]);
+}
+function flatAt(t, i) {
+  const c = Math.floor(i / 50);
+  const flat = new Map(t.checkpoints[c]);
+  for (let j = c * 50 + 1; j <= i; j++) applyStep(flat, t, t.steps[j]);
+  return flat;
+}
+function unflatten(flat) {
+  const root = {};
+  const keys = [...flat.keys()].sort();
+  for (const p of keys) {
+    const segs = p.split(".");
+    let o = root;
+    for (let i = 0; i < segs.length - 1; i++) {
+      const k = segs[i], nextIdx = /^\d+$/.test(segs[i + 1]);
+      if (o[k] == null || (Array.isArray(o[k]) && o[k].length === 0 && !nextIdx)) o[k] = nextIdx ? [] : {};
+      o = o[k];
+    }
+    o[segs[segs.length - 1]] = flat.get(p);
+  }
+  return root;
+}
+function changedAt(t, i) {
+  const s = t.steps[i], set = new Set();
+  for (let j = 0; j < s.set.length; j += 2) set.add(t.keys[s.set[j]]);
+  return set;
+}
+
+// ----- helpers -----
+function seriesLabel(t, id) {
+  const s = t.byId.get(+id);
+  return s ? `${s.name}{${s.zone}}` : `series ${id}`;
+}
+function shortLabel(t, id) {
+  const s = t.byId.get(+id);
+  return s ? `${s.name} ${s.zone}` : id;
+}
+function status(rec) {
+  if (!rec) return {cls:"unchecked", icon:"?", text:"no record yet"};
+  const hz = (rec.f || []).filter(f => f !== "summarised" && f !== "unchecked");
+  if (hz.length === 0 && (rec.f || []).includes("unchecked")) return {cls:"unchecked", icon:"?", text:"unchecked"};
+  if (hz.length === 0) return {cls:"good", icon:"✓", text:"ok"};
+  if (rec.c < 128) return {cls:"critical", icon:"✕", text:hz.map(f => HAZARD_NAMES[f]).join(", ")};
+  return {cls:"warning", icon:"!", text:hz.map(f => HAZARD_NAMES[f]).join(", ")};
+}
+const statusColor = cls => `var(--${cls === "unchecked" ? "unchecked" : cls})`;
+function flagChips(rec) {
+  if (!rec || !rec.f) return "";
+  return rec.f.map(f => `<span class="flag ${rec.p && rec.p[f] === "cold" ? "cold" : ""}" title="${rec.p && rec.p[f] ? "set by the " + rec.p[f] + " path" : ""}">${esc(HAZARD_NAMES[f] || f)}${rec.p && rec.p[f] ? " · " + rec.p[f] : ""}</span>`).join("");
+}
+function confCell(c) {
+  const cls = c === 255 ? "good" : c >= 128 ? "warn" : "bad";
+  return `<span class="conf ${cls}">${c}</span>`;
+}
+
+// ----- case list and intro -----
+function renderCases() {
+  $("cases").innerHTML = manifest.cases.map((c, i) => {
+    const o = c.outcome, ok = o.pass;
+    return `<button class="case" role="listitem" data-i="${i}"><span class="n">${esc(c.meta.number)}</span><span>${esc(c.meta.title)}</span>
+      <span class="badge ${ok ? "pass" : "fail"}">${ok ? "✓ as expected" : "✕ not yet"}</span></button>`;
+  }).join("");
+  for (const b of document.querySelectorAll(".case")) b.onclick = () => selectCase(+b.dataset.i);
+  $("cmp").innerHTML = `<option value="">(none)</option>` + manifest.cases.map((c, i) => `<option value="${i}">${esc(c.meta.number)} ${esc(c.meta.title)}</option>`).join("");
+}
+function outcomeHtml(t) {
+  const o = t.outcome, m = t.case;
+  const det = o.detected.map(d => `<b>${esc(HAZARD_NAMES[d.flag])}</b> on ${esc(seriesLabel(t, d.series))} by the ${d.path} path, ${(d.time_to_detect_ns / 1e9).toFixed(1)} s after the fault began`).join("<br>") || "–";
+  const missed = o.missed.length ? o.missed.map(f => `<b>${esc(HAZARD_NAMES[f])}</b>`).join(", ") : "none";
+  const fx = o.side_effects.map(d => `${esc(HAZARD_NAMES[d.flag])} on ${esc(shortLabel(t, d.series))} (${d.path}, ${d.records} records)`).join("; ") || "none";
+  const ff = o.false_flags.map(d => `${esc(HAZARD_NAMES[d.flag])} on ${esc(shortLabel(t, d.series))} (${d.path}, ${d.records} records)`).join("; ") || "none";
+  const verdict = o.pass ? `<span class="badge pass">✓ behaves as expected</span>` : `<span class="badge fail">✕ does not behave as expected yet</span>`;
+  return `<div class="outcome">
+    <div><span class="muted">Expected</span><br>${m.expect.length ? m.expect.map(f => `<b>${esc(HAZARD_NAMES[f])}</b>`).join(", ") : m.slug === "planned_drain" ? "no unexplained flags" : "no flags"}<br>${verdict}</div>
+    <div><span class="muted">Detected</span><br>${det}</div>
+    <div><span class="muted">Missed</span><br>${missed}</div>
+    <div><span class="muted">Other flags during the fault (side effects)</span><br>${fx}</div>
+    <div><span class="muted">Flags outside the fault (false positives)</span><br>${ff}</div></div>`;
+}
+function renderIntro() {
+  const m = trace.case;
+  $("intro").innerHTML = `<h2>${esc(m.number)}. ${esc(m.title)}</h2><p>${esc(m.description)}</p>
+    <p class="muted"><b>Watch:</b> ${esc(m.watch)}</p>
+    <p class="muted">${m.fault ? `Fault from ${m.fault[0]} s to ${m.fault[1]} s; ` : ""}${m.duration_s} s simulated, one step per second. Flags with a dashed border came from the cold path.</p>
+    ${outcomeHtml(trace)}`;
+}
+
+// ----- timeline -----
+function renderTimeline() {
+  const svg = $("timeline"), w = svg.clientWidth || 800, n = trace.steps.length;
+  const x = i => 4 + (w - 8) * i / Math.max(1, n - 1);
+  let h = "";
+  const f = trace.case.fault;
+  if (f) h += `<rect x="${x(f[0])}" y="2" width="${Math.max(2, x(f[1]) - x(f[0]))}" height="18" fill="var(--band)"></rect>`;
+  for (const i of trace.flagMarks) h += `<line x1="${x(i)}" x2="${x(i)}" y1="12" y2="20" stroke="var(--warning)"></line>`;
+  for (const d of trace.outcome.detected) { const i = Math.round(d.first_ns / 1e9); h += `<path d="M${x(i)},2 l4,6 h-8z" fill="var(--critical)"><title>first ${esc(d.flag)}</title></path>`; }
+  h += `<line x1="${x(cur)}" x2="${x(cur)}" y1="0" y2="22" stroke="var(--ink)" stroke-width="2"></line>`;
+  svg.innerHTML = h;
+}
+
+// ----- topology -----
+const POS = {1:[45,140], 2:[225,100], 3:[225,155], 4:[225,210], 5:[545,140], 6:[225,325], 7:[375,325], 8:[545,45], 9:[390,155]};
+function renderTopo(svgEl, t, i, engineName) {
+  const flat = flatAt(t, i), st = unflatten(flat);
+  const last = t.lastRec[i];
+  const ids = t.series.map(s => s.id);
+  let h = `<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10z" fill="var(--axis)"/></marker></defs>`;
+  // Component boxes.
+  const boxes = [["up · zone a",20,105,150,65],["svc · zone a",200,62,ids.includes(9) ? 300 : 160,180],["down · zone a",520,105,190,65],["svc · zone b",200,290,140,60],["svc · zone c",350,290,140,60],["canary · agent a",520,12,190,62]];
+  for (const [label,x,y,w,hh] of boxes) h += `<rect class="box" x="${x}" y="${y}" width="${w}" height="${hh}" rx="6"/><text class="muted" x="${x + 6}" y="${y + 13}">${label}</text>`;
+  const svcRight = ids.includes(9) ? 500 : 360;
+  h += `<path class="call" d="M170,185 H198" marker-end="url(#arr)"/><text class="muted" x="171" y="200">calls</text>`;
+  h += `<path class="call" d="M${svcRight},185 H518" marker-end="url(#arr)"/><text class="muted" x="${svcRight + 6}" y="200">calls</text>`;
+  // Coherence edges of the chosen engine.
+  const eng = st.cold && st.cold.coherence && st.cold.coherence[engineName];
+  if (eng && Array.isArray(eng.edges)) {
+    for (const e of eng.edges) {
+      const [a, b, en] = e; const pa = POS[a], pb = POS[b]; if (!pa || !pb) continue;
+      const w = Math.min(6, 1 + 5 * Math.sqrt(Math.max(0, en)));
+      h += `<line class="energy ${en >= 0.25 ? "hot" : ""}" x1="${pa[0]}" y1="${pa[1]}" x2="${pb[0]}" y2="${pb[1]}" stroke-width="${w}"><title>${esc(shortLabel(t,a))} – ${esc(shortLabel(t,b))}: energy ${num(en)}</title></line>`;
+      if (en >= 0.01) h += `<text x="${(pa[0] + pb[0]) / 2 + 4}" y="${(pa[1] + pb[1]) / 2 - 4}" style="font-weight:600">${en >= 0.25 ? "▲ " : ""}${(+en).toPrecision(2)}</text>`;
+    }
+  }
+  // Series nodes.
+  for (const s of t.series) {
+    const p = POS[s.id]; if (!p) continue;
+    const rec = last.get(s.id), stt = status(rec);
+    const r = s.role === "subject" ? 12 : 9;
+    h += `<g><circle cx="${p[0]}" cy="${p[1]}" r="${r}" fill="${statusColor(stt.cls)}" stroke="var(--surface)" stroke-width="2"><title>${esc(seriesLabel(t, s.id))} (${esc(s.role)}): ${esc(stt.text)}${rec ? ", confidence " + rec.c : ""}</title></circle>
+      <text x="${p[0]}" y="${p[1] + 4}" text-anchor="middle" style="font-size:11px;font-weight:700;fill:${stt.cls === "warning" ? "#0b0b0b" : "#fff"}">${stt.icon}</text>
+      <text x="${p[0] + r + 4}" y="${p[1] - 2}">${esc(s.name.split(".").slice(1).join(".") || s.name)}${s.role === "subject" ? " (subject)" : s.role === "relabelled subject" ? " (relabelled)" : ""}</text>
+      <text class="muted" x="${p[0] + r + 4}" y="${p[1] + 11}" style="font-size:11px">${esc(stt.text)}${rec ? " · " + rec.c : ""}</text></g>`;
+  }
+  svgEl.innerHTML = h;
+}
+
+// ----- charts -----
+function chartSvg(t, id, i, opts = {}) {
+  const pts = t.points.get(id) || [], W = opts.w || 260, H = opts.h || 90, pad = {l:46, r:6, t:6, b:16};
+  const dur = t.case.duration_s;
+  const vals = pts.filter(p => typeof p.v === "number").map(p => p.v);
+  if (!vals.length) return `<svg width="100%" viewBox="0 0 ${W} ${H}"></svg>`;
+  let lo = Math.min(...vals), hi = Math.max(...vals);
+  if (hi - lo < 1e-9) { lo -= 1; hi += 1; }
+  const padV = (hi - lo) * 0.06; lo -= padV; hi += padV;
+  const x = s => pad.l + (W - pad.l - pad.r) * s / dur, y = v => pad.t + (H - pad.t - pad.b) * (1 - (v - lo) / (hi - lo));
+  let h = "";
+  const f = t.case.fault;
+  if (f) h += `<rect class="band" x="${x(f[0])}" y="${pad.t}" width="${x(f[1]) - x(f[0])}" height="${H - pad.t - pad.b}"/>`;
+  for (const v of [lo, hi]) h += `<line class="gridline" x1="${pad.l}" x2="${W - pad.r}" y1="${y(v)}" y2="${y(v)}"/><text class="muted" x="${pad.l - 4}" y="${y(v) + 4}" text-anchor="end" style="font-size:10px">${axisNum(v)}</text>`;
+  h += `<line class="axis" x1="${pad.l}" x2="${W - pad.r}" y1="${H - pad.b}" y2="${H - pad.b}"/>`;
+  h += `<text class="muted" x="${pad.l}" y="${H - 3}" style="font-size:10px">0 s</text><text class="muted" x="${W - pad.r}" y="${H - 3}" text-anchor="end" style="font-size:10px">${dur} s</text>`;
+  let d = "", gap = true;
+  for (const p of pts) {
+    if (typeof p.v !== "number") { gap = true; continue; }
+    d += (gap ? "M" : "L") + x(p.t).toFixed(1) + "," + y(p.v).toFixed(1); gap = false;
+  }
+  h += `<path class="line" d="${d}"/>`;
+  // Flagged records as a rug of ticks along the bottom (dense runs stay readable).
+  for (const p of pts) {
+    const hz = (p.f || []).filter(f => f !== "unchecked" && f !== "summarised");
+    if (!hz.length) continue;
+    const cls = p.c < 128 ? "critical" : "warning";
+    h += `<rect x="${(x(p.t) - 1).toFixed(1)}" y="${H - pad.b - 6}" width="2" height="6" fill="var(--${cls})"/>`;
+  }
+  const tNow = t.steps[i].t;
+  h += `<line class="cursor" x1="${x(tNow)}" x2="${x(tNow)}" y1="${pad.t}" y2="${H - pad.b}"/>`;
+  h += `<rect x="${pad.l}" y="0" width="${W - pad.l - pad.r}" height="${H}" fill="transparent" data-series="${id}" class="hit"/>`;
+  return `<svg class="chart" width="100%" viewBox="0 0 ${W} ${H}" data-dur="${dur}" data-l="${pad.l}" data-r="${pad.r}" data-w="${W}">${h}</svg>`;
+}
+function renderCharts() {
+  const last = trace.lastRec[cur];
+  let h = "";
+  for (const s of trace.series) {
+    const rec = last.get(s.id), stt = status(rec);
+    h += `<figure><figcaption><span>${esc(seriesLabel(trace, s.id))} <span class="muted">· ${esc(s.role)}</span></span><span>${stt.icon} ${esc(stt.text)}</span></figcaption>${chartSvg(trace, s.id, cur)}</figure>`;
+  }
+  // Lag of the subject: arrival minus event time, from the inputs.
+  h += `<figure><figcaption><span>svc.throughput_rps{a} lag (ms) <span class="muted">· arrival minus event time</span></span></figcaption>${lagSvg()}</figure>`;
+  $("charts").innerHTML = h;
+  for (const r of document.querySelectorAll("#charts .hit")) {
+    r.onmousemove = ev => chartTip(ev, +r.dataset.series);
+    r.onmouseleave = () => { $("tip").style.display = "none"; };
+  }
+}
+function lagSvg() {
+  if (!trace.lagPts) {
+    trace.lagPts = [];
+    for (const s of trace.steps) for (const r of s.in) if (r.s === 2) trace.lagPts.push({t:r.a, v:Math.round((r.a - r.e) * 1000), q:r.q});
+  }
+  const fake = {points:new Map([[0, trace.lagPts]]), case:trace.case, steps:trace.steps};
+  return chartSvg(fake, 0, cur);
+}
+function chartTip(ev, id) {
+  const svg = ev.target.ownerSVGElement, box = svg.getBoundingClientRect();
+  const W = +svg.dataset.w, l = +svg.dataset.l, r = +svg.dataset.r, dur = +svg.dataset.dur;
+  const sx = (ev.clientX - box.left) * W / box.width;
+  const tt = (sx - l) / (W - l - r) * dur;
+  const pts = trace.points.get(id) || [];
+  let best = null;
+  for (const p of pts) if (!best || Math.abs(p.t - tt) < Math.abs(best.t - tt)) best = p;
+  if (!best) return;
+  const tip = $("tip");
+  tip.innerHTML = `<b>${esc(seriesLabel(trace, id))}</b><br>${fmtT(best.t)} · ${best.k}${best.n ? " of " + best.n : ""}<br>value ${num(best.v)} · confidence ${best.c}<br>${flagChips(best) || "no flags"}`;
+  tip.style.display = "block";
+  tip.style.left = Math.min(window.innerWidth - 260, ev.clientX + 14) + "px";
+  tip.style.top = (ev.clientY + 14) + "px";
+}
+
+// ----- step tables -----
+function renderStep() {
+  const s = trace.steps[cur];
+  $("stepnote").textContent = `${s.out.length} output records${s.batch ? " · cold-path micro-batch ran" : ""}`;
+  $("outputs").innerHTML = `<tr><th>Time</th><th>Series</th><th>Record</th><th>Value</th><th>Confidence</th><th>Flags</th></tr>` +
+    s.out.map(o => `<tr><td>${fmtT(o.t)}</td><td>${esc(shortLabel(trace, o.s))}</td><td>${o.k}${o.n ? " ×" + o.n : ""}${o.rung ? " · " + o.rung : ""}${o.sup ? " · " + o.sup + " suppressed" : ""}</td><td>${num(o.v)}</td><td>${confCell(o.c)}</td><td class="flags">${flagChips(o)}</td></tr>`).join("");
+  $("inputs").innerHTML = `<tr><th>Kind</th><th>Series</th><th>Event</th><th>Arrival</th><th>Seq</th><th>Value</th></tr>` +
+    s.in.map(r => r.s != null ? `<tr><td>sample</td><td>${esc(shortLabel(trace, r.s))}</td><td>${fmtT(r.e)}</td><td>${fmtT(r.a)}</td><td>${r.q}</td><td>${num(r.v)}</td></tr>`
+      : `<tr><td colspan="6">${esc(Object.keys(r)[0])} ${esc(Object.values(r)[0])}</td></tr>`).join("");
+  const tb = (s.tables || []).map(t => `table v${t.threshold_version}: ` + (Object.keys(t.cold_flags).length ? Object.entries(t.cold_flags).map(([k, v]) => `${esc(shortLabel(trace, k))} ← ${v.map(f => HAZARD_NAMES[f]).join(", ")}`).join("; ") : "no cold flags")).join("<br>");
+  const ctx = (trace.context || []).filter(c => Math.abs((c.at_ns / 1e9) - s.t) < 0.5).map(c => c.kind === "action" ? `${esc(c.controller)}: ${esc(c.action)} ${esc(c.target)}` : `attributes of ${c.series.map(x => esc(shortLabel(trace, x))).join(", ")} → ${esc(JSON.stringify(c.attrs))}`).join("<br>");
+  $("tables").innerHTML = (tb ? `<b>Cold path published</b> ${tb}` : "") + (ctx ? `<br><b>Context</b> ${ctx}` : "");
+}
+
+// ----- state tables -----
+function tableHtml(rows, cols, prefixOf, changed) {
+  let h = `<tr>${cols.map(c => `<th>${esc(c[1])}</th>`).join("")}</tr>`;
+  rows.forEach((r, ri) => {
+    h += "<tr>" + cols.map(([k, , fmt]) => {
+      const v = k.split(".").reduce((o, kk) => o == null ? o : o[kk], r);
+      const ch = changed && [...changed].some(p => p === prefixOf(ri) + k || p.startsWith(prefixOf(ri) + k + "."));
+      return `<td class="${ch ? "changed" : ""}">${fmt ? fmt(v, r) : num(v)}</td>`;
+    }).join("") + "</tr>";
+  });
+  return h;
+}
+function renderState() {
+  const flat = flatAt(trace, cur), st = unflatten(flat), changed = changedAt(trace, cur);
+  const hot = st.hot;
+  if (hot && hot.series) {
+    const cols = [["id","Series",v => esc(shortLabel(trace, v))],["count","Samples"],["last_value","Last value"],["last_seq","Last seq"],["last_event_s","Last event",fmtT],["last_arrival_s","Last arrival",fmtT],
+      ["interval_ewma_s","Interval EWMA",v => fmtT(v)],["lag_ewma_s","Lag EWMA",v => fmtT(v)],["deadline_s","Stale deadline",fmtT],["missing_reported","Missing reported",v => v ? "yes" : "no"],
+      ["window_count","Window count"],["prev_window_count","Prev window"],["rung","Rung",v => esc(v)],["pending","Pending",v => esc(v)],["held_suppressed","Held"]];
+    $("hot").innerHTML = tableHtml(hot.series, cols, ri => `hot.series.${ri}.`, changed);
+    $("hotstats").textContent = `Threshold table v${hot.threshold_version} in force · ${hot.stats.series_count} series · ${hot.stats.armed_timers} staleness timers armed · global window count ${hot.stats.global_window_count} · rejected tables ${hot.stats.rejected_tables}`;
+  } else { $("hot").innerHTML = ""; $("hotstats").textContent = "No table yet."; }
+  const cold = st.cold || {};
+  const cs = cold.series || [];
+  const cols = [["id","Series",v => esc(shortLabel(trace, v))],["flags","Cold flags",v => bitsToNames(v || 0).map(f => `<span class="flag cold">${HAZARD_NAMES[f]}</span>`).join("") || "–"],["samples","Samples"],["last_value","Last value"],["zero_run","Zero run"],
+    ["zero_baseline.mean","Non-zero mean"],["zero_baseline.n","n"],["level_baseline.mean","Mean log10"],["level_baseline.n","n"],["flow_baseline.mean","Flow log10"],["flow_baseline.n","n"],
+    ["attrs","Attributes",v => v ? esc(Object.entries(v).filter(([k]) => k !== "unit" || true).map(([k, x]) => `${k}=${x}`).join(" ")) : ""],["deploy_until_s","Deploy window",fmtT],["drift_flag_until_s","Drift flag until",fmtT]];
+  $("cold").innerHTML = tableHtml(cs, cols, ri => `cold.series.${ri}.`, changed);
+  $("coldnote").textContent = `Cold path table v${cold.table_version ?? "–"} · last published ${fmtT(cold.last_publish_s)} · next micro-batch at ${fmtT(st.next_boundary_s)}`;
+  // Drift.
+  const sel = $("driftseries");
+  if (sel.options.length !== cs.length) sel.innerHTML = cs.map((s, i) => `<option value="${i}">${esc(shortLabel(trace, s.id))}</option>`).join("");
+  if (sel.value === "" || +sel.value >= cs.length) sel.value = String(Math.max(0, cs.findIndex(s => s.id === "2")));
+  const di = +sel.value, ds = cs[di];
+  if (ds && ds.drift) {
+    const dcols = [["metric","Metric",v => esc(v)],["phase","Phase",v => esc(v)],["learning_samples","Learning n"],["mean","Baseline mean"],["sigma","Sigma"],["last_z","Last z"],["upper","Upper sum"],["lower","Lower sum"],["h","Decision h"],["alarms","Alarms"]];
+    $("drift").innerHTML = tableHtml(ds.drift, dcols, ri => `cold.series.${di}.drift.${ri}.`, changed);
+  } else $("drift").innerHTML = "";
+  // Coherence engine.
+  const en = $("engine").value, eng = (cold.coherence || {})[en] || {};
+  $("enginename").textContent = `prime-radiant · ${en}; energy is (xa − xb)², each x relative to its own baseline`;
+  const nodes = Array.isArray(eng.nodes) ? eng.nodes : [], edges = Array.isArray(eng.edges) ? eng.edges : [];
+  $("edges").innerHTML = `<tr><th>Node</th><th>State</th></tr>` + nodes.map(([id, x]) => `<tr><td>${esc(shortLabel(trace, id))}</td><td>${num(x)}</td></tr>`).join("") +
+    `<tr><th>Edge</th><th>Energy</th></tr>` + edges.map(([a, b, x]) => `<tr><td>${esc(shortLabel(trace, a))} – ${esc(shortLabel(trace, b))}</td><td>${x >= 0.25 ? "▲ " : ""}${num(x)}</td></tr>`).join("") +
+    (nodes.length ? "" : `<tr><td colspan="2" class="muted">No nodes yet: series join an engine once they have a baseline.</td></tr>`);
+  // Relations and absence.
+  const rel = (cold.topology || {}).relations || [];
+  $("relations").innerHTML = `<tr><th>Series</th><th>Colocated</th><th>Adjacent</th><th>Peers</th></tr>` + rel.map(r => `<tr><td>${esc(shortLabel(trace, r.id))}</td>` +
+    ["colocated","adjacent","peers"].map(k => `<td class="flags">${(Array.isArray(r[k]) ? r[k] : []).map(x => esc(shortLabel(trace, x))).join(", ") || "–"}</td>`).join("") + "</tr>").join("");
+  const ab = Array.isArray(cold.absence) ? cold.absence : [];
+  $("absence").innerHTML = `ruvector-graph: ${(cold.topology || {}).nodes ?? 0} nodes, ${(cold.topology || {}).edges ?? 0} edges. ruvector-perception: ` +
+    (ab.length ? ab.map(a => `${esc(shortLabel(trace, a.series))} stop ${fmtT(a.stop_s)}, deadline ${fmtT(a.deadline_s)}${a.overdue ? ", overdue" : ""}`).join("; ") : "no restart expectations (no deploys in this case).");
+  // Canaries, clusters, gaps.
+  const can = Array.isArray(cold.canaries) ? cold.canaries : [];
+  const gaps = Array.isArray(cold.gaps) ? cold.gaps : [];
+  const paths = cold.paths_flagged && typeof cold.paths_flagged === "object" ? Object.entries(cold.paths_flagged) : [];
+  $("misc").innerHTML = `<table><tr><th>Canary</th><th>Path</th><th>Last seq</th><th>Recent failures</th><th>Last failure</th></tr>` +
+    can.map(c => `<tr><td>${esc(shortLabel(trace, c.series))}</td><td>${esc(c.path)}</td><td>${c.last_seq}</td><td>${c.recent_failures}</td><td>${fmtT(c.last_failure_s)}</td></tr>`).join("") + `</table>` +
+    `<p class="muted">Paths flagged through canaries: ${paths.length ? paths.map(([p, u]) => `${esc(p)} until ${fmtT(u / 1e9)}`).join(", ") : "none"}. Template clusters (ruvector-core HNSW): ${(cold.clusters || {}).count ?? 0} (no log series in this model).</p>` +
+    `<p class="muted">Gap verdicts: ${gaps.length ? gaps.map(g => `${esc(g.name)} at ${fmtT(g.at_s)}: ${esc(g.verdict)}`).join("; ") : "none"}.</p>`;
+}
+
+// ----- compare -----
+function renderCompare() {
+  const v = $("cmpview");
+  if (!cmpTrace) { v.innerHTML = ""; return; }
+  const i2 = Math.min(cur, cmpTrace.steps.length - 1);
+  const col = (t, i) => {
+    const flat = flatAt(t, i), st = unflatten(flat), cold = st.cold || {};
+    const rec = t.lastRec[i].get(2), stt = status(rec);
+    const eng = ((cold.coherence || {}).zeroed || {}).edges;
+    const sub = (cold.series || []).find(s => s.id === "2");
+    const vt = sub && sub.drift ? sub.drift.find(d => d.metric === "value") : null;
+    return `<div><b>${esc(t.case.number)}. ${esc(t.case.title)}</b> <span class="muted">at ${fmtT(t.steps[i].t)}</span>
+      <p>Subject: ${stt.icon} ${esc(stt.text)}${rec ? " · confidence " + rec.c : ""}</p>${chartSvg(t, 2, i, {w:320, h:100})}
+      <table><tr><th>Zeroed-engine edge</th><th>Energy</th></tr>${(Array.isArray(eng) ? eng : []).filter(e => e[0] === "2" || e[1] === "2").map(e => `<tr><td>${esc(shortLabel(t, e[0]))} – ${esc(shortLabel(t, e[1]))}</td><td>${num(e[2])}</td></tr>`).join("") || `<tr><td colspan="2" class="muted">subject not in the engine</td></tr>`}</table>
+      <p class="muted">Value drift (ruvector-cusum): ${vt ? `${esc(vt.phase)}, z ${num(vt.last_z)}, upper ${num(vt.upper)} of h ${num(vt.h)}` : "–"}</p>
+      <p class="muted">Cold flags on the subject: ${sub ? bitsToNames(sub.flags).map(f => HAZARD_NAMES[f]).join(", ") || "none" : "–"}</p></div>`;
+  };
+  v.innerHTML = col(trace, cur) + col(cmpTrace, i2);
+}
+
+// ----- driver -----
+function render() {
+  if (!trace) return;
+  const s = trace.steps[cur];
+  $("scrub").value = cur;
+  $("time").textContent = `t = ${s.t.toFixed(0)} s · step ${cur + 1} of ${trace.steps.length}`;
+  renderTimeline(); renderTopo($("topo"), trace, cur, $("engine").value); renderStep(); renderCharts(); renderState(); renderCompare();
+}
+function go(i) { cur = Math.max(0, Math.min(trace.steps.length - 1, i)); render(); }
+function stop() { if (timer) { clearInterval(timer); timer = null; $("play").textContent = "▶ Play"; } }
+function play() {
+  if (timer) { stop(); return; }
+  if (cur >= trace.steps.length - 1) cur = 0;
+  $("play").textContent = "⏸ Pause";
+  timer = setInterval(() => { if (cur >= trace.steps.length - 1) { stop(); return; } go(cur + 1); }, 1000 / +$("speed").value);
+}
+async function loadTrace(slug) {
+  const r = await fetch(BASE + slug + ".json");
+  if (!r.ok) throw new Error(`${slug}: ${r.status}`);
+  return prepare(await r.json());
+}
+async function selectCase(i) {
+  stop();
+  const c = manifest.cases[i];
+  for (const b of document.querySelectorAll(".case")) b.setAttribute("aria-current", String(+b.dataset.i === i));
+  $("intro").innerHTML = `<p class="muted">Loading ${esc(c.meta.title)}…</p>`;
+  trace = await loadTrace(c.meta.slug);
+  $("scrub").max = trace.steps.length - 1;
+  $("driftseries").innerHTML = "";
+  history.replaceState(null, "", "#" + c.meta.slug);
+  renderIntro();
+  go(trace.case.fault ? Math.max(0, trace.case.fault[0] - 5) : 0);
+}
+$("first").onclick = () => { stop(); go(0); };
+$("back").onclick = () => { stop(); go(cur - 1); };
+$("fwd").onclick = () => { stop(); go(cur + 1); };
+$("play").onclick = play;
+$("jump").onclick = () => { stop(); if (trace.case.fault) go(trace.case.fault[0] - 2); };
+$("speed").onchange = () => { if (timer) { stop(); play(); } };
+$("scrub").oninput = e => { stop(); go(+e.target.value); };
+$("engine").onchange = render;
+$("driftseries").onchange = renderState;
+$("cmp").onchange = async e => { cmpTrace = e.target.value === "" ? null : await loadTrace(manifest.cases[+e.target.value].meta.slug); renderCompare(); };
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT") return;
+  if (e.key === "ArrowRight") { stop(); go(cur + 1); }
+  else if (e.key === "ArrowLeft") { stop(); go(cur - 1); }
+  else if (e.key === " ") { e.preventDefault(); play(); }
+});
+window.addEventListener("resize", () => trace && renderTimeline());
+(async () => {
+  try {
+    manifest = await (await fetch(BASE + "manifest.json")).json();
+    renderCases();
+    const want = location.hash.slice(1);
+    const i = Math.max(0, manifest.cases.findIndex(c => c.meta.slug === want));
+    await selectCase(want ? i : manifest.cases.findIndex(c => c.meta.slug === "zeroed"));
+  } catch (err) {
+    $("intro").innerHTML = `<p class="err">Could not load the traces (${esc(err.message)}). Opened from disk? Serve the folder, for example <code>python3 -m http.server -d docs</code>.</p>`;
+  }
+})();
+</script>
 </body>
 </html>

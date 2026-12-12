@@ -1,0 +1,632 @@
+{
+  "cases": [
+    {
+      "meta": {
+        "description": "Every series steady, following a slow shared load wave. Nothing should be flagged once the cold path has judged each series.",
+        "duration_s": 240,
+        "expect": [],
+        "fault": null,
+        "number": "0",
+        "on": [],
+        "slug": "clean",
+        "title": "Clean",
+        "watch": "UNCHECKED at the start: the cold path enabled but not yet judging a series is reported, not hidden. It clears once each series has its baseline."
+      },
+      "outcome": {
+        "detected": [],
+        "expected": [],
+        "false_flags": [],
+        "grace_s": 30,
+        "missed": [],
+        "pass": true,
+        "side_effects": []
+      }
+    },
+    {
+      "meta": {
+        "description": "The subject stops reporting for 30 s, then resumes.",
+        "duration_s": 240,
+        "expect": [
+          "missing"
+        ],
+        "fault": [
+          120,
+          150
+        ],
+        "number": "1",
+        "on": [
+          2
+        ],
+        "slug": "missing",
+        "title": "Missing updates",
+        "watch": "The staleness deadline in the hot-path state: a missing record fires 3 intervals after the last arrival, and the first sample after the gap carries MISSING too."
+      },
+      "outcome": {
+        "detected": [
+          {
+            "first_ns": 122088000000,
+            "flag": "missing",
+            "path": "hot",
+            "records": 2,
+            "series": "2",
+            "time_to_detect_ns": 2088000000
+          }
+        ],
+        "expected": [
+          "missing"
+        ],
+        "false_flags": [],
+        "grace_s": 30,
+        "missed": [],
+        "pass": true,
+        "side_effects": []
+      }
+    },
+    {
+      "meta": {
+        "description": "The subject reads 0 while its upstream load, downstream flow and colocated latency carry on as normal.",
+        "duration_s": 240,
+        "expect": [
+          "zeroed"
+        ],
+        "fault": [
+          120,
+          180
+        ],
+        "number": "2",
+        "on": [
+          2
+        ],
+        "slug": "zeroed",
+        "title": "Zeroed",
+        "watch": "The prime-radiant zeroed engine: the edges from the subject to its neighbours take high energy while the neighbours stay coherent with each other."
+      },
+      "outcome": {
+        "detected": [
+          {
+            "first_ns": 122091000000,
+            "flag": "zeroed",
+            "path": "cold",
+            "records": 59,
+            "series": "2",
+            "time_to_detect_ns": 2091000000
+          }
+        ],
+        "expected": [
+          "zeroed"
+        ],
+        "false_flags": [],
+        "grace_s": 30,
+        "missed": [],
+        "pass": true,
+        "side_effects": [
+          {
+            "first_ns": 120092000000,
+            "flag": "corrupt",
+            "last_ns": 180087000000,
+            "path": "hot",
+            "records": 2,
+            "series": "2"
+          }
+        ]
+      }
+    },
+    {
+      "meta": {
+        "description": "The request counter wraps back to a small value with no declared restart, and later the subject reports a value far above its range.",
+        "duration_s": 240,
+        "expect": [
+          "overflow"
+        ],
+        "fault": [
+          120,
+          150
+        ],
+        "number": "3",
+        "on": [
+          3,
+          2
+        ],
+        "slug": "overflow",
+        "title": "Overflowed",
+        "watch": "Counter reset detection on svc.requests_total, then the range bound on the subject."
+      },
+      "outcome": {
+        "detected": [
+          {
+            "first_ns": 120113000000,
+            "flag": "overflow",
+            "path": "hot",
+            "records": 1,
+            "series": "3",
+            "time_to_detect_ns": 113000000
+          }
+        ],
+        "expected": [
+          "overflow"
+        ],
+        "false_flags": [],
+        "grace_s": 30,
+        "missed": [],
+        "pass": true,
+        "side_effects": [
+          {
+            "first_ns": 148091000000,
+            "flag": "coordination",
+            "last_ns": 150080000000,
+            "path": "cold",
+            "records": 3,
+            "series": "2"
+          },
+          {
+            "first_ns": 147085000000,
+            "flag": "corrupt",
+            "last_ns": 150080000000,
+            "path": "hot",
+            "records": 4,
+            "series": "2"
+          }
+        ]
+      }
+    },
+    {
+      "meta": {
+        "description": "First one negative reading (below the range: a hot-path check). Then 70 s of readings 40% high, each within range and step limits, that disagree with the request counter and the upstream load.",
+        "duration_s": 260,
+        "expect": [
+          "corrupt"
+        ],
+        "fault": [
+          120,
+          200
+        ],
+        "number": "4",
+        "on": [
+          2
+        ],
+        "slug": "corrupt",
+        "title": "Corrupted",
+        "watch": "The prime-radiant redundant engine: the triad (request rate, subject, upstream load). Only the subject's two edges go high, so the cold path blames the subject."
+      },
+      "outcome": {
+        "detected": [
+          {
+            "first_ns": 120092000000,
+            "flag": "corrupt",
+            "path": "hot",
+            "records": 64,
+            "series": "2",
+            "time_to_detect_ns": 92000000
+          }
+        ],
+        "expected": [
+          "corrupt"
+        ],
+        "false_flags": [],
+        "grace_s": 30,
+        "missed": [],
+        "pass": true,
+        "side_effects": []
+      }
+    },
+    {
+      "meta": {
+        "description": "For ten seconds the subject's samples arrive in pairs swapped: each second's sample is held back and delivered after the next one.",
+        "duration_s": 240,
+        "expect": [
+          "out_of_order"
+        ],
+        "fault": [
+          120,
+          130
+        ],
+        "number": "5",
+        "on": [
+          2
+        ],
+        "slug": "out_of_order",
+        "title": "Out of order",
+        "watch": "last_seq and last_event_ns in the hot-path state: the held-back sample has a lower sequence number and an earlier event time."
+      },
+      "outcome": {
+        "detected": [
+          {
+            "first_ns": 121112000000,
+            "flag": "out_of_order",
+            "path": "hot",
+            "records": 5,
+            "series": "2",
+            "time_to_detect_ns": 1112000000
+          }
+        ],
+        "expected": [
+          "out_of_order"
+        ],
+        "false_flags": [],
+        "grace_s": 30,
+        "missed": [],
+        "pass": true,
+        "side_effects": []
+      }
+    },
+    {
+      "meta": {
+        "description": "For ten seconds the subject sends 60 samples a second against a budget of 10.",
+        "duration_s": 240,
+        "expect": [
+          "too_rapid"
+        ],
+        "fault": [
+          120,
+          130
+        ],
+        "number": "6",
+        "on": [
+          2
+        ],
+        "slug": "too_rapid",
+        "title": "Updates too rapid",
+        "watch": "The spike ladder: window_count passes the budget, the rung climbs (dedup, summarise, sample), and records report how many samples they stand for."
+      },
+      "outcome": {
+        "detected": [
+          {
+            "first_ns": 120242000000,
+            "flag": "too_rapid",
+            "path": "hot",
+            "records": 40,
+            "series": "2",
+            "time_to_detect_ns": 242000000
+          }
+        ],
+        "expected": [
+          "too_rapid"
+        ],
+        "false_flags": [],
+        "grace_s": 30,
+        "missed": [],
+        "pass": true,
+        "side_effects": []
+      }
+    },
+    {
+      "meta": {
+        "description": "The subject reports every 2.5 s instead of every second (not long enough to be missing), while its value keeps changing.",
+        "duration_s": 260,
+        "expect": [
+          "infrequent"
+        ],
+        "fault": [
+          120,
+          200
+        ],
+        "number": "7",
+        "on": [
+          2
+        ],
+        "slug": "infrequent",
+        "title": "Updates infrequent",
+        "watch": "interval_ewma_ns in the hot-path state climbing past twice the expected interval."
+      },
+      "outcome": {
+        "detected": [
+          {
+            "first_ns": 142590000000,
+            "flag": "infrequent",
+            "path": "hot",
+            "records": 26,
+            "series": "2",
+            "time_to_detect_ns": 22590000000
+          }
+        ],
+        "expected": [
+          "infrequent"
+        ],
+        "false_flags": [],
+        "grace_s": 30,
+        "missed": [],
+        "pass": true,
+        "side_effects": []
+      }
+    },
+    {
+      "meta": {
+        "description": "The subject's samples start arriving 2.5 s after their event time instead of about 45 ms.",
+        "duration_s": 240,
+        "expect": [
+          "delayed"
+        ],
+        "fault": [
+          120,
+          180
+        ],
+        "number": "8",
+        "on": [
+          2
+        ],
+        "slug": "delayed",
+        "title": "Updates delayed",
+        "watch": "lag_ewma_ns in the hot-path state: the first delayed samples are flagged, then the smoothed lag catches up. On the cold path, the lag drift tracker sees the shift as a step, not a slow drift."
+      },
+      "outcome": {
+        "detected": [
+          {
+            "first_ns": 122540000000,
+            "flag": "delayed",
+            "path": "hot",
+            "records": 60,
+            "series": "2",
+            "time_to_detect_ns": 2540000000
+          }
+        ],
+        "expected": [
+          "delayed"
+        ],
+        "false_flags": [],
+        "grace_s": 30,
+        "missed": [],
+        "pass": true,
+        "side_effects": [
+          {
+            "first_ns": 122088000000,
+            "flag": "missing",
+            "last_ns": 122540000000,
+            "path": "hot",
+            "records": 2,
+            "series": "2"
+          },
+          {
+            "first_ns": 180540000000,
+            "flag": "out_of_order",
+            "last_ns": 181540000000,
+            "path": "hot",
+            "records": 2,
+            "series": "2"
+          }
+        ]
+      }
+    },
+    {
+      "meta": {
+        "description": "Zone a's agent is upgraded and starts reporting the subject per minute instead of per second, with a new schema and unit. Zones b and c are unchanged.",
+        "duration_s": 300,
+        "expect": [
+          "coordination"
+        ],
+        "fault": [
+          120,
+          240
+        ],
+        "number": "9",
+        "on": [
+          2
+        ],
+        "slug": "coordination",
+        "title": "Coordination problems",
+        "watch": "The series attributes (unit, schema_version) against the two peers, and the prime-radiant coordination engine: the subject sits 1.8 decades from its peers while its colocated latency stays quiet."
+      },
+      "outcome": {
+        "detected": [
+          {
+            "first_ns": 120092000000,
+            "flag": "coordination",
+            "path": "cold",
+            "records": 121,
+            "series": "2",
+            "time_to_detect_ns": 92000000
+          }
+        ],
+        "expected": [
+          "coordination"
+        ],
+        "false_flags": [],
+        "grace_s": 30,
+        "missed": [],
+        "pass": true,
+        "side_effects": [
+          {
+            "first_ns": 120092000000,
+            "flag": "corrupt",
+            "last_ns": 240078000000,
+            "path": "hot",
+            "records": 121,
+            "series": "2"
+          }
+        ]
+      }
+    },
+    {
+      "meta": {
+        "description": "After five minutes of learning, the subject drifts upward by 0.1% a second relative to its peers: too slowly for any single reading to look wrong.",
+        "duration_s": 780,
+        "expect": [
+          "degradation"
+        ],
+        "fault": [
+          300,
+          720
+        ],
+        "number": "10",
+        "on": [
+          2
+        ],
+        "slug": "degradation",
+        "title": "Degradation over time",
+        "watch": "The ruvector-cusum value tracker on the subject: the baseline is admitted, then the upper sum climbs towards the decision interval h."
+      },
+      "outcome": {
+        "detected": [
+          {
+            "first_ns": 412077000000,
+            "flag": "degradation",
+            "path": "cold",
+            "records": 306,
+            "series": "2",
+            "time_to_detect_ns": 112077000000
+          }
+        ],
+        "expected": [
+          "degradation"
+        ],
+        "false_flags": [],
+        "grace_s": 30,
+        "missed": [],
+        "pass": true,
+        "side_effects": [
+          {
+            "first_ns": 721090000000,
+            "flag": "corrupt",
+            "last_ns": 779088000000,
+            "path": "cold",
+            "records": 59,
+            "series": "2"
+          }
+        ]
+      }
+    },
+    {
+      "meta": {
+        "description": "The canary's values are off by one from its published contract for 30 s: something on zone a's path is altering data.",
+        "duration_s": 240,
+        "expect": [
+          "degradation"
+        ],
+        "fault": [
+          150,
+          180
+        ],
+        "number": "10b",
+        "on": [
+          8
+        ],
+        "slug": "degradation_canary",
+        "title": "Degradation: canary",
+        "watch": "The canary panel: each received canary is checked against its contract with nothing learned, and failures are recorded against the path it travelled."
+      },
+      "outcome": {
+        "detected": [
+          {
+            "first_ns": 151199000000,
+            "flag": "degradation",
+            "path": "cold",
+            "records": 37,
+            "series": "8",
+            "time_to_detect_ns": 1199000000
+          }
+        ],
+        "expected": [
+          "degradation"
+        ],
+        "false_flags": [],
+        "grace_s": 30,
+        "missed": [],
+        "pass": true,
+        "side_effects": []
+      }
+    },
+    {
+      "meta": {
+        "description": "Zone a's agent rolls out a relabel rule. The live data moves to a new series with new labels, and the old series keeps reporting its last value, on time and in range, while everything around it moves.",
+        "duration_s": 360,
+        "expect": [
+          "coordination",
+          "degradation"
+        ],
+        "fault": [
+          120,
+          300
+        ],
+        "number": "11",
+        "on": [
+          2
+        ],
+        "slug": "stuck_relabel",
+        "title": "Stuck after relabel",
+        "watch": "Compare with zeroed: the subject's edges in the zeroed engine stay calm because the value is not zero, so it falls to coordination and drift to notice. The relabelled series appears with no history."
+      },
+      "outcome": {
+        "detected": [
+          {
+            "first_ns": 120092000000,
+            "flag": "coordination",
+            "path": "cold",
+            "records": 231,
+            "series": "2",
+            "time_to_detect_ns": 92000000
+          },
+          {
+            "first_ns": 130093000000,
+            "flag": "degradation",
+            "path": "cold",
+            "records": 230,
+            "series": "2",
+            "time_to_detect_ns": 10093000000
+          }
+        ],
+        "expected": [
+          "coordination",
+          "degradation"
+        ],
+        "false_flags": [],
+        "grace_s": 30,
+        "missed": [],
+        "pass": true,
+        "side_effects": []
+      }
+    },
+    {
+      "meta": {
+        "description": "An operator shifts traffic away from svc in zone a and later restores it. The subject and the downstream flow go to zero while the upstream load carries on. The drain is announced, so nothing should be flagged as unexplained.",
+        "duration_s": 300,
+        "expect": [],
+        "fault": [
+          120,
+          240
+        ],
+        "number": "12",
+        "on": [
+          2,
+          5
+        ],
+        "slug": "planned_drain",
+        "title": "Planned drain",
+        "watch": "The operator's shift_traffic and restore_traffic actions in the context, and whether the cold path treats the zeros as expected."
+      },
+      "outcome": {
+        "detected": [],
+        "expected": [],
+        "false_flags": [],
+        "grace_s": 30,
+        "missed": [],
+        "pass": false,
+        "side_effects": [
+          {
+            "first_ns": 120092000000,
+            "flag": "corrupt",
+            "last_ns": 240078000000,
+            "path": "hot",
+            "records": 2,
+            "series": "2"
+          },
+          {
+            "first_ns": 120146000000,
+            "flag": "corrupt",
+            "last_ns": 240147000000,
+            "path": "hot",
+            "records": 2,
+            "series": "5"
+          },
+          {
+            "first_ns": 122091000000,
+            "flag": "zeroed",
+            "last_ns": 240078000000,
+            "path": "cold",
+            "records": 119,
+            "series": "2"
+          }
+        ]
+      }
+    }
+  ],
+  "format": 1
+}

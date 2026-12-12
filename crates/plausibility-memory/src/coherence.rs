@@ -43,6 +43,10 @@ impl SheafCoherence {
     pub fn edge_count(&self) -> usize {
         self.edges.len()
     }
+    /// Each node's current state.
+    pub fn node_states(&self) -> &HashMap<Sid, f32> {
+        &self.nodes
+    }
 }
 
 impl Coherence for SheafCoherence {

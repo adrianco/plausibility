@@ -7,6 +7,11 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+# Read-only snapshots of per-series state for debugging and the basic
+# simulation (ADR 17). Off by default: the hot path is unchanged without it.
+inspect = []
+
 [dependencies]
 
 [dev-dependencies]

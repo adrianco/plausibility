@@ -22,7 +22,10 @@ pub mod degradation;
 pub mod drift;
 pub mod feedback;
 pub mod gate;
+#[cfg(feature = "inspect")]
+pub mod inspect;
 pub mod state;
+pub mod stuck;
 pub mod topology;
 pub mod traits;
 

@@ -28,6 +28,8 @@ mod kani_proofs;
 pub use config::{
     ConfigError, DEFAULT_MAX_SERIES, Kind, SeriesConfig, SeriesEntry, TableBuilder, ThresholdTable,
 };
+#[cfg(feature = "inspect")]
+pub use filter::SeriesView;
 pub use filter::{Filter, PublishError, Stats};
 pub use record::{
     CountingSink, Disposition, FnSink, MissingRecord, Record, RunRecord, Sink, SummaryRecord, Trace,

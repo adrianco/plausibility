@@ -12,6 +12,10 @@ publish = false
 name = "plausibility-cold"
 path = "src/main.rs"
 
+[features]
+# Read-only snapshots for the basic simulation (ADR 17).
+inspect = ["plausibility-core/inspect"]
+
 [dependencies]
 plausibility-core = { path = "../plausibility-core" }
 plausibility-corpus = { path = "../plausibility-corpus" }

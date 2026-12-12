@@ -180,6 +180,16 @@ impl ClosedLoop {
         Ok(())
     }
 
+    /// The hot-path filter (after the first table).
+    pub fn filter(&self) -> Option<&plausibility_core::Filter> {
+        self.runner.filter()
+    }
+
+    /// Start of the next micro-batch, once time has started.
+    pub fn next_boundary(&self) -> Option<i64> {
+        self.next_boundary
+    }
+
     /// Finish the run (after the input's `flush`).
     pub fn finish(&mut self) {
         let now = self.now;

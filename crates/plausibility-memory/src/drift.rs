@@ -48,6 +48,15 @@ impl CusumDrift {
         CusumDrift::new(self.mean, self.sigma, self.k, h, self.clip, self.up_only)
     }
 
+    /// Baseline mean and sigma.
+    pub fn target(&self) -> (f64, f64) {
+        (self.mean, self.sigma)
+    }
+    /// Upper and lower CUSUM sums, and the decision interval.
+    pub fn sums(&self) -> (f64, f64, f64) {
+        (self.c.upper(), self.c.lower(), self.c.config().h)
+    }
+
     /// Standardised deviation of `x` from the baseline.
     pub fn z(&self, x: f64) -> f64 {
         (x - self.mean) / self.sigma
@@ -250,6 +259,11 @@ impl Tracker {
     }
 
     /// Forget the baseline and learn a new one (after a restart or a step).
+    /// Observations collected towards a new baseline.
+    pub fn learning(&self) -> usize {
+        self.learn.len()
+    }
+
     pub fn relearn(&mut self) {
         self.det = None;
         self.admission = None;

@@ -42,6 +42,22 @@ All three cross-signal checks use the same shape: each measurement becomes a nod
 
 Flags are published per series as `cold_flags` with `cold_valid_until_ns = now + 10 s`. Tables are republished at a batch boundary when any series' flags or configuration change, and at least every 5 s so validity never lapses while the cold path is up.
 
+## Stuck-at values
+
+A series that keeps reporting the same value, on time and in range, while what it measures moves: typically after a relabel or agent change has moved the live data to a new series and left the old one emitting its last value. It is hazard 2's sibling for a non-zero value, and every hot-path check passes it. Found with the basic simulation's case 11 (ADR 17), where the earlier checks flagged it weakly: `COORDINATION` on one record at the relabel, `DEGRADATION` from value drift 49 s later.
+
+`plausibility-memory/src/stuck.rs`. Per gauge, the cold path counts readings exactly equal to the one before (`same_run`, reset on any change) and in total. A gauge is **stuck** when:
+
+- its current run of equal readings is at least `stuck_run` (10) long, its value is not zero (zero is hazard 2's), and it is a `metric` gauge, active;
+- it normally varies: at least `min_samples` (8) readings compared before the run, under 5 % of them repeats (gauges that are often constant, such as instance counts, never qualify);
+- at least one related series (colocated, adjacent by `calls`, or a peer in another zone or pod) that normally varies changed at its latest reading.
+
+A stuck series gets `DEGRADATION` (the sensor has stopped tracking what it measures), and also `COORDINATION` when the run began within `stuck_attrs_window_ns` (10 s) of a change to the series' own attributes (`attrs` context: a relabel rule, agent, schema or unit change), since the change and the series' consumers then disagree. The flag holds while the run lasts and clears at the next changed reading. `--checks` accepts `stuck`.
+
+On the scenarios in "Results" (11 scenarios × 5 seeds) the check changes nothing: detections and false-positive counts are identical with and without it (12 December 2026). On basic-simulation case 11 it flags `COORDINATION` from the relabel and `DEGRADATION` 10 s after the freeze.
+
+Measured on the same day, slow-leak's false-positive count is 586 samples (3.75e-4) with or without the stuck check, and also on the code before it (`934dd72`), not the 68 recorded under "Hazard 10" below; that figure predates a later change and has not been re-derived.
+
 ## Restart gaps
 
 The hot path cannot clear a flag the cold path dislikes, so restart gaps are handled in two ways:
