@@ -49,6 +49,13 @@ pub struct ColdConfig {
     pub deploy_policy: bool,
     /// Hazard 10 (degradation.rs).
     pub h10: crate::degradation::H10Config,
+    /// Planned drains (drain.rs): explain the cold flags a declared drain
+    /// causes instead of raising them.
+    pub drain_policy: bool,
+    /// Flags stay explained this long after a drain is restored.
+    pub drain_settle_ns: i64,
+    /// Restore deadline when the drain declares none (`params.deadline_s`).
+    pub drain_deadline_ns: i64,
 }
 
 impl Default for ColdConfig {
@@ -72,6 +79,9 @@ impl Default for ColdConfig {
             check_redundant: true,
             deploy_policy: true,
             h10: crate::degradation::H10Config::default(),
+            drain_policy: true,
+            drain_settle_ns: 30 * SEC,
+            drain_deadline_ns: crate::drain::DEFAULT_DEADLINE_NS,
         }
     }
 }
@@ -123,6 +133,8 @@ pub(crate) struct St {
     pub(crate) flags: u16,
     pub(crate) deploy_until: i64,
     pub(crate) ended: bool,
+    /// A host retire at this time: a later sample starts the series again.
+    pub(crate) revive_after: i64,
     pub(crate) last_gap: Option<i64>,
     /// Since when the flow check has flagged this series.
     pub(crate) flow_flag_since: Option<i64>,
@@ -148,6 +160,7 @@ impl St {
             flags: 0,
             deploy_until: i64::MIN,
             ended: false,
+            revive_after: i64::MAX,
             last_gap: None,
             flow_flag_since: None,
             h10: crate::degradation::H10Series::default(),
@@ -177,6 +190,10 @@ pub struct GapRecord {
     pub verdict: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cause_event: Option<u64>,
+    /// A declared control action (a planned drain, drain.rs), as
+    /// `<action> <target>`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause_action: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -206,6 +223,8 @@ pub struct ColdPath {
     absence: RestartAbsence,
     clusterer: VectorClusterer,
     pub(crate) series: HashMap<Sid, St>,
+    /// Planned drains (drain.rs).
+    pub(crate) drains: crate::drain::Drains,
     /// Cached neighbour lists, cleared when the topology changes.
     zero_nbrs: HashMap<Sid, Vec<Sid>>,
     peers: HashMap<Sid, Vec<Sid>>,
@@ -235,6 +254,7 @@ impl ColdPath {
             absence: RestartAbsence::default(),
             clusterer: VectorClusterer::new(threshold),
             series: HashMap::new(),
+            drains: crate::drain::Drains::default(),
             zero_nbrs: HashMap::new(),
             peers: HashMap::new(),
             triads: None,
@@ -274,6 +294,16 @@ impl ColdPath {
     /// The host retired a series.
     pub fn retire(&mut self, series: Sid) {
         self.end_series(series);
+    }
+
+    /// The host retired a series at stream time `now`; a sample arriving
+    /// later starts it again (as in the hot path, e.g. a component scaled
+    /// to zero and back).
+    pub fn retire_at(&mut self, series: Sid, now: i64) {
+        self.end_series(series);
+        if let Some(s) = self.series.get_mut(&series) {
+            s.revive_after = now;
+        }
     }
 
     fn end_series(&mut self, id: Sid) {
@@ -341,7 +371,15 @@ impl ColdPath {
                 self.clusters.insert(SeriesId(series), c);
             }
             Ctx::SeriesEnd { series } => self.end_series(series),
-            Ctx::Control { action, target } => self.h10_control(&action, &target),
+            Ctx::Control {
+                action,
+                target,
+                at_ns,
+                params,
+            } => {
+                self.drain_control(&action, &target, at_ns, &params);
+                self.h10_control(&action, &target);
+            }
         }
     }
 
@@ -400,6 +438,13 @@ impl ColdPath {
                     *value,
                     verdict.flags,
                 );
+                if let Some(s) = self.series.get_mut(&series.0)
+                    && s.ended
+                    && *arrival_ns > s.revive_after
+                {
+                    s.ended = false;
+                    s.revive_after = i64::MAX;
+                }
                 if verdict.flags & flags::MISSING != 0 {
                     let gap = self.series.get(&series.0).and_then(|s| s.last_gap);
                     self.pending_gaps.push((
@@ -470,6 +515,7 @@ impl ColdPath {
             self.check_redundant(now, &mut new_flags);
         }
         self.check_degradation(now, &mut new_flags);
+        self.drain_batch(now, &mut new_flags);
         for (id, s) in self.series.iter_mut() {
             let f = new_flags.get(id).copied().unwrap_or(0);
             if f & !s.flags != 0 {
@@ -831,6 +877,9 @@ impl ColdPath {
         let pending = std::mem::take(&mut self.pending_gaps);
         for (id, record, at, gap) in pending {
             let v = self.absence.judge(id, gap, now);
+            if v == GapVerdict::Unexpected && self.drain_gap(id, record, at, gap) {
+                continue;
+            }
             let (verdict, cause) = match v {
                 GapVerdict::Pending if !last => {
                     self.pending_gaps.push((id, record, at, gap));
@@ -858,6 +907,7 @@ impl ColdPath {
                 gap_ns: gap,
                 verdict: verdict.into(),
                 cause_event: cause,
+                cause_action: None,
             });
         }
     }
@@ -871,6 +921,9 @@ impl ColdPath {
     }
 
     fn stale_override(&self, s: &St, now: i64) -> Option<u32> {
+        if let Some(f) = self.drain_stale(s.info.id, s.info.interval_ns, now) {
+            return Some(f);
+        }
         if !self.cfg.deploy_policy || now >= s.deploy_until {
             return None;
         }
