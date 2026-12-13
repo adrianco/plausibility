@@ -33,6 +33,7 @@
 # end with a flagged scenario); --keep leaves Prometheus,
 # Grafana and the last Collector running (http://127.0.0.1:3000, dashboard
 # "Plausibility filter"); otherwise everything started is stopped.
+# CHECK_RETENTION_FACTOR sets the Collector's retention_factor (default 0, off).
 # Needs: go, cargo, prometheus and grafana (brew install prometheus grafana).
 set -euo pipefail
 
@@ -153,10 +154,11 @@ for sc in "${scenarios[@]}"; do
   samples=$(grep -c '"kind":"sample"' "$d/input.jsonl")
 
   if [ -n "$collector" ]; then kill "$collector"; wait "$collector" 2>/dev/null || true; fi
-  # Retention (a host policy, not part of the reference) is off: a series
-  # retired during a gap longer than it comes back as a new series (the
-  # processor keeps its MISSING flag, but warmup and history restart).
-  PLAUSIBILITY_REPLAY=true PLAUSIBILITY_RETENTION_FACTOR=0 PLAUSIBILITY_TABLE="$d/input.jsonl" "$otelcol" --config "$repo/go/collector/collector.yaml" \
+  # Retention (a host policy, not part of the reference) is off by default
+  # (CHECK_RETENTION_FACTOR): a series retired during a gap longer than it
+  # comes back as a new series (the processor keeps its MISSING flag, but
+  # warmup and history restart).
+  PLAUSIBILITY_REPLAY=true PLAUSIBILITY_RETENTION_FACTOR=${CHECK_RETENTION_FACTOR:-0} PLAUSIBILITY_TABLE="$d/input.jsonl" "$otelcol" --config "$repo/go/collector/collector.yaml" \
     >"$d.collector.log" 2>&1 &
   collector=$!
   pids+=("$collector")
