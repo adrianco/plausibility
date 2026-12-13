@@ -6,6 +6,7 @@ import PlausibilitySpec.Proofs.Arith
 import PlausibilitySpec.Proofs.Revision6
 import PlausibilitySpec.Proofs.Staleness
 import PlausibilitySpec.Proofs.Bounds
+import PlausibilitySpec.Proofs.Members
 /-! Axiom audit: none of the main theorems depends on `sorryAx`. -/
 open Plausibility
 #print axioms accounting
@@ -68,3 +69,7 @@ open Plausibility
 #print axioms step_config
 #print axioms config_valid_reachable
 #print axioms held_zero_reachable
+-- open property 2, member conservation (Proofs/Members.lean)
+#print axioms processSeries_m
+#print axioms member_conservation
+#print axioms members_after_flush
