@@ -36,3 +36,21 @@ Opened 10 December 2026:
 - ruvnet/RuVector#1581: `NgramHashEmbedding` in `ruvector-core`, a deterministic lexical `EmbeddingProvider` beside the `HashEmbedding` placeholder. On 16 templates, pair F1 0.914 against 0.818, and 18 clusters against 36 (16 true).
 
 Follow-ups not yet opened: per-action evidence in TileZero `decide`, recomputing decisions on replay, online template mining (Drain), OTLP ingestion for `ruvector-server`, Go bindings, and the simulator as a ruVector benchmark example.
+
+## Status, 12 December 2026
+
+Upstream `main` has not moved since `36563ff` (24 November), so none of the eight drafts needed a rebase and all are mergeable against it. None has a review or comment. No CI has run on any of them: every workflow run is `action_required`, waiting for a maintainer to approve workflows from a first-time contributor. As a substitute, each PR's crates pass the upstream "Clippy + fmt" job locally (`cargo clippy -p <crate> --all-targets --no-deps -- -D warnings` and rustfmt). #1576 gained a rustfmt-only commit. Known overlaps: #1574 and #1575 both add workspace members (trivial `Cargo.toml`/`Cargo.lock` conflict); #1579, #1580, #1587 and #1588 all change `TileZero::decide`, so whichever merges first, the others need a manual rebase (each PR says so).
+
+Opened as drafts on 12 December 2026:
+
+- ruvnet/RuVector#1587: `replay` recomputes the decision from the receipt's recorded cut, shift pressure and e-value with the same function as `decide`, instead of returning the stored decision. The shift pressure is recorded in the receipt (omitted when zero, so existing hashes are unchanged); `ReplayResult` gains `original_decision` and `matched`.
+- ruvnet/RuVector#1588: `decide_with_evidence(ctx, e)`, a per-action e-value multiplied into the gate's evidence for that decision only (1 is neutral; NaN, negative or infinite deny; recorded in and hashed by the receipt when not 1). `mcp-gate`'s `PermitActionRequest` gains an optional `evidence`. Moving onto it needs `evidence: None` (or the control filter's likelihood ratio, replacing the tile-coherence workaround) in `plausibility-control/src/gate.rs`.
+- ruvnet/RuVector#1589: `ruvector-drain`, a new no_std, dependency-free crate for online log template mining with Drain3-compatible parameters, an LRU template cap, change reporting and match-without-learning. On the #1581 data set (16 templates, seed 42, 640 lines): 15 templates, pair F1 0.940, grouping accuracy 0.875 at the defaults; 16 templates, F1 1.000 at depth 5 (the embedding clustering of #1581 reaches F1 0.914). About 3.1 M lines/s on one core.
+
+Not opened, with reasons:
+
+- **OTLP ingestion for `ruvector-server`:** the server is a vector REST API with no embedder; useful ingestion needs upstream decisions (signals, protobuf dependencies, embedder). Better after #1581, starting with OTLP/HTTP JSON logs.
+- **Go bindings:** ruVector has no C ABI for the crates used here; a C ABI crate, header generation, cgo and CI is too large for a good first slice. The Go processor already reaches the gate kernel through WASM under wazero.
+- **Simulator as a benchmark example:** copying `plausibility-sim` would duplicate a large crate; #1574, #1575, #1581 and #1589 already benchmark against simulator output or templates.
+
+`ruvector-cusum` stays pinned to fork commit `c4532c0` (still the head of #1574); every other ruvnet crate stays at `36563ff`, which is upstream `main`.

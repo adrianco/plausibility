@@ -21,7 +21,7 @@ Everything below is committed and pushed. `main` and `mission/plausibility` poin
 | Grafana and Prometheus validation | Done: `deploy/check.sh`, per-flag Prometheus counts equal the reference on 9 scenarios; provisioned dashboard |
 | Basic simulation (ADR 17, issue #2) | Done 12 December 2026: `plausibility-basic` runs 14 cases (clean, hazards 1 to 10, canary, stuck after relabel, planned drain) through the production loop and records traces with `inspect` snapshots of the hot path and the ruVector-backed cold path; `docs/index.html` replays them and is the site's front page. All cases behave as expected except the planned drain (issue #1). New cold-path stuck-at check (`stuck.rs`) |
 | Absent rules and planned drains (issue #1, ADR 18) | Done: generated `absent()` and drain rules (`deploy/prometheus/rules`, `plausibility-control rules`), promtool tests on `never-appears`, `planned-drain`, `forgotten-drain` (`deploy/check.sh --rules-only`); cold-path drain windows, gauges and forgotten-drain monitor; processor staleness markers on `MISSING` |
-| ruVector fork and PRs | Fork `adrianco/RuVector`; draft PRs ruvnet/RuVector#1574 (CUSUM), #1575 (quantile sketch), #1576 (prime-radiant deadlock), #1577 (sona features) |
+| ruVector fork and PRs | Fork `adrianco/RuVector`; eleven draft PRs, none reviewed or merged yet, CI awaiting maintainer approval: ruvnet/RuVector#1574 (CUSUM), #1575 (quantile sketch), #1576 (prime-radiant deadlock), #1577 (sona features), #1578 (sona pattern bound), #1579 (gate decision reasons), #1580 (TileZero key and clock), #1581 (n-gram embedding), #1587 (replay recomputes decisions), #1588 (per-action evidence), #1589 (`ruvector-drain`); see ADR 16 status |
 
 ## Verified results
 
