@@ -172,6 +172,7 @@ func TestConfigUnmarshalAndValidate(t *testing.T) {
 			map[string]any{"name_regex": "http\\..*", "attributes": map[string]any{"zone": "a"}, "config": map[string]any{"kind": "gauge"}},
 		},
 		"logs": map[string]any{"emit_missing": true},
+		"cold": map[string]any{"endpoint": "127.0.0.1:4319", "batch_interval": "2s", "ring_batches": 8},
 	})
 	cfg := createDefaultConfig()
 	if err := cm.Unmarshal(cfg); err != nil {
@@ -180,7 +181,8 @@ func TestConfigUnmarshalAndValidate(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.TickInterval != 2*time.Second || *cfg.Default.Budget != 50 || *cfg.Metrics[0].Config.Max != 100 || !cfg.Logs.EmitMissing {
+	if cfg.TickInterval != 2*time.Second || *cfg.Default.Budget != 50 || *cfg.Metrics[0].Config.Max != 100 || !cfg.Logs.EmitMissing ||
+		cfg.Cold.Endpoint != "127.0.0.1:4319" || cfg.Cold.BatchInterval != 2*time.Second || cfg.Cold.RingBatches != 8 {
 		t.Fatalf("%+v", cfg)
 	}
 	bad := createDefaultConfig()

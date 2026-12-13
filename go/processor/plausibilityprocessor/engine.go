@@ -204,6 +204,17 @@ type engine struct {
 	replay  bool
 	dataNow int64
 
+	// gone remembers series retired by timeout after their Missing record
+	// and before their return, so that the returning sample still carries
+	// MISSING (retention is a host policy; the reference never retires).
+	// Bounded to the series capacity, oldest first out (goneQ).
+	gone    map[uint64]struct{}
+	goneQ   []uint64
+	goneCap int
+	carried core.Record
+
+	coldStats *coldStats // the cold-path client's counters (metrics only)
+
 	tel *telemetry
 }
 
@@ -213,6 +224,7 @@ func newEngine(signal string, t *core.Table, capacity uint64, retainF uint32, re
 	}
 	e := &engine{signal: signal, logger: logger, clock: clock, table: t, retainF: retainF, replay: replay, tel: tel}
 	e.f = core.NewFilterWithCapacity(t, int(min(capacity, 1<<26)))
+	e.goneCap = e.f.Capacity()
 	if tel != nil {
 		tel.register(e)
 	}
@@ -257,6 +269,77 @@ func (e *engine) retention(id uint64, class uint32) int64 {
 		return math.MaxInt64
 	}
 	return max(int64(d), 1)
+}
+
+// expired reports whether a series idle for idle ns with retention retainNs
+// is retired by timeout. A series whose Missing record has been reported
+// (missing) is retired after its retention; one whose staleness has not fired
+// is kept until it does, so that the Missing record is never lost, with a
+// backstop at twice the retention for series whose core state was lost (a
+// recovered panic) and so never fire.
+func expired(idle, retainNs int64, missing bool) bool {
+	if idle <= retainNs {
+		return false
+	}
+	return missing || idle-retainNs > retainNs
+}
+
+// bury remembers a series retired by timeout while MISSING, so that its
+// return carries the flag. Called with e.mu held.
+func (e *engine) bury(id uint64) {
+	if e.gone == nil {
+		e.gone = map[uint64]struct{}{}
+	}
+	if _, ok := e.gone[id]; ok {
+		return
+	}
+	for len(e.gone) >= max(e.goneCap, 1) && len(e.goneQ) > 0 {
+		delete(e.gone, e.goneQ[0])
+		e.goneQ = e.goneQ[1:]
+	}
+	e.gone[id] = struct{}{}
+	e.goneQ = append(e.goneQ, id)
+}
+
+// carry adds MISSING to the first record of a series that returns after it
+// was retired by timeout while MISSING, as the core would have had the
+// series been retained (section 6, missing reported before this sample).
+// It returns r, or a copy with the flag. Called with e.mu held.
+func (e *engine) carry(r *core.Record) *core.Record {
+	if len(e.gone) == 0 || r.Kind == core.RecordMissing {
+		return r
+	}
+	if _, ok := e.gone[r.Series]; !ok {
+		return r
+	}
+	delete(e.gone, r.Series)
+	if i := indexOf(e.goneQ, r.Series); i >= 0 {
+		e.goneQ = append(e.goneQ[:i], e.goneQ[i+1:]...)
+	}
+	e.carried = *r
+	e.carried.Verdict.Flags |= core.FlagMissing
+	e.carried.Verdict.Confidence = core.Confidence(e.carried.Verdict.Flags)
+	return &e.carried
+}
+
+func indexOf(q []uint64, id uint64) int {
+	for i, x := range q {
+		if x == id {
+			return i
+		}
+	}
+	return -1
+}
+
+// forget drops a buried series (retired explicitly, by staleness marker:
+// the source said it has gone, so its return is a new series).
+func (e *engine) forget(id uint64) {
+	if _, ok := e.gone[id]; ok {
+		delete(e.gone, id)
+		if i := indexOf(e.goneQ, id); i >= 0 {
+			e.goneQ = append(e.goneQ[:i], e.goneQ[i+1:]...)
+		}
+	}
 }
 
 // recoverFilter replaces a filter whose internal state may be corrupt after a
@@ -378,6 +461,26 @@ func newTelemetry(mp metric.MeterProvider) (*telemetry, error) {
 	if err != nil {
 		return nil, err
 	}
+	coldCalls, err := m.Int64ObservableCounter("otelcol_processor_plausibility_cold_calls",
+		metric.WithDescription("Calls to the cold path (cold.endpoint)"))
+	if err != nil {
+		return nil, err
+	}
+	coldErrors, err := m.Int64ObservableCounter("otelcol_processor_plausibility_cold_errors",
+		metric.WithDescription("Failed calls to the cold path; the hot path continues on its last table"))
+	if err != nil {
+		return nil, err
+	}
+	coldTables, err := m.Int64ObservableCounter("otelcol_processor_plausibility_cold_tables",
+		metric.WithDescription("Threshold tables from the cold path installed"))
+	if err != nil {
+		return nil, err
+	}
+	coldDropped, err := m.Int64ObservableCounter("otelcol_processor_plausibility_cold_dropped_batches",
+		metric.WithDescription("Micro-batches dropped because the cold-path ring was full"))
+	if err != nil {
+		return nil, err
+	}
 	// RegisterCallback (rather than instrument callbacks) so that the metrics
 	// and logs processors, which share instrument names, each report.
 	_, err = m.RegisterCallback(func(_ context.Context, o metric.Observer) error {
@@ -391,9 +494,15 @@ func newTelemetry(mp metric.MeterProvider) (*telemetry, error) {
 			o.ObserveInt64(series, int64(st.SeriesCount), sig)
 			o.ObserveInt64(overflow, int64(st.OverflowSeries), sig)
 			o.ObserveInt64(rejected, int64(st.RejectedTables), sig)
+			if c := e.coldStats; c != nil {
+				o.ObserveInt64(coldCalls, c.calls.Load(), sig)
+				o.ObserveInt64(coldErrors, c.errors.Load(), sig)
+				o.ObserveInt64(coldTables, c.tables.Load(), sig)
+				o.ObserveInt64(coldDropped, c.dropped.Load(), sig)
+			}
 		}
 		return nil
-	}, series, overflow, rejected)
+	}, series, overflow, rejected, coldCalls, coldErrors, coldTables, coldDropped)
 	if err != nil {
 		return nil, err
 	}

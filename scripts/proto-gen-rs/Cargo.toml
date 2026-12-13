@@ -1,0 +1,15 @@
+# Generates the Rust code for proto/plausibility/cold/v1/cold.proto into
+# crates/plausibility-memory/src/grpc/ (run by scripts/gen-proto.sh). Not a
+# workspace member: the generated code is checked in, so neither builds nor
+# CI need protoc. protoc comes from protoc-bin-vendored.
+[package]
+name = "proto-gen-rs"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+tonic-prost-build = "0.14"
+protoc-bin-vendored = "3.2.0"

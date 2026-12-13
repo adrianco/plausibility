@@ -23,6 +23,8 @@ pub mod drain;
 pub mod drift;
 pub mod feedback;
 pub mod gate;
+#[cfg(feature = "grpc")]
+pub mod grpc;
 #[cfg(feature = "inspect")]
 pub mod inspect;
 pub mod state;

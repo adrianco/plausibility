@@ -1,0 +1,77 @@
+// Hot path to cold path interface over gRPC (ADR 8, docs/spec/cold-path.md,
+// "gRPC service").
+//
+// The hot path (the Collector processor) closes a micro-batch at every batch
+// boundary in its stream time (default 1 s) and sends it; the cold path
+// (plausibility-memory, binary plausibility-cold-grpc) consumes it exactly as
+// the in-process loop does (closed_loop.rs) and answers with the threshold
+// table it publishes at that boundary, if any. Records and tables travel in
+// the formats.md JSON encodings, so that both sides reuse the codecs the
+// conformance suite already checks (bit-exact floats, decimal-string ids).
+//
+// Regenerate the checked-in code with scripts/gen-proto.sh.
+syntax = "proto3";
+
+package plausibility.cold.v1;
+
+option go_package = "github.com/adrianco/plausibility/go/processor/coldpb;coldpb";
+
+service ColdPath {
+  // One or more micro-batches, oldest first (a client that could not reach
+  // the cold path resends what its bounded ring kept). Unary, so the hot
+  // path's sender never holds a stream open across cold-path restarts.
+  rpc Batch(BatchRequest) returns (BatchResponse);
+}
+
+message BatchRequest {
+  // Identifies the hot-path instance (for logs; one cold path per cluster
+  // serves the gateway tier, ADR 8).
+  string source = 1;
+  repeated MicroBatch batches = 2;
+  // Micro-batches the client dropped (ring full) since its last successful
+  // call.
+  uint64 dropped_batches = 3;
+}
+
+message MicroBatch {
+  // Stream time of the batch boundary (end of the batch), in the hot path's
+  // time base (Unix ns for a live Collector).
+  int64 boundary_ns = 1;
+  // The host's threshold table as a formats.md "config" line, sent with the
+  // first batch, whenever the host's table changes, and when the cold path
+  // asks (need_base) (ColdPath::set_base). Its threshold_version is that of
+  // the table the hot path has installed, so that the cold path publishes
+  // newer ones.
+  bytes base_table = 2;
+  // Hot-path output records of the batch, formats.md output.jsonl lines
+  // separated by '\n', in emission order.
+  bytes records = 3;
+  // Configuration class of each series first seen in the batch
+  // (ColdPath::note_class).
+  repeated SeriesClass classes = 4;
+  // Series the host retired in the batch (ColdPath::retire_at).
+  repeated fixed64 retired = 5;
+  // Optional context, truth.jsonl lines ('\n'-separated): series, edge,
+  // attrs, deploy events, control actions (cold-path.md, "Inputs"). Usually
+  // the cold path loads declared topology at start instead.
+  bytes context = 6;
+}
+
+message SeriesClass {
+  fixed64 series = 1;
+  uint32 class = 2;
+}
+
+message BatchResponse {
+  // The table published at the last boundary of the request, a formats.md
+  // "config" line; empty when nothing new was published.
+  bytes table = 1;
+  // Its threshold_version (0 when table is empty).
+  uint32 version = 2;
+  // Planned-drain gauges in Prometheus text format (ADR 18), for the host
+  // to expose; empty when no drain was ever declared.
+  bytes drain_exposition = 3;
+  // The cold path has no host table (it started after the client, or
+  // restarted): send base_table with the next batch.
+  bool need_base = 4;
+}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 
 	"github.com/adrianco/plausibility/go/core"
@@ -402,4 +403,98 @@ func AppendRecord(b []byte, r *core.Record) []byte {
 	b = append(b, `","threshold_version":`...)
 	b = strconv.AppendUint(b, uint64(v.ThresholdVersion), 10)
 	return append(b, "}}"...)
+}
+
+// AppendConfig appends a formats.md "config" line (without newline) for spec:
+// the default in full, and every class and series entry in full (an entry
+// that names every field resolves to itself), with cold_flags and
+// cold_valid_until_ns only where set. ParseConfig reads it back to an equal
+// spec.
+func AppendConfig(b []byte, spec *core.TableSpec) []byte {
+	b = append(b, `{"kind":"config","threshold_version":`...)
+	b = strconv.AppendUint(b, uint64(spec.Version), 10)
+	b = append(b, `,"max_series":`...)
+	b = strconv.AppendUint(b, spec.MaxSeries, 10)
+	b = append(b, `,"global_budget":`...)
+	b = strconv.AppendUint(b, uint64(spec.GlobalBudget), 10)
+	b = append(b, `,"cold_enabled":`...)
+	b = strconv.AppendBool(b, spec.ColdEnabled)
+	b = append(b, `,"default":`...)
+	b = appendEntry(b, &spec.Default, false)
+	b = append(b, `,"series":{`...)
+	ids := make([]uint64, 0, len(spec.Series))
+	for id := range spec.Series {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for i, id := range ids {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		b = appendU64Str(b, id)
+		b = append(b, ':')
+		e := spec.Series[id]
+		b = appendEntry(b, &e, true)
+	}
+	b = append(b, '}')
+	if len(spec.Classes) > 0 {
+		cls := make([]uint32, 0, len(spec.Classes))
+		for c := range spec.Classes {
+			cls = append(cls, c)
+		}
+		slices.Sort(cls)
+		b = append(b, `,"classes":{`...)
+		for i, c := range cls {
+			if i > 0 {
+				b = append(b, ',')
+			}
+			b = appendU64Str(b, uint64(c))
+			b = append(b, ':')
+			e := spec.Classes[c]
+			b = appendEntry(b, &e, true)
+		}
+		b = append(b, '}')
+	}
+	return append(b, '}')
+}
+
+func appendEntry(b []byte, e *core.SeriesEntry, cold bool) []byte {
+	c := &e.Config
+	b = append(b, `{"kind":"`...)
+	b = append(b, c.Kind.String()...)
+	b = append(b, `","min":`...)
+	b = AppendF64(b, c.Min)
+	b = append(b, `,"max":`...)
+	b = AppendF64(b, c.Max)
+	b = append(b, `,"max_step":`...)
+	b = AppendF64(b, c.MaxStep)
+	b = append(b, `,"expected_interval_ns":`...)
+	b = strconv.AppendInt(b, c.ExpectedIntervalNs, 10)
+	b = append(b, `,"stale_factor":`...)
+	b = strconv.AppendUint(b, uint64(c.StaleFactor), 10)
+	b = append(b, `,"infrequent_factor":`...)
+	b = strconv.AppendUint(b, uint64(c.InfrequentFactor), 10)
+	b = append(b, `,"lag_floor_ns":`...)
+	b = strconv.AppendInt(b, c.LagFloorNs, 10)
+	b = append(b, `,"lag_factor":`...)
+	b = strconv.AppendUint(b, uint64(c.LagFactor), 10)
+	b = append(b, `,"future_tolerance_ns":`...)
+	b = strconv.AppendInt(b, c.FutureToleranceNs, 10)
+	b = append(b, `,"budget":`...)
+	b = strconv.AppendUint(b, uint64(c.Budget), 10)
+	b = append(b, `,"window_ns":`...)
+	b = strconv.AppendInt(b, c.WindowNs, 10)
+	b = append(b, `,"sample_keep":`...)
+	b = strconv.AppendUint(b, uint64(c.SampleKeep), 10)
+	b = append(b, `,"warmup":`...)
+	b = strconv.AppendUint(b, uint64(c.Warmup), 10)
+	if cold && e.ColdFlags != 0 {
+		b = append(b, `,"cold_flags":`...)
+		b = strconv.AppendUint(b, uint64(e.ColdFlags), 10)
+	}
+	if cold && e.ColdValidUntilNs != math.MinInt64 {
+		b = append(b, `,"cold_valid_until_ns":`...)
+		b = strconv.AppendInt(b, e.ColdValidUntilNs, 10)
+	}
+	return append(b, '}')
 }

@@ -5,6 +5,7 @@
 #   PLAUSIBILITY_TABLE=FILE        threshold table (formats.md config line, e.g. a simulator
 #                                  input.jsonl) as the base configuration
 #   PLAUSIBILITY_RETENTION_FACTOR  retire series unseen for this many stale deadlines (0: never)
+#   PLAUSIBILITY_COLD_ENDPOINT     host:port of the cold path (plausibility-cold-grpc); empty: none
 #   PLAUSIBILITY_OTLP_GRPC, PLAUSIBILITY_OTLP_HTTP, PLAUSIBILITY_PROM, PLAUSIBILITY_TELEMETRY_PORT,
 #   PLAUSIBILITY_DEBUG_VERBOSITY   endpoints and debug exporter verbosity
 receivers:
@@ -44,6 +45,9 @@ processors:
         config: { kind: counter, min: 0, expected_interval: 1s }
     logs:
       emit_missing: false
+    cold:                       # cold path over gRPC (ADR 8); off when endpoint is empty
+      endpoint: ${env:PLAUSIBILITY_COLD_ENDPOINT:-}
+      batch_interval: 1s
   batch: {}
 
 exporters:

@@ -180,6 +180,20 @@ impl Context {
         Context { items, pos: 0 }
     }
 
+    /// Add context learned after the start (e.g. sent by a hot path over
+    /// gRPC). Items are released in time order with the ones not yet
+    /// released; items already due go out at the next release.
+    pub fn extend(&mut self, truth: &[TruthRecord]) {
+        let more = Context::from_truth(truth);
+        if more.items.is_empty() {
+            return;
+        }
+        let base = self.items.iter().map(|(_, s, _)| s + 1).max().unwrap_or(0);
+        self.items
+            .extend(more.items.into_iter().map(|(t, s, c)| (t, base + s, c)));
+        self.items[self.pos..].sort_by_key(|(t, s, _)| (*t, *s));
+    }
+
     /// Context items with time `<= now` not yet released.
     pub fn release(&mut self, now: i64) -> Vec<Ctx> {
         let start = self.pos;

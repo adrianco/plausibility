@@ -52,11 +52,23 @@ jobs:
       - name: Rust lint
         run: cargo clippy --workspace --all-targets --release -- -D warnings
 
+      # The cold path as a gRPC service (ADR 8): feature-gated, generated code
+      # checked in (scripts/gen-proto.sh), so no protoc is needed.
+      - name: Rust gRPC cold path
+        run: |
+          cargo clippy -p plausibility-memory --features grpc --all-targets --release -- -D warnings
+          cargo test -p plausibility-memory --features grpc --release --test grpc
+
       - name: Go tests
         run: |
           (cd go && go vet ./... && go test ./...)
           (cd go/processor && go vet ./... && go test ./...)
           (cd go/gatewasm && go vet ./... && go test ./...)
+
+      # The Go processor's cold-path client against the Rust gRPC service on
+      # a scenario: the cold flag must reach the hot path's verdicts.
+      - name: Cold path over gRPC, end to end
+        run: scripts/cold-grpc-e2e.sh single-zeroed zeroed
 
       - name: Lean build and tests
         run: (cd spec/lean && lake build && tests/run.sh)

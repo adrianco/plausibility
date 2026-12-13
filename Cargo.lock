@@ -2187,6 +2187,7 @@ dependencies = [
  "plausibility-difftest",
  "plausibility-sim",
  "prime-radiant",
+ "prost",
  "ruvector-core",
  "ruvector-cusum",
  "ruvector-graph",
@@ -2196,6 +2197,9 @@ dependencies = [
  "ruvector-temporal-coherence",
  "serde",
  "serde_json",
+ "tokio",
+ "tonic",
+ "tonic-prost",
 ]
 
 [[package]]

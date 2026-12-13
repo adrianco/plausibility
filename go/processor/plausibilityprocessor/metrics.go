@@ -33,6 +33,7 @@ type metricMeta struct {
 	lastStart        int64
 	lastSeen         int64
 	retainNs         int64
+	missing          bool // Missing reported and the series has not returned
 
 	// Identity of the in-place points, for staleness markers (stale.go);
 	// captured once at creation when Config.StaleMarkers is on.
@@ -63,6 +64,8 @@ type metricsProcessor struct {
 	inObs   bool
 	out     *outMetrics
 
+	cold *coldClient // nil without cold.endpoint
+
 	stop chan struct{}
 	wg   sync.WaitGroup
 }
@@ -85,6 +88,16 @@ func newMetricsProcessor(cfg *Config, logger *zap.Logger, clock Clock, tel *tele
 		logger: logger,
 		meta:   map[uint64]*metricMeta{},
 	}
+	if cfg.Cold.Endpoint != "" {
+		spec, err := cfg.metricsSpec()
+		if err != nil {
+			return nil, err
+		}
+		if p.cold, err = newColdClient(cfg.Cold, p.eng, spec, logger); err != nil {
+			return nil, err
+		}
+		p.eng.coldStats = &p.cold.stats
+	}
 	if onNewMetrics != nil {
 		onNewMetrics(p)
 	}
@@ -96,9 +109,14 @@ var onNewMetrics func(*metricsProcessor)
 
 // Emit receives core records (core.Sink).
 func (p *metricsProcessor) Emit(r *core.Record) {
+	r = p.eng.carry(r)
 	p.eng.count(r)
+	if p.cold != nil {
+		p.cold.record(r)
+	}
 	if p.inObs && r.Kind == core.RecordSample && r.Series == p.curID && !p.matched {
 		p.matched = true
+		p.curMeta.missing = false
 		p.va.put(p.cur.Attributes(), &r.Verdict)
 		if p.cfg.StaleMarkers {
 			p.curMeta.stale.add(p.va.key(&r.Verdict))
@@ -109,6 +127,7 @@ func (p *metricsProcessor) Emit(r *core.Record) {
 	if m == nil {
 		return // cannot happen: metadata lives as long as the series
 	}
+	m.missing = r.Kind == core.RecordMissing
 	p.out.record(m, r)
 }
 
@@ -182,6 +201,9 @@ func (p *metricsProcessor) newMeta(id uint64, m pmetric.Metric, dp pmetric.Numbe
 	}
 	mm.retainNs = p.eng.retention(id, mm.class)
 	mm.lastSeen = now
+	if p.cold != nil {
+		p.cold.class(id, mm.class)
+	}
 	return mm
 }
 
@@ -301,6 +323,7 @@ func (p *metricsProcessor) processPoint(m pmetric.Metric, dp pmetric.NumberDataP
 		if mm != nil {
 			p.retire(id)
 		}
+		p.eng.forget(id)
 		return true
 	}
 	created := mm == nil
@@ -314,6 +337,9 @@ func (p *metricsProcessor) processPoint(m pmetric.Metric, dp pmetric.NumberDataP
 	if mm.typ == pmetric.MetricTypeSum && mm.temporality == pmetric.AggregationTemporalityCumulative {
 		s.StartNs = int64(dp.StartTimestamp())
 		mm.lastStart = max(mm.lastStart, s.StartNs) // start of the current epoch, for runs and summaries
+	}
+	if p.cold != nil {
+		p.cold.advance(arrival) // close the micro-batch before records at its boundary (as closed_loop.rs)
 	}
 	overflowBefore := p.eng.f.Stats().OverflowSeries
 	p.cur, p.curID, p.curMeta, p.matched, p.inObs = dp, id, mm, false, true
@@ -347,18 +373,28 @@ func (p *metricsProcessor) retire(id uint64) {
 	p.eng.guarded(func() { p.eng.f.Retire(id, p) })
 	delete(p.meta, id)
 	p.eng.retired++
+	if p.cold != nil {
+		p.cold.retired(id)
+	}
 }
 
 // sweep retires series unseen for their retention period, at most once per
-// tick interval. Called with eng.mu held.
+// tick interval. Staleness due by now fires first, and a series is retired
+// only once its Missing record has been reported (see expired); it is then
+// buried so that, if it returns, its first sample still carries MISSING.
+// Called with eng.mu held.
 func (p *metricsProcessor) sweep(now int64) {
 	e := p.eng
 	if e.retainF == 0 || now-e.lastSweep < int64(p.cfg.TickInterval) {
 		return
 	}
 	e.lastSweep = now
+	e.guarded(func() { e.f.Tick(now, p) })
 	for id, m := range p.meta {
-		if now-m.lastSeen > m.retainNs {
+		if expired(now-m.lastSeen, m.retainNs, m.missing) {
+			if m.missing {
+				e.bury(id)
+			}
 			p.retire(id)
 		}
 	}
@@ -370,6 +406,9 @@ func (p *metricsProcessor) tick(ctx context.Context) {
 	e.mu.Lock()
 	now := e.now()
 	p.out = newOutMetrics(p.va, p.cfg.StaleMarkers)
+	if p.cold != nil {
+		p.cold.advance(now) // close the micro-batch before records at its boundary
+	}
 	if now != 0 {
 		e.guarded(func() { e.f.Tick(now, p) })
 	}
@@ -389,6 +428,9 @@ func (p *metricsProcessor) tick(ctx context.Context) {
 func (p *metricsProcessor) start(context.Context, component.Host) error {
 	p.stop = make(chan struct{})
 	runTicker(p.cfg.TickInterval, p.stop, &p.wg, func() { p.tick(context.Background()) })
+	if p.cold != nil {
+		p.cold.start()
+	}
 	return nil
 }
 
@@ -398,6 +440,9 @@ func (p *metricsProcessor) shutdown(ctx context.Context) error {
 		close(p.stop)
 		p.wg.Wait()
 		p.stop = nil
+	}
+	if p.cold != nil {
+		p.cold.shutdown()
 	}
 	e := p.eng
 	e.mu.Lock()
