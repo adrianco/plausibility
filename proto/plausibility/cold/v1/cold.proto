@@ -31,6 +31,11 @@ message BatchRequest {
   // Micro-batches the client dropped (ring full) since its last successful
   // call.
   uint64 dropped_batches = 3;
+  // The host pipeline the batches come from: "" or "metrics", or "logs".
+  // Each pipeline has its own threshold table (host table, versions), so the
+  // cold path keeps a separate state per pipeline; template clustering runs
+  // in the logs state, drain gauges come from the metrics state.
+  string pipeline = 4;
 }
 
 message MicroBatch {

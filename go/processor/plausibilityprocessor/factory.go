@@ -44,11 +44,14 @@
 // first sample still carries MISSING, as in the reference, which never
 // retires. A series retired by a staleness marker comes back as new.
 //
-// Cold path (ADR 8). With cold.endpoint set, the metrics processor sends
-// its output records in 1 s micro-batches of stream time to the cold path
-// over gRPC (plausibility-cold-grpc, proto/plausibility/cold/v1/cold.proto)
-// and installs the threshold tables it publishes; see cold.go. Off by
-// default. If the cold path is down the hot path runs on its last table.
+// Cold path (ADR 8). With cold.endpoint set, the metrics and logs
+// processors each send their output records in 1 s micro-batches of stream
+// time to the cold path over gRPC (plausibility-cold-grpc,
+// proto/plausibility/cold/v1/cold.proto) and install the threshold tables
+// it publishes; see cold.go. The metrics processor appends the cold path's
+// drain gauges to its output (drain.go); the logs processor declares its
+// series and templates, so tables carry template clusters. Off by default.
+// If the cold path is down the hot path runs on its last table.
 //
 // Failure (ADR 7). A panic in the core is recovered: the point is passed
 // with UNCHECKED and the filter state is reset. Beyond max_series, new

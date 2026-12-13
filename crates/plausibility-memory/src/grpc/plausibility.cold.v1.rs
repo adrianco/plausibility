@@ -12,6 +12,12 @@ pub struct BatchRequest {
     /// call.
     #[prost(uint64, tag = "3")]
     pub dropped_batches: u64,
+    /// The host pipeline the batches come from: "" or "metrics", or "logs".
+    /// Each pipeline has its own threshold table (host table, versions), so the
+    /// cold path keeps a separate state per pipeline; template clustering runs
+    /// in the logs state, drain gauges come from the metrics state.
+    #[prost(string, tag = "4")]
+    pub pipeline: ::prost::alloc::string::String,
 }
 #[allow(clippy::all)]
 #[derive(Clone, PartialEq, ::prost::Message)]

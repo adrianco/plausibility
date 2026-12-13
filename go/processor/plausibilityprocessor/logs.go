@@ -2,6 +2,7 @@ package plausibilityprocessor
 
 import (
 	"context"
+	"encoding/json"
 	"math"
 	"strconv"
 	"strings"
@@ -53,6 +54,9 @@ type logsProcessor struct {
 	inObs   bool
 	out     *outLogs
 
+	cold       *coldClient // nil without cold.endpoint
+	intervalNs int64       // expected interval of a log series (cold-path context)
+
 	stop chan struct{}
 	wg   sync.WaitGroup
 }
@@ -66,9 +70,27 @@ func newLogsProcessor(cfg *Config, logger *zap.Logger, clock Clock, tel *telemet
 	if err != nil {
 		return nil, err
 	}
-	return &logsProcessor{cfg: cfg, va: verdictAttrs(va), eng: newEngine("logs", t, cfg.MaxSeries, cfg.RetentionFactor, cfg.UseArrivalAttribute, logger, clock, tel),
-		next: next, logger: logger, meta: map[uint64]*logMeta{}}, nil
+	p := &logsProcessor{cfg: cfg, va: verdictAttrs(va), eng: newEngine("logs", t, cfg.MaxSeries, cfg.RetentionFactor, cfg.UseArrivalAttribute, logger, clock, tel),
+		next: next, logger: logger, meta: map[uint64]*logMeta{}}
+	if cfg.Cold.Endpoint != "" {
+		spec, err := cfg.logsSpec()
+		if err != nil {
+			return nil, err
+		}
+		if p.cold, err = newColdClient("logs", cfg.Cold, p.eng, spec, logger); err != nil {
+			return nil, err
+		}
+		p.intervalNs = spec.Default.Config.ExpectedIntervalNs
+		p.eng.coldStats = &p.cold.stats
+	}
+	if onNewLogs != nil {
+		onNewLogs(p)
+	}
+	return p, nil
 }
+
+// onNewLogs is a test hook.
+var onNewLogs func(*logsProcessor)
 
 // Template returns the body template of a log line.
 func Template(body string) string {
@@ -93,6 +115,9 @@ func logSeriesID(res pcommon.Map, scope string, sev plog.SeverityNumber, sevText
 func (p *logsProcessor) Emit(r *core.Record) {
 	r = p.eng.carry(r)
 	p.eng.count(r)
+	if p.cold != nil {
+		p.cold.record(r)
+	}
 	if p.inObs && r.Kind == core.RecordSample && r.Series == p.curID && !p.matched {
 		p.matched = true
 		if m := p.curMeta; m != nil {
@@ -159,6 +184,9 @@ func (p *logsProcessor) processRecord(lr plog.LogRecord, res pcommon.Map, resKey
 		ev = lr.ObservedTimestamp()
 	}
 	s := core.Sample{Series: id, EventNs: int64(ev), ArrivalNs: arrival, Seq: seqOf(lr.Attributes()), Value: 1}
+	if p.cold != nil {
+		p.cold.advance(arrival) // close the micro-batch before records at its boundary
+	}
 	overflowBefore := p.eng.f.Stats().OverflowSeries
 	p.cur, p.curID, p.curMeta, p.matched, p.inObs = lr, id, m, false, true
 	ok := p.eng.observe(&s, p)
@@ -170,8 +198,44 @@ func (p *logsProcessor) processRecord(lr plog.LogRecord, res pcommon.Map, resKey
 	}
 	if created && p.eng.f.Stats().OverflowSeries != overflowBefore {
 		delete(p.meta, id) // beyond the cap: no state, so no metadata either
+	} else if created && p.cold != nil {
+		p.declare(id, m, arrival)
 	}
 	return p.matched
+}
+
+// declare tells the cold path about a new log series, as context lines
+// (truth.jsonl kinds, cold-path.md "Inputs"): a "series" line (signal log,
+// kind delta, as the simulator declares its log-template series), so that
+// the cold path checks it and publishes cold flags and validity for it, and
+// a "log" line with its template, which the cold path embeds and clusters
+// ("Template clustering"); the cluster ids come back in the table's
+// clusters map, keyed by these series ids. The class is that of every log
+// series (0). Component is the resource's service.name, zone its zone or
+// cloud.availability_zone attribute ("global" if neither).
+func (p *logsProcessor) declare(id uint64, m *logMeta, at int64) {
+	comp, zone := "unknown", "global"
+	if v, ok := m.res.Get("service.name"); ok && v.AsString() != "" {
+		comp = v.AsString()
+	}
+	for _, k := range []string{"zone", "cloud.availability_zone"} {
+		if v, ok := m.res.Get(k); ok && v.AsString() != "" {
+			zone = v.AsString()
+			break
+		}
+	}
+	sev := m.sevText
+	if sev == "" {
+		sev = m.severity.String()
+	}
+	sid := strconv.FormatUint(id, 10)
+	series, _ := json.Marshal(map[string]any{"kind": "series", "series": sid, "name": comp + ".log." + m.template,
+		"zone": zone, "component": comp, "signal": "log", "metric_kind": "delta", "expected_interval_ns": p.intervalNs})
+	log, _ := json.Marshal(map[string]any{"kind": "log", "at_ns": at, "zone": zone, "component": comp, "series": sid,
+		"template_id": 0, "severity": sev, "body": m.template, "count": 1})
+	p.cold.addContext(series)
+	p.cold.addContext(log)
+	p.cold.class(id, 0)
 }
 
 func (p *logsProcessor) sweep(now int64) {
@@ -187,6 +251,9 @@ func (p *logsProcessor) sweep(now int64) {
 				e.bury(id)
 			}
 			e.guarded(func() { e.f.Retire(id, p) })
+			if p.cold != nil {
+				p.cold.retired(id)
+			}
 			delete(p.meta, id)
 			e.retired++
 		}
@@ -198,6 +265,9 @@ func (p *logsProcessor) tick(ctx context.Context) {
 	e.mu.Lock()
 	now := e.now()
 	p.out = &outLogs{va: p.va, ld: plog.NewLogs(), scopes: map[uint64]plog.ScopeLogs{}}
+	if p.cold != nil {
+		p.cold.advance(now) // close the micro-batch before records at its boundary
+	}
 	if now != 0 {
 		e.guarded(func() { e.f.Tick(now, p) })
 	}
@@ -217,6 +287,9 @@ func (p *logsProcessor) tick(ctx context.Context) {
 func (p *logsProcessor) start(context.Context, component.Host) error {
 	p.stop = make(chan struct{})
 	runTicker(p.cfg.TickInterval, p.stop, &p.wg, func() { p.tick(context.Background()) })
+	if p.cold != nil {
+		p.cold.start()
+	}
 	return nil
 }
 
@@ -225,6 +298,9 @@ func (p *logsProcessor) shutdown(ctx context.Context) error {
 		close(p.stop)
 		p.wg.Wait()
 		p.stop = nil
+	}
+	if p.cold != nil {
+		p.cold.shutdown()
 	}
 	e := p.eng
 	e.mu.Lock()

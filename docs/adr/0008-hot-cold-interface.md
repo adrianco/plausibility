@@ -43,3 +43,9 @@ Measured end to end (`scripts/cold-grpc-e2e.sh`, Rust server, Go processor, exac
 
 Both runs made 1 800 calls with no errors and no rejected tables.
 
+Later the same day, both gaps listed under "Not wired" were closed:
+
+- **Drain gauges.** The metrics processor now exposes the drain gauges. It appends each reply's drain gauges to its output as OTLP gauges named `plausibility_drain_active` and `plausibility_drain_overdue` (attributes `component`, `zone`). The Prometheus exporter keeps those names, which are the ones the ADR 18 absent rules query.
+- **Logs pipeline.** The logs pipeline now has its own client. `BatchRequest` gained a `pipeline` field, and the server keeps one cold path per pipeline, because each pipeline has its own table. For each new log series the client sends a `series` and a `log` context line, so the cold path checks the series and clusters its template. The `clusters` map arrives in the tables installed in the logs engine.
+
+`scripts/cold-grpc-e2e.sh` now also covers `planned-drain`, `forgotten-drain` and the logs pipeline on `zone-failure-retry-storm` (12 templates in 2 clusters).

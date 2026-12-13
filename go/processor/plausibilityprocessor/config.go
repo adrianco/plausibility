@@ -114,8 +114,8 @@ type Config struct {
 	Cold ColdConfig `mapstructure:"cold"`
 }
 
-// ColdConfig configures the cold-path client (metrics only). Off unless
-// Endpoint is set.
+// ColdConfig configures the cold-path clients (one per pipeline, metrics and
+// logs, to the same endpoint). Off unless Endpoint is set.
 type ColdConfig struct {
 	// Endpoint is the cold path's gRPC address (host:port of
 	// plausibility-cold-grpc). Empty: no cold path (the default).
@@ -288,14 +288,24 @@ func (c *Config) metricsSpec() (core.TableSpec, error) {
 }
 
 func (c *Config) logsTable() (*core.Table, error) {
+	spec, err := c.logsSpec()
+	if err != nil {
+		return nil, err
+	}
+	return core.NewTable(spec)
+}
+
+// logsSpec is the logs table as a spec (also the host table the logs
+// pipeline sends to the cold path, cold.go).
+func (c *Config) logsSpec() (core.TableSpec, error) {
 	spec := core.DefaultTableSpec(1)
 	spec.MaxSeries = c.MaxSeries
 	spec.Default.Config.Kind = core.KindDelta
 	spec.Default.Config.ExpectedIntervalNs = int64(time.Hour)
 	if err := apply(&spec.Default.Config, &c.Logs.Config); err != nil {
-		return nil, fmt.Errorf("logs: %w", err)
+		return spec, fmt.Errorf("logs: %w", err)
 	}
-	return core.NewTable(spec)
+	return spec, nil
 }
 
 var verdictAttrNames = [...]string{"confidence", "flags", "action", "suppressed", "lag_ms", "rung", "threshold_version"}

@@ -30,6 +30,10 @@ pub struct ServiceStats {
     /// Micro-batches the clients reported dropping (their ring was full).
     pub client_dropped_batches: u64,
     pub bad_requests: u64,
+    /// Novel log templates learned (context `log` lines) and the clusters
+    /// they fall into (cold-path.md, "Template clustering").
+    pub templates: u64,
+    pub template_clusters: u64,
 }
 
 /// The cold path and what the service remembers between calls.
@@ -134,21 +138,48 @@ impl ColdState {
         if self.now != i64::MIN && self.cold.drain_stats().opened > 0 {
             resp.drain_exposition = self.cold.drain_exposition(self.now).into_bytes();
         }
+        self.stats.templates = self.cold.stats.templates;
+        self.stats.template_clusters = {
+            use crate::traits::Clusterer as _;
+            self.cold.clusterer.cluster_count() as u64
+        };
         Ok(resp)
     }
 }
 
 /// The tonic service: one cold path behind a lock (one cold path per
 /// cluster, ADR 8; batches are processed one at a time, in arrival order).
+/// A host's logs pipeline has a threshold table of its own, so its batches
+/// (`pipeline = "logs"`) go to a second cold path, `logs`, if one is set.
 #[derive(Clone)]
 pub struct ColdService {
     pub state: Arc<Mutex<ColdState>>,
+    pub logs: Option<Arc<Mutex<ColdState>>>,
 }
 
 impl ColdService {
     pub fn new(cold: ColdPath) -> Self {
         ColdService {
             state: Arc::new(Mutex::new(ColdState::new(cold))),
+            logs: None,
+        }
+    }
+
+    /// Serve the logs pipeline's batches with their own cold path.
+    pub fn with_logs(mut self, cold: ColdPath) -> Self {
+        self.logs = Some(Arc::new(Mutex::new(ColdState::new(cold))));
+        self
+    }
+
+    /// The state serving `pipeline` ("" or "metrics", "logs").
+    pub fn state_for(&self, pipeline: &str) -> Result<Arc<Mutex<ColdState>>, String> {
+        match pipeline {
+            "" | "metrics" => Ok(self.state.clone()),
+            "logs" => self
+                .logs
+                .clone()
+                .ok_or_else(|| "this cold path serves no logs pipeline".into()),
+            p => Err(format!("unknown pipeline {p:?}")),
         }
     }
 
@@ -165,8 +196,10 @@ impl pb::cold_path_server::ColdPath for ColdService {
         &self,
         request: tonic::Request<pb::BatchRequest>,
     ) -> Result<tonic::Response<pb::BatchResponse>, tonic::Status> {
-        let state = self.state.clone();
         let req = request.into_inner();
+        let state = self
+            .state_for(&req.pipeline)
+            .map_err(tonic::Status::invalid_argument)?;
         let res = tokio::task::spawn_blocking(move || {
             let mut st = state.lock().unwrap_or_else(|p| p.into_inner());
             let r = st.handle(req);

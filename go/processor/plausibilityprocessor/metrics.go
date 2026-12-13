@@ -93,7 +93,7 @@ func newMetricsProcessor(cfg *Config, logger *zap.Logger, clock Clock, tel *tele
 		if err != nil {
 			return nil, err
 		}
-		if p.cold, err = newColdClient(cfg.Cold, p.eng, spec, logger); err != nil {
+		if p.cold, err = newColdClient("metrics", cfg.Cold, p.eng, spec, logger); err != nil {
 			return nil, err
 		}
 		p.eng.coldStats = &p.cold.stats
@@ -281,6 +281,7 @@ func (p *metricsProcessor) processMetrics(ctx context.Context, md pmetric.Metric
 	p.sweep(e.now())
 	p.out.moveTo(md)
 	p.out = nil
+	p.drainGauges(md)
 	e.flushTelemetry(ctx)
 	return md, nil
 }
@@ -400,6 +401,17 @@ func (p *metricsProcessor) sweep(now int64) {
 	}
 }
 
+// drainGauges appends the cold path's drain gauges of its last reply, once
+// per reply (drain.go).
+func (p *metricsProcessor) drainGauges(md pmetric.Metrics) {
+	if p.cold == nil {
+		return
+	}
+	if g, at := p.cold.takeDrain(); g != nil {
+		appendDrainGauges(md, g, at)
+	}
+}
+
 // tick fires staleness without traffic and forwards any records produced.
 func (p *metricsProcessor) tick(ctx context.Context) {
 	e := p.eng
@@ -416,6 +428,7 @@ func (p *metricsProcessor) tick(ctx context.Context) {
 	md := pmetric.NewMetrics()
 	p.out.moveTo(md)
 	p.out = nil
+	p.drainGauges(md)
 	e.flushTelemetry(ctx)
 	e.mu.Unlock()
 	if md.DataPointCount() > 0 {
