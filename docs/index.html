@@ -512,11 +512,13 @@ function renderCompare() {
     const rec = t.lastRec[i].get(2), stt = status(rec);
     const eng = ((cold.coherence || {}).zeroed || {}).edges;
     const sub = (cold.series || []).find(s => s.id === "2");
-    const vt = sub && sub.drift ? sub.drift.find(d => d.metric === "value") : null;
+    const dt = m => sub && sub.drift ? sub.drift.find(d => d.metric === m) : null;
+    const drift = d => d ? `${esc(d.phase)}, z ${num(d.last_z)}, upper ${num(d.upper)} of h ${num(d.h)}` : "–";
     return `<div><b>${esc(t.case.number)}. ${esc(t.case.title)}</b> <span class="muted">at ${fmtT(t.steps[i].t)}</span>
       <p>Subject: ${stt.icon} ${esc(stt.text)}${rec ? " · confidence " + rec.c : ""}</p>${chartSvg(t, 2, i, {w:320, h:100})}
       <table><tr><th>Zeroed-engine edge</th><th>Energy</th></tr>${(Array.isArray(eng) ? eng : []).filter(e => e[0] === "2" || e[1] === "2").map(e => `<tr><td>${esc(shortLabel(t, e[0]))} – ${esc(shortLabel(t, e[1]))}</td><td>${num(e[2])}</td></tr>`).join("") || `<tr><td colspan="2" class="muted">subject not in the engine</td></tr>`}</table>
-      <p class="muted">Value drift (ruvector-cusum): ${vt ? `${esc(vt.phase)}, z ${num(vt.last_z)}, upper ${num(vt.upper)} of h ${num(vt.h)}` : "–"}</p>
+      <p class="muted">Lag drift (ruvector-cusum): ${drift(dt("lag"))}</p>
+      <p class="muted">Value drift (ruvector-cusum): ${drift(dt("value"))}</p>
       <p class="muted">Cold flags on the subject: ${sub ? bitsToNames(sub.flags).map(f => HAZARD_NAMES[f]).join(", ") || "none" : "–"}</p></div>`;
   };
   v.innerHTML = col(trace, cur) + col(cmpTrace, i2);

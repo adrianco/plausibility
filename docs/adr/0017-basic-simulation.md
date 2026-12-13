@@ -45,7 +45,7 @@ The neighbours run clean in every case. The hot-path cases show them only as con
 | 7 | Updates infrequent | Interval stretched while the value keeps changing quickly |
 | 8 | Updates delayed | Event-to-arrival lag rises over the per-hop baseline |
 | 9 | Coordination problems | `down.rps` reports a different schema or unit version |
-| 10 | Degradation over time | Learned baseline, then a slow ramp that CUSUM picks up; variant: canary off its known value |
+| 10 | Degradation over time | Learned baseline, then delivery slows gradually (lag ramps up) and CUSUM picks it up; variant: canary off its known value |
 | 11 | Stuck after relabel | A relabel changes the subject's labels. The live data moves to a new series, and the old series keeps reporting its last value at its normal interval |
 | 12 | Planned drain | A declared `shift_traffic` takes the subject and `down.rps` to zero while `up.rps` keeps its traffic, then a `restore_traffic` brings them back |
 
@@ -139,7 +139,7 @@ Implemented in `crates/plausibility-basic` (cases, runner, trace writer), the `i
 | 7 | Updates infrequent | infrequent (hot, 22.6 s, while the interval EWMA climbs) | – | yes |
 | 8 | Updates delayed | delayed (hot, 2.5 s) | missing and out of order where the lag starts and ends | yes |
 | 9 | Coordination problems | coordination (cold, 0.1 s) | corrupt (hot) on 121 records: per-minute values step by more than `max_step` | yes |
-| 10 | Degradation over time | degradation (cold, 112 s) | corrupt (cold) after the ramp ends | yes |
+| 10 | Degradation over time | degradation (cold, 24 s, lag tracker); the hot path never flags delayed | – | yes |
 | 10b | Degradation: canary | degradation (cold, 1.2 s) | – | yes |
 | 11 | Stuck after relabel | coordination (cold, 0.1 s), degradation (cold, 10.1 s) | – | yes |
 | 12 | Planned drain | none expected, none raised (with ADR 18's drain windows) | – | yes |
@@ -148,3 +148,7 @@ Two findings beyond the cases' own hazards:
 
 - Before issue #1, case 12 raised `ZEROED` on 119 records. Issue #1's expected-zero windows (ADR 18) explain those, but the drain also tripped the hot path: the step from about 200 to 0, and back, exceeds the series' absolute `max_step`, giving two hot `CORRUPT` records per drained series. The cold path now lifts `max_step` in its published table for series a declared drain explains (ADR 18, amendment), and the case raises nothing.
 - The cold path's learned baselines keep learning from a stuck value (the stuck series' baselines track the frozen reading), as they do for any coherent-looking series. The stuck check does not depend on them.
+
+## Amendment, 13 December 2026: case 10 is a delivery slowdown
+
+Case 10 was a value drift (the subject's readings rising 0.1% a second against its peers, detected after 112 s, with a `CORRUPT` side effect after the ramp). A sensor reading that slowly diverges is plausible, but it is mostly a property of the measured system, and it overlaps the corruption cases. The hazard is better shown by the telemetry path degrading: the subject's delivery lag now grows by 2 ms a second from 300 to 720 s, from about 45 ms to about 0.9 s. No sample is late enough for the hot path's delayed check (2 s floor, 4 times the smoothed lag), and the smoothed lag follows the ramp, so the hot path never flags it. The cold path's `ruvector-cusum` lag tracker flags `DEGRADATION` 24 s into the ramp, with no side effects. The ramp is kept below 1 s of total change per sample interval: at 3 ms a second the step back to normal lag at 720 s was more than one interval, so one sample overtook its predecessor and was flagged out of order. The compare panel now shows the lag tracker beside the value tracker.

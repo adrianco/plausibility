@@ -429,7 +429,7 @@
     },
     {
       "meta": {
-        "description": "After five minutes of learning, the subject drifts upward by 0.1% a second relative to its peers: too slowly for any single reading to look wrong.",
+        "description": "After five minutes of learning, the subject's delivery slows down gradually: its lag grows by 2 ms a second, from about 45 ms to about 0.9 s. No single sample is late enough for the hot path's delayed check (2 s floor, 4 times the smoothed lag), and the smoothed lag follows the ramp.",
         "duration_s": 780,
         "expect": [
           "degradation"
@@ -444,17 +444,17 @@
         ],
         "slug": "degradation",
         "title": "Degradation over time",
-        "watch": "The ruvector-cusum value tracker on the subject: the baseline is admitted, then the upper sum climbs towards the decision interval h."
+        "watch": "The ruvector-cusum lag tracker on the subject: the baseline is admitted, then the upper sum climbs towards the decision interval h while the hot path's lag_ewma_ns follows the ramp without flagging."
       },
       "outcome": {
         "detected": [
           {
-            "first_ns": 412077000000,
+            "first_ns": 324139000000,
             "flag": "degradation",
             "path": "cold",
-            "records": 306,
+            "records": 400,
             "series": "2",
-            "time_to_detect_ns": 112077000000
+            "time_to_detect_ns": 24139000000
           }
         ],
         "expected": [
@@ -464,16 +464,7 @@
         "grace_s": 30,
         "missed": [],
         "pass": true,
-        "side_effects": [
-          {
-            "first_ns": 731080000000,
-            "flag": "corrupt",
-            "last_ns": 779088000000,
-            "path": "cold",
-            "records": 49,
-            "series": "2"
-          }
-        ]
+        "side_effects": []
       }
     },
     {

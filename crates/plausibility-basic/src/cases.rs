@@ -425,14 +425,14 @@ pub fn degradation() -> Case {
         &[SUBJECT],
         Some((300, 720)),
         780,
-        "After five minutes of learning, the subject drifts upward by 0.1% a second relative to its peers: too slowly for any single reading to look wrong.",
-        "The ruvector-cusum value tracker on the subject: the baseline is admitted, then the upper sum climbs towards the decision interval h.",
+        "After five minutes of learning, the subject's delivery slows down gradually: its lag grows by 2 ms a second, from about 45 ms to about 0.9 s. No single sample is late enough for the hot path's delayed check (2 s floor, 4 times the smoothed lag), and the smoothed lag follows the ramp.",
+        "The ruvector-cusum lag tracker on the subject: the baseline is admitted, then the upper sum climbs towards the decision interval h while the hot path's lag_ewma_ns follows the ramp without flagging.",
     ));
     let (a, z) = b.fault();
     for s in &mut b.stream {
         let k = second(s);
         if s.id == SUBJECT && (a..z).contains(&k) {
-            s.value *= 1.0 + 0.001 * (k - a) as f64;
+            s.arrival_ns += 2 * MS * (k - a);
         }
     }
     b.build()
