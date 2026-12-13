@@ -4,6 +4,9 @@ import PlausibilitySpec.Proofs.FlagSoundness
 import PlausibilitySpec.Proofs.Determinism
 import PlausibilitySpec.Proofs.Arith
 import PlausibilitySpec.Proofs.Revision6
+import PlausibilitySpec.Proofs.Staleness
+import PlausibilitySpec.Proofs.Bounds
+import PlausibilitySpec.Proofs.Members
 /-! Axiom audit: none of the main theorems depends on `sorryAx`. -/
 open Plausibility
 #print axioms accounting
@@ -49,3 +52,29 @@ open Plausibility
 #print axioms observe_fresh
 #print axioms retire_then_fresh
 #print axioms retire_frees
+-- open property 1, staleness firing order (Proofs/Staleness.lean)
+#print axioms collectDue_spec
+#print axioms refDue_spec
+#print axioms fireStaleness_index
+#print axioms fireStaleness_reachable
+#print axioms index_inv_reachable
+#print axioms staleness_index_eq_ref
+#print axioms retire_no_stale
+#print axioms retire_no_stale_reachable
+-- open properties 7, 8, 6 (Proofs/Bounds.lean)
+#print axioms observe_size
+#print axioms retire_size_live
+#print axioms series_bounded
+#print axioms series_bounded_fixed
+#print axioms step_config
+#print axioms config_valid_reachable
+#print axioms held_zero_reachable
+-- open property 2, member conservation (Proofs/Members.lean)
+#print axioms processSeries_m
+#print axioms member_conservation
+#print axioms members_after_flush
+-- open property 3, arithmetic helpers (Proofs/Arith.lean)
+#print axioms satMul_toInt
+#print axioms ewma3_toInt
+#print axioms floorTo_toInt
+#print axioms lagMs_eq
