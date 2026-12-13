@@ -16,19 +16,40 @@ Status: in development. See [docs/STATUS.md](docs/STATUS.md) for progress and ha
 - [Hot-path specification](docs/spec/hot-path.md): verdict format and threshold rules
 - [Architecture decision records](docs/adr/)
 
-## Planned layout
+## How it is verified
+
+A filter that sits in front of every controller must not crash, lose samples or disagree with itself, so the hot path is specified once ([hot-path.md](docs/spec/hot-path.md)) and checked in several independent ways. CI runs the Lean build and tests, the golden corpus, the Rust and Go test suites, the cold path over gRPC end to end, and the basic-simulation trace check on pushes to main and on pull requests. Kani, loom, the differential-testing campaigns, simulator assessment and the Collector replay are run locally (see [STATUS](docs/STATUS.md) for the latest numbers).
+
+| Layer | What it shows | Where |
+| --- | --- | --- |
+| **Kani** model checking | The Rust hot path cannot panic, overflow or index out of bounds for *any* input: 87 harnesses prove it by induction over a structural invariant, at capacity 1 and on selected capacity-2 shapes | [`filter_kani.rs`](crates/plausibility-core/src/filter_kani.rs), [ADR 9](docs/adr/0009-formal-verification.md) |
+| **Lean 4** proofs | An executable model of the spec, with machine-checked proofs of per-series accounting (every sample is passed or counted as suppressed), staleness firing order, member conservation, bounded state, valid tables and fail-open; 69 theorems use no axioms beyond Lean's standard three | [`spec/lean`](spec/lean/README.md) |
+| **Golden corpus** | Lean, Rust and Go produce byte-identical output on 27 runs (26 simulator scenarios plus a template-cluster fixture) | `scripts/golden.sh verify`, [`corpus/golden.tsv`](corpus/golden.tsv) |
+| **Differential testing** | Random streams compared across the three implementations: 10 million streams (4.86 billion records) with no divergence at spec revision 6, and 100 000 more at revision 7 | [`plausibility-difftest`](crates/plausibility-difftest) |
+| **loom** | The lock-free threshold-table swap is safe under every interleaving (it found a use-after-free in the first version) | `crates/plausibility-core` loom tests |
+| **Simulator scoring** | Detection and false positives per hazard for the hot path, cold path, control and model filters, on tuning seeds, held-out seeds and scenarios taken from public incident reports | [`plausibility-sim`](crates/plausibility-sim), [incident scenarios](docs/spec/incident-scenarios.md) |
+| **Collector replay** | The Go OpenTelemetry Collector processor, fed the simulator's OTLP, matches Lean on every verdict; Prometheus flag counts and generated alert rules are checked with promtool | [`deploy/check.sh`](deploy/check.sh) |
+
+Kani proves the code cannot crash, Lean proves the spec means what it says, and the golden corpus and differential tests tie the Rust, Go and Lean implementations to each other. Detection quality is measured separately by the simulator, and its numbers are best case because most scenarios were written from the checks' own definitions; the incident scenarios are the first step away from that.
+
+## Layout
 
 | Path | Contents |
 | --- | --- |
-| `crates/plausibility-core` | Rust reference hot path, no dependencies |
-| `crates/plausibility-sim` | Deterministic simulator, scorer, golden corpus |
-| `crates/plausibility-memory` | Cold path on ruVector |
+| `crates/plausibility-core` | Rust reference hot path (`no_std`, no dependencies), Kani harnesses, loom tests, benches |
+| `crates/plausibility-memory` | Cold path on ruVector, and its gRPC service (`plausibility-cold-grpc`) |
 | `crates/plausibility-control`, `crates/plausibility-model` | Control and model filters |
-| `crates/plausibility-ffi`, `crates/plausibility-otel` | C ABI, OTLP |
-| `go/` | Go hot path and OpenTelemetry Collector processor |
+| `crates/plausibility-sim` | Deterministic simulator and scorer |
+| `crates/plausibility-basic` | Basic simulation: one filter, each hazard on its own, traces for the live demo |
+| `crates/plausibility-corpus`, `crates/plausibility-difftest` | Corpus formats; three-way differential testing |
+| `crates/plausibility-viz` | Development visualisation server: live and replay over WebSocket, HTML export |
+| `go/` | Go hot path and OpenTelemetry Collector processor (with the cold-path gRPC client) |
 | `spec/lean` | Lean 4 executable model and proofs |
+| `proto/` | Cold-path gRPC protocol |
+| `deploy/` | Prometheus and Grafana check, generated alert rules |
 | `viz/` | Web visualisation |
 | `corpus/`, `scenarios/` | Golden corpus and simulator scenarios |
+| `docs/` | Design, specs, ADRs, status, and the published site |
 
 ## License
 
