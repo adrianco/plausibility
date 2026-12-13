@@ -167,7 +167,7 @@ fn grpc_round_trip_publishes_zeroed() {
                 .batch(pb::BatchRequest {
                     source: "test".into(),
                     batches: vec![b],
-                    dropped_batches: 0,
+                    ..Default::default()
                 })
                 .await
                 .unwrap()
@@ -182,4 +182,93 @@ fn grpc_round_trip_publishes_zeroed() {
     });
     assert!(tables > 100, "{tables} tables");
     assert!(zeroed > 0, "no table carried ZEROED");
+}
+
+/// A host's logs pipeline (`pipeline = "logs"`) gets its own cold path: it
+/// declares its log series and sends each novel template as a context `log`
+/// line; the table published to it carries the template clusters, and the
+/// metrics cold path is untouched.
+#[test]
+fn logs_pipeline_publishes_template_clusters() {
+    let (batches, truth) = batches();
+    let svc = ColdService::new(ColdPath::new(ColdConfig::default(), &truth))
+        .with_logs(ColdPath::new(ColdConfig::default(), &[]));
+    assert!(svc.state_for("traces").is_err());
+    let bodies = [
+        "upstream timeout after * ms calling *",
+        "upstream timeout after * ms calling * retrying",
+        "request failed with status *",
+    ];
+    let mut context = String::new();
+    for (i, body) in bodies.iter().enumerate() {
+        let series = 1000 + i as u64;
+        for r in [
+            TruthRecord::Series {
+                series: series.into(),
+                name: format!("api.log.t{i}"),
+                zone: "a".into(),
+                component: "api".into(),
+                signal: "log".into(),
+                metric_kind: "delta".into(),
+                expected_interval_ns: 10 * SEC,
+                attrs: BTreeMap::new(),
+            },
+            TruthRecord::Log {
+                at_ns: SEC / 2,
+                zone: "a".into(),
+                component: "api".into(),
+                series: series.into(),
+                template_id: 0,
+                severity: "WARN".into(),
+                body: (*body).into(),
+                count: 1,
+            },
+        ] {
+            context.push_str(&to_line(&r));
+            context.push('\n');
+        }
+    }
+    let b = pb::MicroBatch {
+        boundary_ns: SEC,
+        base_table: batches[0].base_table.clone(),
+        classes: (0..3)
+            .map(|i| pb::SeriesClass {
+                series: 1000 + i,
+                class: 0,
+            })
+            .collect(),
+        context: context.into_bytes(),
+        ..Default::default()
+    };
+    let logs = svc.state_for("logs").unwrap();
+    let mut st = logs.lock().unwrap();
+    let r = st
+        .handle(pb::BatchRequest {
+            pipeline: "logs".into(),
+            batches: vec![b],
+            ..Default::default()
+        })
+        .unwrap();
+    let t = parse_table(&r.table).unwrap();
+    let c = |i: u64| t.clusters[&(1000 + i).into()];
+    assert_eq!(t.clusters.len(), 3, "{:?}", t.clusters);
+    assert_eq!(c(0), c(1), "near-duplicates in one cluster");
+    assert_ne!(c(0), c(2));
+    // From the next boundary the declared log series (their class noted once
+    // the series is released) are checked by the cold path: no UNCHECKED.
+    let r = st
+        .handle(pb::BatchRequest {
+            pipeline: "logs".into(),
+            batches: vec![pb::MicroBatch {
+                boundary_ns: 2 * SEC,
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    let t = parse_table(&r.table).unwrap();
+    assert!((0..3).all(|i| t.series[&(1000 + i).into()].cold_valid_until_ns > Some(2 * SEC)));
+    assert_eq!(t.clusters.len(), 3);
+    assert_eq!((st.stats.templates, st.stats.template_clusters), (3, 2));
+    assert_eq!(svc.state.lock().unwrap().stats.requests, 0);
 }

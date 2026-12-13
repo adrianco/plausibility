@@ -65,10 +65,12 @@ jobs:
           (cd go/processor && go vet ./... && go test ./...)
           (cd go/gatewasm && go vet ./... && go test ./...)
 
-      # The Go processor's cold-path client against the Rust gRPC service on
-      # a scenario: the cold flag must reach the hot path's verdicts.
+      # The Go processor's cold-path clients against the Rust gRPC service:
+      # the cold flag reaches the hot path's verdicts (single-zeroed), the
+      # drain gauges are exposed (planned-drain, forgotten-drain), and the
+      # logs pipeline gets template clusters (zone-failure-retry-storm).
       - name: Cold path over gRPC, end to end
-        run: scripts/cold-grpc-e2e.sh single-zeroed zeroed
+        run: scripts/cold-grpc-e2e.sh
 
       - name: Lean build and tests
         run: (cd spec/lean && lake build && tests/run.sh)

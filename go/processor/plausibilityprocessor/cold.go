@@ -2,6 +2,7 @@ package plausibilityprocessor
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -18,10 +19,13 @@ import (
 
 // Cold-path client (ADR 8; docs/spec/cold-path.md, "gRPC service").
 //
-// With cold.endpoint set, the metrics processor copies every output record
-// of the hot path, in the formats.md JSON encoding, into the current
-// micro-batch, with the configuration class of each new series and the
-// series it retires. At each batch boundary in stream time (every
+// With cold.endpoint set, the metrics processor and the logs processor each
+// have a client (BatchRequest.pipeline "metrics" or "logs": the cold path
+// keeps a state per pipeline, since each has its own table). A client
+// copies every output record of the hot path, in the formats.md JSON
+// encoding, into the current micro-batch, with the configuration class of
+// each new series, the series it retires and any context lines (the logs
+// processor declares its series and templates, logs.go declare). At each batch boundary in stream time (every
 // cold.batch_interval; with use_arrival_attribute, stream time is the
 // replayed arrival time) the batch is closed into a bounded ring (oldest
 // dropped and counted when full), and a sender goroutine sends the ring to
@@ -47,11 +51,16 @@ type coldBatch struct {
 	records  []byte
 	classes  []*coldpb.SeriesClass
 	retired  []uint64
+	context  []byte
 }
 
 // coldStats are the client's counters, read by telemetry.
 type coldStats struct {
 	calls, errors, tables, rejected, dropped atomic.Int64
+	// clusters is the size of the clusters map (series in template
+	// clusters) in the last table installed, clusterIDs the distinct
+	// clusters in it (logs pipeline).
+	clusters, clusterIDs atomic.Int64
 }
 
 type coldClient struct {
@@ -62,6 +71,9 @@ type coldClient struct {
 	conn   *grpc.ClientConn
 	rpc    coldpb.ColdPathClient
 	source string
+	// pipeline is "metrics" or "logs": each has its own table, so the cold
+	// path keeps a state per pipeline (BatchRequest.pipeline).
+	pipeline string
 
 	// Hot-path side, with eng.mu held.
 	cur  coldBatch
@@ -76,6 +88,11 @@ type coldClient struct {
 	failed   bool   // the last call failed
 	idle     *sync.Cond
 
+	// The drain gauges of the last reply that carried them (metrics).
+	drain    []drainGauge
+	drainAt  int64 // stream time of the reply (its last batch boundary)
+	drainNew bool  // not yet emitted
+
 	wake chan struct{}
 	stop chan struct{}
 	wg   sync.WaitGroup
@@ -83,7 +100,7 @@ type coldClient struct {
 	stats coldStats
 }
 
-func newColdClient(cfg ColdConfig, e *engine, spec core.TableSpec, logger *zap.Logger) (*coldClient, error) {
+func newColdClient(pipeline string, cfg ColdConfig, e *engine, spec core.TableSpec, logger *zap.Logger) (*coldClient, error) {
 	if cfg.BatchInterval == 0 {
 		cfg.BatchInterval = time.Second
 	}
@@ -105,7 +122,7 @@ func newColdClient(cfg ColdConfig, e *engine, spec core.TableSpec, logger *zap.L
 		return nil, errf("cold.endpoint: %v", err)
 	}
 	c := &coldClient{cfg: cfg, eng: e, spec: spec, logger: logger, conn: conn, rpc: coldpb.NewColdPathClient(conn),
-		source: src, needBase: true, wake: make(chan struct{}, 1)}
+		source: src, pipeline: pipeline, needBase: true, wake: make(chan struct{}, 1)}
 	c.idle = sync.NewCond(&c.mu)
 	return c, nil
 }
@@ -123,6 +140,12 @@ func (c *coldClient) class(id uint64, class uint32) {
 
 // retired notes a series the processor retired (eng.mu held).
 func (c *coldClient) retired(id uint64) { c.cur.retired = append(c.cur.retired, id) }
+
+// addContext adds a truth.jsonl line to the batch's context (eng.mu held).
+func (c *coldClient) addContext(line []byte) {
+	c.cur.context = append(c.cur.context, line...)
+	c.cur.context = append(c.cur.context, '\n')
+}
 
 // advance closes the current batch when stream time now has reached the
 // next boundary (eng.mu held). Boundaries are multiples of the interval; a
@@ -231,10 +254,10 @@ func (c *coldClient) send() {
 		c.idle.Broadcast()
 		return
 	}
-	req := &coldpb.BatchRequest{Source: c.source, DroppedBatches: dropped, Batches: make([]*coldpb.MicroBatch, len(batches))}
+	req := &coldpb.BatchRequest{Source: c.source, Pipeline: c.pipeline, DroppedBatches: dropped, Batches: make([]*coldpb.MicroBatch, len(batches))}
 	for i := range batches {
 		b := &batches[i]
-		req.Batches[i] = &coldpb.MicroBatch{BoundaryNs: b.boundary, Records: b.records, Classes: b.classes, Retired: b.retired}
+		req.Batches[i] = &coldpb.MicroBatch{BoundaryNs: b.boundary, Records: b.records, Classes: b.classes, Retired: b.retired, Context: b.context}
 	}
 	if needBase {
 		req.Batches[0].BaseTable = c.baseTable()
@@ -262,7 +285,14 @@ func (c *coldClient) send() {
 	if len(resp.Table) > 0 {
 		c.install(resp.Table)
 	}
+	var drain []drainGauge
+	if len(resp.DrainExposition) > 0 {
+		drain = parseDrainExposition(resp.DrainExposition)
+	}
 	c.mu.Lock()
+	if drain != nil {
+		c.drain, c.drainAt, c.drainNew = drain, batches[len(batches)-1].boundary, true
+	}
 	c.dropped -= dropped
 	c.needBase = resp.NeedBase
 	c.inflight = false
@@ -294,6 +324,36 @@ func (c *coldClient) install(line []byte) {
 		return
 	}
 	c.stats.tables.Add(1)
+	cl := tableClusters(line)
+	ids := map[uint64]bool{}
+	for _, id := range cl {
+		ids[id] = true
+	}
+	c.stats.clusters.Store(int64(len(cl)))
+	c.stats.clusterIDs.Store(int64(len(ids)))
+}
+
+// tableClusters reads the optional clusters map of a table line (series id
+// to template cluster id; cold-path.md, "Template clustering"). The core
+// takes the map from the table itself; this is for the client's counters.
+func tableClusters(line []byte) map[string]uint64 {
+	var t struct {
+		Clusters map[string]uint64 `json:"clusters"`
+	}
+	_ = json.Unmarshal(line, &t)
+	return t.Clusters
+}
+
+// takeDrain returns the drain gauges of the last reply that carried them,
+// once per reply, with the stream time of that reply.
+func (c *coldClient) takeDrain() ([]drainGauge, int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.drainNew {
+		return nil, 0
+	}
+	c.drainNew = false
+	return c.drain, c.drainAt
 }
 
 // install validates a table and swaps it in if it is newer than the one in

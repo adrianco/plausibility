@@ -45,7 +45,10 @@ processors:
         config: { kind: counter, min: 0, expected_interval: 1s }
     logs:
       emit_missing: false
-    cold:                       # cold path over gRPC (ADR 8); off when endpoint is empty
+    # Cold path over gRPC (ADR 8), off when endpoint is empty: a client per
+    # pipeline; the metrics output then also carries the drain gauges
+    # plausibility_drain_active / plausibility_drain_overdue (ADR 18).
+    cold:
       endpoint: ${env:PLAUSIBILITY_COLD_ENDPOINT:-}
       batch_interval: 1s
   batch: {}

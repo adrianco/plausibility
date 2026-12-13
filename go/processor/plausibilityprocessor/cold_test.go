@@ -54,7 +54,7 @@ func (f *fakeCold) Batch(_ context.Context, req *coldpb.BatchRequest) (*coldpb.B
 	return &coldpb.BatchResponse{Table: corpus.AppendConfig(nil, &t), Version: uint32(t.Version)}, nil
 }
 
-func startFakeCold(t *testing.T, f *fakeCold) string {
+func startFakeCold(t *testing.T, f coldpb.ColdPathServer) string {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

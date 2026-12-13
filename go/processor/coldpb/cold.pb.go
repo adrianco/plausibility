@@ -43,8 +43,13 @@ type BatchRequest struct {
 	// Micro-batches the client dropped (ring full) since its last successful
 	// call.
 	DroppedBatches uint64 `protobuf:"varint,3,opt,name=dropped_batches,json=droppedBatches,proto3" json:"dropped_batches,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// The host pipeline the batches come from: "" or "metrics", or "logs".
+	// Each pipeline has its own threshold table (host table, versions), so the
+	// cold path keeps a separate state per pipeline; template clustering runs
+	// in the logs state, drain gauges come from the metrics state.
+	Pipeline      string `protobuf:"bytes,4,opt,name=pipeline,proto3" json:"pipeline,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *BatchRequest) Reset() {
@@ -96,6 +101,13 @@ func (x *BatchRequest) GetDroppedBatches() uint64 {
 		return x.DroppedBatches
 	}
 	return 0
+}
+
+func (x *BatchRequest) GetPipeline() string {
+	if x != nil {
+		return x.Pipeline
+	}
+	return ""
 }
 
 type MicroBatch struct {
@@ -328,11 +340,12 @@ var File_plausibility_cold_v1_cold_proto protoreflect.FileDescriptor
 
 const file_plausibility_cold_v1_cold_proto_rawDesc = "" +
 	"\n" +
-	"\x1fplausibility/cold/v1/cold.proto\x12\x14plausibility.cold.v1\"\x8b\x01\n" +
+	"\x1fplausibility/cold/v1/cold.proto\x12\x14plausibility.cold.v1\"\xa7\x01\n" +
 	"\fBatchRequest\x12\x16\n" +
 	"\x06source\x18\x01 \x01(\tR\x06source\x12:\n" +
 	"\abatches\x18\x02 \x03(\v2 .plausibility.cold.v1.MicroBatchR\abatches\x12'\n" +
-	"\x0fdropped_batches\x18\x03 \x01(\x04R\x0edroppedBatches\"\xd7\x01\n" +
+	"\x0fdropped_batches\x18\x03 \x01(\x04R\x0edroppedBatches\x12\x1a\n" +
+	"\bpipeline\x18\x04 \x01(\tR\bpipeline\"\xd7\x01\n" +
 	"\n" +
 	"MicroBatch\x12\x1f\n" +
 	"\vboundary_ns\x18\x01 \x01(\x03R\n" +
