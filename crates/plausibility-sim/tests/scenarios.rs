@@ -164,3 +164,36 @@ fn every_scenario_scores_as_expected_under_oracle() {
         }
     }
 }
+
+/// The held-out incident scenarios (`scenarios/incidents/`, outside the
+/// golden corpus) load, simulate, and name their public source.
+#[test]
+fn incident_scenarios_are_well_formed() {
+    let dir = scenarios_dir().join("incidents");
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "toml"))
+        .collect();
+    files.sort();
+    assert_eq!(files.len(), 6, "expected 6 incident scenarios");
+    for f in files {
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(
+            text.contains("# Source: https://"),
+            "{}: no source URL in the header",
+            f.display()
+        );
+        let sc = Scenario::load(&f).unwrap();
+        let (input, truth) = generate(&sc, 1);
+        let truth: Vec<TruthRecord> = read_records(&truth[..]).collect::<Result<_, _>>().unwrap();
+        assert!(!input.is_empty());
+        assert!(
+            truth
+                .iter()
+                .any(|r| matches!(r, TruthRecord::Injection { .. })),
+            "{}: no truth injections",
+            f.display()
+        );
+    }
+}
