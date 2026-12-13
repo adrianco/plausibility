@@ -5,6 +5,7 @@ import PlausibilitySpec.Proofs.Determinism
 import PlausibilitySpec.Proofs.Arith
 import PlausibilitySpec.Proofs.Revision6
 import PlausibilitySpec.Proofs.Staleness
+import PlausibilitySpec.Proofs.Bounds
 /-! Axiom audit: none of the main theorems depends on `sorryAx`. -/
 open Plausibility
 #print axioms accounting
@@ -59,3 +60,11 @@ open Plausibility
 #print axioms staleness_index_eq_ref
 #print axioms retire_no_stale
 #print axioms retire_no_stale_reachable
+-- open properties 7, 8, 6 (Proofs/Bounds.lean)
+#print axioms observe_size
+#print axioms retire_size_live
+#print axioms series_bounded
+#print axioms series_bounded_fixed
+#print axioms step_config
+#print axioms config_valid_reachable
+#print axioms held_zero_reachable
