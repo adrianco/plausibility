@@ -39,6 +39,13 @@ pub struct ColdConfig {
     pub rate_window_ns: i64,
     /// Relearn a flow baseline after this long flagged.
     pub flow_relearn_ns: i64,
+    /// A flow disagreement is published only after it has lasted this long
+    /// (a counter's rate lags a step in flow by up to `rate_window_ns`).
+    pub flow_confirm_ns: i64,
+    /// A coordination (value) disagreement is published only after it has
+    /// lasted this long (a real change reaches the series' neighbours
+    /// within seconds; a unit or scale error never does).
+    pub coord_confirm_ns: i64,
     /// Cosine distance for template clusters.
     pub cluster_threshold: f32,
     pub check_zeroed: bool,
@@ -78,6 +85,8 @@ impl Default for ColdConfig {
             redundant_decades: 0.1,
             rate_window_ns: 10 * SEC,
             flow_relearn_ns: 180 * SEC,
+            flow_confirm_ns: 10 * SEC,
+            coord_confirm_ns: 10 * SEC,
             cluster_threshold: 0.5,
             check_zeroed: true,
             check_coordination: true,
@@ -147,6 +156,9 @@ pub(crate) struct St {
     pub(crate) last_gap: Option<i64>,
     /// Since when the flow check has flagged this series.
     pub(crate) flow_flag_since: Option<i64>,
+    /// Since when the coordination (value) check has found this series the
+    /// odd one out.
+    pub(crate) coord_since: Option<i64>,
     /// Hazard 10 state (degradation.rs).
     pub(crate) h10: crate::degradation::H10Series,
     /// Stuck-at state (stuck.rs).
@@ -174,6 +186,7 @@ impl St {
             revive_after: i64::MAX,
             last_gap: None,
             flow_flag_since: None,
+            coord_since: None,
             h10: crate::degradation::H10Series::default(),
             stuck: crate::stuck::StuckState::default(),
         }
@@ -679,7 +692,11 @@ impl ColdPath {
                 groups.push((id, p));
             }
         }
+        let mut odd = HashSet::new();
         if groups.is_empty() {
+            for s in self.series.values_mut() {
+                s.coord_since = None;
+            }
             return;
         }
         let e = self.coord_eng.energies();
@@ -717,7 +734,21 @@ impl ColdPath {
                 judged > 0
             };
             if all_far && peers_agree && local_quiet() {
-                *out.entry(id).or_default() |= flags::COORDINATION;
+                odd.insert(id);
+            }
+        }
+        // Published once the series has been the odd one out for
+        // `coord_confirm_ns`: at an outage's onset one signal (latency)
+        // moves first and its neighbours follow within seconds.
+        let confirm = self.cfg.coord_confirm_ns;
+        for (&id, s) in self.series.iter_mut() {
+            if odd.contains(&id) {
+                let since = *s.coord_since.get_or_insert(now);
+                if now - since >= confirm {
+                    *out.entry(id).or_default() |= flags::COORDINATION;
+                }
+            } else {
+                s.coord_since = None;
             }
         }
     }
@@ -872,15 +903,19 @@ impl ColdPath {
                 }
             }
         }
-        for id in &flagged {
-            *out.entry(*id).or_default() |= flags::CORRUPT;
-        }
+        // Published once the disagreement has lasted `flow_confirm_ns`: a
+        // step in flow (an outage's onset, a restore) shows first in the
+        // gauges and reaches a counter's rate over the next rate window,
+        // which is not corruption.
         // A disagreement that lasts longer than `flow_relearn_ns` is taken
         // as a new normal: the baseline starts again (bounds the cost of a
         // lasting change in how flows relate, e.g. after a traffic shift).
         for (&id, s) in self.series.iter_mut() {
             if flagged.contains(&id) {
                 let since = *s.flow_flag_since.get_or_insert(now);
+                if now - since >= self.cfg.flow_confirm_ns {
+                    *out.entry(id).or_default() |= flags::CORRUPT;
+                }
                 if now - since >= self.cfg.flow_relearn_ns {
                     s.rb = Baseline::default();
                     s.flow_flag_since = None;
@@ -889,9 +924,17 @@ impl ColdPath {
                 s.flow_flag_since = None;
             }
         }
-        // Learn flow baselines while coherent (once per batch).
+        // Learn flow baselines while coherent (once per batch): only a
+        // measure whose whole triad is reporting, so that a rate decaying
+        // after its partners stopped (a scale to zero) is not learned.
+        let complete: HashSet<Sid> = triads
+            .iter()
+            .filter(|(r, t, u)| [r, t, u].iter().all(|id| flow.contains_key(id)))
+            .flat_map(|&(r, t, u)| [r, t, u])
+            .collect();
         for (id, x) in flow {
             if !flagged.contains(&id)
+                && complete.contains(&id)
                 && let Some(s) = self.series.get_mut(&id)
             {
                 s.rb.learn(x, 16.0);

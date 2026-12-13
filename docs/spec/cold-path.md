@@ -1,6 +1,6 @@
 # Cold path design (M5)
 
-Version 3 · 12 December 2026 · crate `plausibility-memory` (version 1: M5; version 2 adds hazard 10, M6; version 3 adds planned drains and generated absent rules, issue #1, ADR 18)
+Version 4 · 12 December 2026 · crate `plausibility-memory` (version 1: M5; version 2 adds hazard 10, M6; version 3 adds planned drains and generated absent rules, issue #1, ADR 18; version 4 removes most false positives, ADR 19, and adds held-out results)
 
 Non-normative design note for the cold path: what it reads, what it decides, what it publishes, and which ruVector crate does each part. The interface to the hot path is fixed by ADR 8 and by `hot-path.md` section 8 (cold-path flags); nothing here changes hot-path semantics.
 
@@ -56,7 +56,7 @@ A stuck series gets `DEGRADATION` (the sensor has stopped tracking what it measu
 
 On the scenarios in "Results" (11 scenarios × 5 seeds) the check changes nothing: detections and false-positive counts are identical with and without it (12 December 2026). On basic-simulation case 11 it flags `COORDINATION` from the relabel and `DEGRADATION` 10 s after the freeze.
 
-Measured on the same day, slow-leak's false-positive count is 586 samples (3.75e-4) with or without the stuck check, and also on the code before it (`934dd72`), not the 68 recorded under "Hazard 10" below; the cause of that difference has not been investigated.
+Measured on the same day, slow-leak's false-positive count was 586 samples (3.75e-4) with or without the stuck check, and also at `934dd72`, not the 68 recorded under "Hazard 10" below. The cause was found later the same day: see "False positives, December 2026" (version 4).
 
 ## Restart gaps
 
@@ -136,7 +136,47 @@ Alerts (`deploy/check.sh --rules-only`, promtool, seed 1):
 - **planned-drain:** nothing fires at 200, 450, 950, 1400, 1450, 1530 or 1750 s. With the drain gauge removed from the rules, three `PlausibilitySignalAbsent` alerts for `fraud.c` fire at 1450 and 1530 s (checked by hand).
 - **forgotten-drain:** nothing at 900 or 1210 s; `PlausibilityDrainOverdue{component="fraud",zone="c"}` at 1500 and 1750 s.
 
-The existing scenarios' numbers in this note are unchanged by this version, rerun on 12 December 2026 with 5 seeds each. That covers detection (zeroed 20/25, coordination 20/20 and 15/15, corrupt 25/25, hazard 10 15/15, 20/20 and 5/5) and false-positive samples: clean-run 14, messy-clean 261, single-zeroed 7, single-coordination 7, canary-version-mismatch 7, single-corrupt 32, single-corrupt-redundant 43, single-degradation 540, pipeline-degradation 13. The one change is zone-failure-retry-storm, 316 to 50, explained above. slow-leak gives 586 here and also at the base commit `934dd72`, not the 68 in the hazard 10 table below. That discrepancy predates this change and is not investigated here.
+The existing scenarios' numbers in this note are unchanged by this version, rerun on 12 December 2026 with 5 seeds each. That covers detection (zeroed 20/25, coordination 20/20 and 15/15, corrupt 25/25, hazard 10 15/15, 20/20 and 5/5) and false-positive samples: clean-run 14, messy-clean 261, single-zeroed 7, single-coordination 7, canary-version-mismatch 7, single-corrupt 32, single-corrupt-redundant 43, single-degradation 540, pipeline-degradation 13. The one change is zone-failure-retry-storm, 316 to 50, explained above. slow-leak gives 586 here and also at the base commit `934dd72`, not the 68 in the hazard 10 table below; the cause is in "False positives, December 2026". Version 4 changes these numbers (planned-drain 133 to 0, zone-failure-retry-storm 50 to 4).
+
+## False positives, December 2026 (version 4, ADR 19)
+
+Each remaining false-positive group was traced to one check, series and time with the run outputs (`output.jsonl`, `drift.jsonl`, `canaries.jsonl`) and a temporary trace of the flow check's triad states.
+
+| Scenario (5 seeds) | Before | After | Where they were | Cause | Fix |
+| --- | --- | --- | --- | --- | --- |
+| slow-leak | 586 | 35 | 518 in seed 4: `payment.latency_ms` zone b, `DEGRADATION` from the injection's end (10 200 s) to the end of the run | Value drift: the latency's baseline had been relearned (as a step) during the 40 % drift; when the injection ended the value stepped back to agreement with its peers, which read as a drift the other way, inside the same alarm episode, so it was never classified as a step | A value alarm towards agreement (0), with the reading nearer 0 than the baseline, is a recovery: relearned as a step, not flagged |
+| slow-leak, 68 against 586 | | | | Commit `9d531fd` (between M6 and `934dd72`) made `St::active` use `saturating_sub` to fix a debug-build overflow. `h10_peer_relative` judged peers active at the series' previous sample time, `i64::MIN` on its first sample: the old release build wrapped (peers inactive), the new one saturated (peers active). One extra value observation per series moved a baseline's learning window in seed 4 so that it was relearned mid-drift (the cause above). Restoring the wrapping arithmetic gives 9 in seed 4 and 68 in all | Peers are now judged at the current sample's arrival time |
+| single-degradation | 540 | 15 | 461 in seed 3: `payment.latency_ms` zone c from the injection's end (3 000 s), `DEGRADATION` | As slow-leak | As slow-leak |
+| messy-clean | 261 | 68 | 181 in seed 4: two zone-c pod series (`payment.pod.cpu_pct`, `payment.pod.errors_total`), lag `DEGRADATION` from 2 460 s to the end; 26 on log series (interval drift) | After the clock correction at 2 400 s most zone-c series' lag stepped and was relearned; these pods' lag sigma was larger, so the 350 ms shift was 2 to 3 sigma, not a step | Path steps: a lag drift alarm is a step when 3 or more other series on the agent's path stepped the same way within 60 s (or `step_len + 4` intervals). No interval baseline for log series (their spacing follows what they log) |
+| messy-clean, remaining 68 | | | 60 `MISSING` at the first zone of each rollout, 1 `INFREQUENT`, 7 lag `DEGRADATION` on a log series in seed 3 | `MISSING`: the hot path keeps the staleness deadline armed by the sample before the deploy announcement, so a stop announced at the moment it happens is reported (all explained in `explanations.jsonl`, as in version 1). Changing that is a hot-path change | Not fixed |
+| zone-failure-retry-storm | 50 | 4 | At the outage's onset (600 s): `COORDINATION` on `api.latency_ms` zone a (20), flow `CORRUPT` on zone-a `requests_total` (17); interval `DEGRADATION` on zone-a error logs after recovery (12) | Latency (1 s interval) jumps tenfold before the colocated CPU, queue and throughput (2 to 10 s) move, so it is briefly the odd one out in a quiet neighbourhood; a counter's 10 s rate lags the gauges after a step in flow; error logs stop after recovery | `coord_confirm_ns` and `flow_confirm_ns` (10 s each): published only once the disagreement has lasted that long; no interval baseline for logs |
+| planned-drain | 133 | 0 | 83: value `DEGRADATION` on `payment.latency_ms` in the zones that took `payment.c`'s load after `fraud.c` was scaled out; 50: flow `CORRUPT` on `fraud.requests_total` zone c from 1 750 s (seed 4) | Value: `scale_to_zero` did not relearn, and a drain of `fraud.c` relearned only fraud, though it also moves payment's load. Flow: the request counter's baseline learned while its triad partners had stopped (1 300 to 1 315 s), absorbing the decaying rate (baseline 2.18 against 2.34 decades); after the scale-out the three measures agreed but the counter disagreed with its own baseline | `scale_to_zero` relearns, and so do the components a target calls in its zone; a flow baseline learns only while a whole triad is reporting |
+| forgotten-drain | 16 | 0 | log series interval `DEGRADATION` | as above | as above |
+| pipeline-degradation | 13 | 9 | | | |
+
+Unchanged: clean-run 14, never-appears 7, single-zeroed 7, single-coordination 7, canary-version-mismatch 7 (all one log series' lag in seed 3, about 2 sigma for 11 samples), single-corrupt 32 and single-corrupt-redundant 43 (flags on the injected series in the seconds after the scorer's grace of 3 intervals ends: a 10 s rate and the 8-interval hold outlast it).
+
+Detection is unchanged on every scenario and seed: zeroed 20/25, coordination 20/20 and 15/15, corrupt 25/25 and 25/25, hazard 10 15/15, 20/20 and 5/5, zone-failure zeroed 5/5 and too_rapid 10/10. Times to detect are unchanged except redundant corruption, about 10 s later (worst per seed 19 to 20 s, was 9 to 10 s). Without the metadata check, value coordination detects 5/15 in canary-version-mismatch (was 10/15): those five were seen only in the first seconds of a zone-wide rescale, before the colocated CPU (10 s interval, also rescaled) reported, the same onset transient that caused the zone-failure false positives. With the default checks metadata finds all 15. The basic simulation's 14 cases still pass and its traces were regenerated: in the overflow case a cold `COORDINATION` side effect (3 records) is gone; in the corrupt case the flag is on 54 records rather than 64 (the cold flow flag starts after the 10 s confirmation); in the degradation case a cold flow `CORRUPT` side effect starts 10 s later; the coordination case's hot `CORRUPT` side effect covers 112 records rather than 121. The control filter (60/60, false positives 0/90 and 1/90) and the model filter (all detections, false positives unchanged) give the same results before and after on seeds 1 to 10.
+
+New `ColdConfig` fields: `flow_confirm_ns`, `coord_confirm_ns` (10 s each); `H10Config`: `path_step_min` (3), `path_step_window_ns` (60 s).
+
+### Held-out seeds 6 to 10
+
+Run on seeds not used while tuning the cold path (`plausibility-cold assess --seeds 6-10`), before and after version 4. Detection is identical before and after and equal to seeds 1 to 5 on every scenario (zeroed 20/25, coordination 20/20 and 15/15, corrupt 25/25 and 25/25, hazard 10 15/15, 20/20 and 5/5, zone-failure 5/5 and 10/10).
+
+| False-positive samples, seeds 6 to 10 | Before version 4 | After |
+| --- | --- | --- |
+| clean-run | 45 | 45 |
+| messy-clean | 343 | 111 |
+| zone-failure-retry-storm | 61 | 7 |
+| slow-leak | 550 | 6 |
+| planned-drain | 835 | 53 |
+| forgotten-drain | 8 | 0 |
+| pipeline-degradation | 8 | 2 |
+| single-corrupt, single-corrupt-redundant | 25, 41 | 25, 41 |
+| others | 0 | 0 |
+
+The fixes were found on seeds 1 to 5 and carry over to seeds 6 to 10. Held-out scenarios written from public incidents are in `docs/spec/incident-scenarios.md`.
 
 ## Template clustering
 

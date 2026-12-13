@@ -151,19 +151,11 @@
         "pass": true,
         "side_effects": [
           {
-            "first_ns": 148091000000,
-            "flag": "coordination",
-            "last_ns": 150080000000,
-            "path": "cold",
-            "records": 3,
-            "series": "2"
-          },
-          {
             "first_ns": 147085000000,
             "flag": "corrupt",
             "last_ns": 150080000000,
             "path": "hot",
-            "records": 4,
+            "records": 2,
             "series": "2"
           }
         ]
@@ -194,7 +186,7 @@
             "first_ns": 120092000000,
             "flag": "corrupt",
             "path": "hot",
-            "records": 64,
+            "records": 54,
             "series": "2",
             "time_to_detect_ns": 92000000
           }
@@ -429,7 +421,7 @@
             "flag": "corrupt",
             "last_ns": 240078000000,
             "path": "hot",
-            "records": 121,
+            "records": 112,
             "series": "2"
           }
         ]
@@ -474,11 +466,11 @@
         "pass": true,
         "side_effects": [
           {
-            "first_ns": 721090000000,
+            "first_ns": 731080000000,
             "flag": "corrupt",
             "last_ns": 779088000000,
             "path": "cold",
-            "records": 59,
+            "records": 49,
             "series": "2"
           }
         ]

@@ -11,7 +11,7 @@ use crate::state::{self, HnswStateMemory, SeriesWindow};
 use crate::traits::{Feedback, Gate, Judgement, SeriesInfo, Sid, StateMemory, Topology};
 use plausibility_corpus::output::flags;
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 const SEC: i64 = 1_000_000_000;
 
@@ -102,6 +102,12 @@ pub struct H10Config {
     pub hold_intervals: i64,
     /// Ignore a series this long after an announced deploy ends.
     pub deploy_settle_ns: i64,
+    /// A lag drift alarm is a step when at least this many other series on
+    /// its path stepped the same way within `path_step_window_ns` (or
+    /// `step_len + 4` of its own intervals, if longer): a clock step or a
+    /// path change moves every series' lag at once.
+    pub path_step_min: usize,
+    pub path_step_window_ns: i64,
     /// State memory window and learning period.
     pub state_window_ns: i64,
     pub state_learn_ns: i64,
@@ -126,6 +132,8 @@ impl Default for H10Config {
             step_len: 6,
             hold_intervals: 8,
             deploy_settle_ns: 30 * SEC,
+            path_step_min: 3,
+            path_step_window_ns: 60 * SEC,
             state_window_ns: 60 * SEC,
             state_learn_ns: 900 * SEC,
             state_half_life_ns: 3600 * SEC,
@@ -207,6 +215,8 @@ pub struct Hazard10 {
     pub(crate) canaries: HashMap<Sid, Canary>,
     gate: ProofGate,
     pub(crate) path_until: HashMap<String, i64>,
+    /// Recent lag steps per path: (time, direction, series).
+    path_lag_steps: HashMap<String, VecDeque<(i64, i8, Sid)>>,
     state: HnswStateMemory,
     state_next_ns: Option<i64>,
     state_start_ns: Option<i64>,
@@ -237,6 +247,7 @@ impl Hazard10 {
             cfg: c,
             canaries: HashMap::new(),
             path_until: HashMap::new(),
+            path_lag_steps: HashMap::new(),
             state,
             state_next_ns: None,
             state_start_ns: None,
@@ -308,15 +319,47 @@ impl ColdPath {
     pub(crate) fn h10_control(&mut self, action: &str, target: &str) {
         if !matches!(
             action,
-            "scale_out" | "scale_in" | "shift_traffic" | "restore_traffic"
+            "scale_out" | "scale_in" | "scale_to_zero" | "shift_traffic" | "restore_traffic"
         ) {
             return;
         }
-        let comp = target.split('.').next().unwrap_or_default();
+        let (comp, zone) = target.split_once('.').unwrap_or((target, ""));
         let all = comp == "zone";
+        // The components it calls, directly or not, in its zone: their load
+        // moves with it (draining fraud.c moves payment.c's load to the
+        // other zones' payment).
+        let mut comps = vec![comp.to_string()];
+        if !all && !zone.is_empty() {
+            let mut local: Vec<String> = self
+                .series
+                .values()
+                .filter(|s| s.info.zone == zone)
+                .map(|s| s.info.component.clone())
+                .collect();
+            local.sort();
+            local.dedup();
+            loop {
+                let before = comps.len();
+                for c in &local {
+                    if comps.contains(c) {
+                        continue;
+                    }
+                    let callers = self.topo.callers(&format!("{c}.{zone}"));
+                    if callers
+                        .iter()
+                        .any(|i| comps.iter().any(|d| *i == format!("{d}.{zone}")))
+                    {
+                        comps.push(c.clone());
+                    }
+                }
+                if comps.len() == before {
+                    break;
+                }
+            }
+        }
         let mut n = 0;
         for s in self.series.values_mut() {
-            if all || s.info.component == comp {
+            if all || comps.contains(&s.info.component) {
                 s.h10.trk[VALUE].relearn();
                 s.h10.value_alarm_ns = i64::MIN;
                 n += 1;
@@ -372,7 +415,7 @@ impl ColdPath {
             return;
         }
         // Value relative to peers, computed before borrowing the series.
-        let rel = self.h10_peer_relative(id, value);
+        let rel = self.h10_peer_relative(id, value, arrival_ns);
         let h = self.h10_h(id);
         let e = self
             .series
@@ -385,6 +428,8 @@ impl ColdPath {
         let Some(s) = self.series.get_mut(&id) else {
             return;
         };
+        let is_log = s.info.signal == "log";
+        let path = path_of(&s.info);
         let hot = f & !COLD_BITS;
         s.h10.win_flags |= hot;
         let in_deploy = arrival_ns < s.deploy_until.saturating_add(settle);
@@ -424,8 +469,13 @@ impl ColdPath {
                 h10.win_z[0] = Some(h10.win_z[0].map_or(z, |w: f64| w.max(z)));
             }
         }
-        // Interval, over windows of `window` samples.
-        if h10.iv_n == 0 || event_ns < h10.iv_last {
+        // Interval, over windows of `window` samples. Not for log series:
+        // a log template's series reports when lines arrive, so its spacing
+        // follows the rate of what it logs (errors, timeouts), not the
+        // health of the path.
+        if is_log {
+            // No interval baseline.
+        } else if h10.iv_n == 0 || event_ns < h10.iv_last {
             h10.iv_first = event_ns;
             h10.iv_last = event_ns;
             h10.iv_n = 1;
@@ -451,8 +501,25 @@ impl ColdPath {
         if let Some(x) = rel
             && (learnable || h10.trk[VALUE].det.is_some())
         {
+            // The value is relative to the series' peers, so agreement is 0.
+            // A drift back towards agreement (the alarm points at 0 from the
+            // baseline's side and the reading is nearer 0 than the baseline)
+            // is a recovery: the baseline was learned while the series
+            // disagreed. It is relearned like a step, never flagged.
+            let towards = h10.trk[VALUE]
+                .det
+                .as_ref()
+                .map(|d| d.target().0)
+                .filter(|m| x.abs() < m.abs());
             if let Some(a) = h10.trk[VALUE].observe(id, x, arrival_ns, params[VALUE], h, gate, pubd)
             {
+                let a = match (a, towards) {
+                    (Outcome::Drift(d), Some(m)) if f64::from(d) * m < 0.0 => {
+                        h10.trk[VALUE].relearn();
+                        Outcome::Step(d)
+                    }
+                    _ => a,
+                };
                 alarms.push((VALUE, a));
             }
             if h10.trk[VALUE].det.is_some() {
@@ -471,6 +538,40 @@ impl ColdPath {
             h10.hz_flagged = 0;
             if let Some(a) = h10.trk[RATE].observe(id, x, arrival_ns, params[RATE], h, gate, pubd) {
                 alarms.push((RATE, a));
+            }
+        }
+        // Lag steps shared by the path turn its other series' lag drift
+        // alarms into steps.
+        let lag_window = self
+            .h10
+            .cfg
+            .path_step_window_ns
+            .max((self.h10.cfg.step_len as i64 + 4) * e);
+        let steps = self.h10.path_lag_steps.entry(path).or_default();
+        while steps
+            .front()
+            .is_some_and(|&(t, _, _)| t < arrival_ns - lag_window.max(600 * SEC))
+        {
+            steps.pop_front();
+        }
+        for (m, o) in alarms.iter_mut() {
+            if *m != LAG {
+                continue;
+            }
+            match *o {
+                Outcome::Step(d) => steps.push_back((arrival_ns, d, id)),
+                Outcome::Drift(d) => {
+                    let shared = steps
+                        .iter()
+                        .filter(|&&(t, sd, sid)| {
+                            sid != id && sd == d && t >= arrival_ns - lag_window
+                        })
+                        .count();
+                    if shared >= self.h10.cfg.path_step_min {
+                        h10.trk[LAG].relearn();
+                        *o = Outcome::Step(d);
+                    }
+                }
             }
         }
         for &(m, o) in &alarms {
@@ -517,7 +618,8 @@ impl ColdPath {
 
     /// `log10(v)` minus the median of `log10` of its own and its active
     /// peers' latest values, for positive gauges with at least two such peers.
-    fn h10_peer_relative(&mut self, id: Sid, v: f64) -> Option<f64> {
+    /// Peers are judged active at `t`, this sample's arrival time.
+    fn h10_peer_relative(&mut self, id: Sid, v: f64, t: i64) -> Option<f64> {
         let s = self.series.get(&id)?;
         if !s.info.is_gauge() || !(v > 0.0 && v.is_finite()) || s.info.signal != "metric" {
             return None;
@@ -527,7 +629,6 @@ impl ColdPath {
         if v < 50.0 && v.fract() == 0.0 {
             return None;
         }
-        let t = s.last_t;
         let mut xs: Vec<f64> = self
             .peer_list(id)
             .into_iter()
