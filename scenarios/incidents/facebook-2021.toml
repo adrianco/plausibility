@@ -1,0 +1,65 @@
+# Incident: Facebook (Meta) backbone and BGP outage, 4 October 2021.
+# Source: https://engineering.fb.com/2021/10/05/networking-traffic/outage-details/
+# Telemetry failure modelled: total loss. A maintenance command took down
+# the whole backbone; DNS servers that could not reach the data centres
+# withdrew their BGP advertisements; "the total loss of DNS broke many of
+# the internal tools we'd normally use to investigate and resolve outages
+# like this". Every service was down and nothing reached an observer.
+# Restoration was gradual, because reversing a power dip of tens of
+# megawatts at once could put "everything from electrical systems to caches
+# at risk".
+# Simplified: hours compressed into 30 minutes; every component in every
+# zone is down and every series, the gateway's and the canaries' included,
+# is missing for the whole outage; on restoration load returns at 1.5x for
+# five minutes (the post describes a careful ramp; a surge is the harsher
+# case for the filter).
+# Written from the incident narrative, before running any filter
+# (docs/spec/incident-scenarios.md).
+name = "facebook-2021"
+description = "Facebook, 4 Oct 2021: the backbone goes down, DNS withdraws its routes, every service is down and every series is missing for the outage; load returns after restoration."
+duration_s = 3600
+
+[[injection]]
+hazard = "missing"
+select = { name = "*" }
+start_s = 900
+duration_s = 1800
+
+[[fault]]
+kind = "zone_failure"
+zone = "a"
+start_s = 900
+duration_s = 1800
+
+[[fault]]
+kind = "zone_failure"
+zone = "b"
+start_s = 900
+duration_s = 1800
+
+[[fault]]
+kind = "zone_failure"
+zone = "c"
+start_s = 900
+duration_s = 1800
+
+[[fault]]
+kind = "load_surge"
+zone = "a"
+start_s = 2700
+duration_s = 300
+factor = 1.5
+
+[[fault]]
+kind = "load_surge"
+zone = "b"
+start_s = 2700
+duration_s = 300
+factor = 1.5
+
+[[fault]]
+kind = "load_surge"
+zone = "c"
+start_s = 2700
+duration_s = 300
+factor = 1.5
