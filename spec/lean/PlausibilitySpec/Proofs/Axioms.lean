@@ -4,6 +4,7 @@ import PlausibilitySpec.Proofs.FlagSoundness
 import PlausibilitySpec.Proofs.Determinism
 import PlausibilitySpec.Proofs.Arith
 import PlausibilitySpec.Proofs.Revision6
+import PlausibilitySpec.Proofs.Staleness
 /-! Axiom audit: none of the main theorems depends on `sorryAx`. -/
 open Plausibility
 #print axioms accounting
@@ -49,3 +50,12 @@ open Plausibility
 #print axioms observe_fresh
 #print axioms retire_then_fresh
 #print axioms retire_frees
+-- open property 1, staleness firing order (Proofs/Staleness.lean)
+#print axioms collectDue_spec
+#print axioms refDue_spec
+#print axioms fireStaleness_index
+#print axioms fireStaleness_reachable
+#print axioms index_inv_reachable
+#print axioms staleness_index_eq_ref
+#print axioms retire_no_stale
+#print axioms retire_no_stale_reachable
