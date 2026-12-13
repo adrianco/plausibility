@@ -5,7 +5,8 @@ import PlausibilitySpec.Proofs.Bounds
 The ghost members are conserved as a multiset. Per series `s`, over any event stream from the
 initial state, the samples carried by the members of the emitted records of `s`, together with
 the samples still pending or held for `s`, are a permutation of the samples of `s` received
-(`member_conservation`). After a final `flush()` nothing is pending, so the emitted records'
+(`member_conservation`). Since revision 7, "of `s`" means of effective series `s`: a sample whose
+id the table in force maps to a cluster is received, keyed, for its representative. After a final `flush()` nothing is pending, so the emitted records'
 members are exactly the received samples (`members_after_flush`). Each sample therefore reaches
 exactly one emitted record, unchanged, which is the multiset form of properties 1 and 5.
 
@@ -396,17 +397,6 @@ theorem observeRest_m (cfg : Config V) (smp : Sample V) (st : State V) (h : Inv 
   · rename_i ss hss
     exact observeSeries_m cfg st smp ss (by simp [tmem, hss]) (h _ _ hss)
 
-theorem observe_m (cfg : Config V) (st : State V) (smp : Sample V) (h : Inv st) :
-    ∃ f, OpM st (observe cfg st smp) (fun s => if smp.series = s then [⟨smp, f⟩] else []) := by
-  rw [observe_eq]
-  dsimp only
-  obtain ⟨hi, hF⟩ := fireStaleness_m cfg { st with now := max st.now smp.arrivalNs } h
-  obtain ⟨f, hO⟩ := observeRest_m cfg smp _ hi
-  refine ⟨f, ?_⟩
-  have := hF.comp hO
-  intro s
-  simpa using this s
-
 theorem flushSeries_m (cfg : Config V) (st : State V) (k : UInt64) (h : Inv st) :
     OpM st (flushSeries cfg st k) (fun _ => []) := by
   unfold flushSeries
@@ -466,23 +456,53 @@ theorem retire_m (cfg : Config V) (st : State V) (k : UInt64) (h : Inv st) :
       rw [this]; exact m
     · simp [hk]
 
+/-- Revision 7: the lazy retire of a cluster member's own state moves members only. -/
+theorem clusterRetire_m (cfg : Config V) (st : State V) (smp : Sample V) (h : Inv st) :
+    OpM st (clusterRetire cfg st smp) (fun _ => []) := by
+  unfold clusterRetire
+  split
+  · exact OpM.nil st
+  · exact retire_m cfg st smp.series h
+
+/-- `observe` adds exactly one member, the sample keyed by its effective series (revision 7),
+to that series. -/
+theorem observe_m (cfg : Config V) (st : State V) (smp : Sample V) (h : Inv st) :
+    ∃ f, OpM st (observe cfg st smp)
+      (fun s => if cfg.rep smp.series = s then [⟨smp.keyed cfg, f⟩] else []) := by
+  rw [observe_eq]
+  dsimp only
+  obtain ⟨hi, hF⟩ := fireStaleness_m cfg { st with now := max st.now smp.arrivalNs } h
+  generalize fireStaleness cfg { st with now := max st.now smp.arrivalNs } = r at hi hF
+  have hc := clusterRetire_m cfg r.1 smp hi
+  have hci := (clusterRetire_ok cfg r.1 smp hi).1
+  generalize clusterRetire cfg r.1 smp = r1 at hc hci
+  obtain ⟨f, hO⟩ := observeRest_m cfg (smp.keyed cfg) r1.1 hci
+  refine ⟨f, ?_⟩
+  have := (hF.comp hc).comp hO
+  intro s
+  have hk : (smp.keyed cfg).series = cfg.rep smp.series := rfl
+  simpa [hk] using this s
+
 /-! ## Event streams -/
 
-/-- The samples of series `s` in an event list, in order. -/
-def recvd (s : UInt64) : List (Event V) → List (Sample V)
+/-- One event's samples for effective series `s` under table `c`, keyed (revision 7). -/
+def recvd1 (c : Config V) (s : UInt64) : Event V → List (Sample V)
+  | .sample x => if c.rep x.series = s then [x.keyed c] else []
+  | _ => []
+
+/-- The samples received for effective series `s` in an event list, in order, each keyed by its
+effective series (revision 7: the representative of its id in the table in force when it
+arrives), starting with table `c` and following the tables the stream installs. -/
+def recvd (c : Config V) (s : UInt64) : List (Event V) → List (Sample V)
   | [] => []
-  | .sample x :: rest => (if x.series = s then [x] else []) ++ recvd s rest
-  | _ :: rest => recvd s rest
+  | e :: rest => recvd1 c s e ++ recvd (c.next e) s rest
 
-theorem recvd_cons (s : UInt64) (e : Event V) (rest : List (Event V)) :
-    recvd s (e :: rest) = recvd s [e] ++ recvd s rest := by
-  cases e <;> simp [recvd]
-
-theorem recvd_append (s : UInt64) : ∀ (a b : List (Event V)),
-    recvd s (a ++ b) = recvd s a ++ recvd s b
-  | [], b => by simp [recvd]
-  | e :: rest, b => by
-    rw [List.cons_append, recvd_cons, recvd_cons s e rest, recvd_append s rest b]; simp
+theorem recvd_append_flush (s : UInt64) : ∀ (c : Config V) (evs : List (Event V)),
+    recvd c s (evs ++ [.flush]) = recvd c s evs
+  | c, [] => by simp [recvd, recvd1]
+  | c, e :: rest => by
+    simp only [List.cons_append, recvd]
+    rw [recvd_append_flush s (c.next e) rest]
 
 theorem opM_samples {st : State V} {r : State V × List (Record V)}
     {d : UInt64 → List (Member V)} (h : OpM st r d) (s : UInt64) :
@@ -493,54 +513,59 @@ theorem opM_samples {st : State V} {r : State V × List (Record V)}
 
 theorem step_m (cs : Config V × State V) (e : Event V) (h : Inv cs.2) (s : UInt64) :
     (memb s (step cs e).2 ++ tmem (step cs e).1.2.table s).map (·.sample) ~
-      (tmem cs.2.table s).map (·.sample) ++ recvd s [e] := by
+      (tmem cs.2.table s).map (·.sample) ++ recvd1 cs.1 s e := by
   cases e with
   | config c =>
     simp only [step]
-    split <;> simp [recvd]
+    split <;> simp [recvd1]
   | sample x =>
     obtain ⟨f, hO⟩ := observe_m cs.1 cs.2 x h
     have := opM_samples hO s
     simp only [step]
     refine this.trans ?_
-    by_cases hs : x.series = s <;> simp [recvd, hs]
+    by_cases hs : cs.1.rep x.series = s <;> simp [recvd1, hs]
   | tick t =>
     have := opM_samples (fireStaleness_m cs.1 { cs.2 with now := max cs.2.now t } h).2 s
-    simpa [step, tick, recvd] using this
+    simpa [step, tick, recvd1] using this
   | flush =>
     have := opM_samples (flush_m cs.1 cs.2 h) s
-    simpa [step, recvd] using this
+    simpa [step, recvd1] using this
   | retire k =>
     have := opM_samples (retire_m cs.1 cs.2 k h) s
-    simpa [step, recvd] using this
+    simpa [step, recvd1] using this
 
 theorem runEvents_m : ∀ (evs : List (Event V)) (cs : Config V × State V), Inv cs.2 →
     ∀ s, (memb s (runEvents cs evs).2 ++ tmem (runEvents cs evs).1.2.table s).map (·.sample) ~
-      (tmem cs.2.table s).map (·.sample) ++ recvd s evs
+      (tmem cs.2.table s).map (·.sample) ++ recvd cs.1 s evs
   | [], cs, _, s => by simp [runEvents, recvd]
   | e :: rest, cs, h, s => by
     have a := step_m cs e h s
     have b := runEvents_m rest (step cs e).1 (step_ok cs e h).1 s
+    rw [step_fst] at b
     simp only [runEvents, memb_append, List.map_append, List.append_assoc] at a b ⊢
-    rw [recvd_cons]
+    simp only [recvd]
     calc (memb s (step cs e).2).map (·.sample) ++
           ((memb s (runEvents (step cs e).1 rest).2).map (·.sample) ++
             (tmem (runEvents (step cs e).1 rest).1.2.table s).map (·.sample))
         ~ (memb s (step cs e).2).map (·.sample) ++
-            ((tmem (step cs e).1.2.table s).map (·.sample) ++ recvd s rest) :=
+            ((tmem (step cs e).1.2.table s).map (·.sample) ++ recvd (cs.1.next e) s rest) :=
           b.append_left _
       _ = ((memb s (step cs e).2).map (·.sample) ++
-            (tmem (step cs e).1.2.table s).map (·.sample)) ++ recvd s rest := by simp
-      _ ~ ((tmem cs.2.table s).map (·.sample) ++ recvd s [e]) ++ recvd s rest :=
+            (tmem (step cs e).1.2.table s).map (·.sample)) ++ recvd (cs.1.next e) s rest := by
+          simp
+      _ ~ ((tmem cs.2.table s).map (·.sample) ++ recvd1 cs.1 s e) ++ recvd (cs.1.next e) s rest :=
           a.append_right _
-      _ = (tmem cs.2.table s).map (·.sample) ++ (recvd s [e] ++ recvd s rest) := by simp
+      _ = (tmem cs.2.table s).map (·.sample) ++
+            (recvd1 cs.1 s e ++ recvd (cs.1.next e) s rest) := by simp
 
 /-- **Open property 2, closed (multiset form).** Over any event stream from the initial state,
 for every series `s`, the samples carried by the members of the emitted records of `s`, plus the
-members still pending or held for `s`, are a permutation of the samples of `s` received. -/
+members still pending or held for `s`, are a permutation of the samples of `s` received. Since
+revision 7 this is per effective series: a sample is received for the representative of its id
+in the table in force, keyed by it (`recvd`); without clusters both are the sample as received. -/
 theorem member_conservation (b : Bool) (cfg : Config V) (evs : List (Event V)) (s : UInt64) :
     let r := runEvents (cfg, State.init b) evs
-    (memb s r.2 ++ tmem r.1.2.table s).map (·.sample) ~ recvd s evs := by
+    (memb s r.2 ++ tmem r.1.2.table s).map (·.sample) ~ recvd cfg s evs := by
   have := runEvents_m evs (cfg, State.init b) (init_inv b) s
   simpa [tmem, State.init] using this
 
@@ -573,7 +598,7 @@ multiset) the samples of that series received: every sample reaches exactly one 
 unchanged. -/
 theorem members_after_flush (b : Bool) (cfg : Config V) (evs : List (Event V)) (s : UInt64) :
     (memb s (runEvents (cfg, State.init b) (evs ++ [.flush])).2).map (·.sample) ~
-      recvd s evs := by
+      recvd cfg s evs := by
   have hc := member_conservation b cfg (evs ++ [.flush]) s
   simp only at hc
   have hinv := (runEvents_ok evs (cfg, State.init b) (init_inv b)).1
@@ -581,7 +606,7 @@ theorem members_after_flush (b : Bool) (cfg : Config V) (evs : List (Event V)) (
     rw [runEvents_append]
     simp only [runEvents, step, List.append_nil]
     exact tmem_nil_of_pend _ (flush_ok _ _ hinv).1.1 s ((flush_ok _ _ hinv).2 s)
-  rw [hz, List.append_nil, recvd_append] at hc
-  simpa [recvd] using hc
+  rw [hz, List.append_nil, recvd_append_flush] at hc
+  exact hc
 
 end Plausibility

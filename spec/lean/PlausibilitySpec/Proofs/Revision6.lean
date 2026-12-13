@@ -249,42 +249,85 @@ theorem fireStaleness_none (cfg : Config V) (st : State V) (k : UInt64)
       · exact h
     · exact h
 
-/-- A sample for a series with no state (never seen, or retired) either is passed `UNCHECKED`
-at the cardinality cap, leaving no state, or creates a **fresh** series: the state it leaves is
-`processSeries` applied to `initSeries` for the configuration resolved for this sample. Nothing
-of a retired series' state (last value, sequence number, epoch, counts, rung) survives. -/
+/-- `clusterRetire` (revision 7) only ever removes the state of the sample's own id. -/
+theorem clusterRetire_table (cfg : Config V) (st : State V) (smp : Sample V) (k : UInt64) :
+    (clusterRetire cfg st smp).1.table[k]? =
+      if cfg.rep smp.series ≠ smp.series ∧ smp.series = k then none else st.table[k]? := by
+  unfold clusterRetire
+  split
+  · rename_i h; simp [h]
+  · rename_i h; rw [retire_table]; simp [h]
+
+/-- A sample whose effective series (revision 7: the representative of its id) has no state
+(never seen, or retired) either is passed `UNCHECKED` at the cardinality cap, leaving no state,
+or creates a **fresh** series: the state it leaves is `processSeries` applied to `initSeries` for
+the configuration resolved for the keyed sample. Nothing of a retired series' state (last value,
+sequence number, epoch, counts, rung) survives. Without clusters the effective series is the
+sample's own (`keyed_of_noClusters`). -/
 theorem observe_fresh (cfg : Config V) (st : State V) (smp : Sample V)
-    (h : st.table[smp.series]? = none) :
-    (observe cfg st smp).1.table[smp.series]? = none ∨
-      ∃ now gc, (observe cfg st smp).1.table[smp.series]? =
-        some (processSeries cfg (cfg.resolve smp.series smp.cls) now gc smp
-          (initSeries (cfg.resolve smp.series smp.cls) now)).ss := by
+    (h : st.table[cfg.rep smp.series]? = none) :
+    (observe cfg st smp).1.table[cfg.rep smp.series]? = none ∨
+      ∃ now gc, (observe cfg st smp).1.table[cfg.rep smp.series]? =
+        some (processSeries cfg (cfg.resolve (cfg.rep smp.series) smp.cls) now gc
+          (smp.keyed cfg) (initSeries (cfg.resolve (cfg.rep smp.series) smp.cls) now)).ss := by
   unfold observe
   dsimp only
-  have h0 := fireStaleness_none cfg { st with now := max st.now smp.arrivalNs } smp.series h
+  have h0 := fireStaleness_none cfg { st with now := max st.now smp.arrivalNs }
+    (cfg.rep smp.series) h
   generalize fireStaleness cfg { st with now := max st.now smp.arrivalNs } = r at h0 ⊢
-  rw [h0]
+  have h1 : (clusterRetire cfg r.1 smp).1.table[cfg.rep smp.series]? = none := by
+    rw [clusterRetire_table]; split
+    · rfl
+    · exact h0
+  generalize clusterRetire cfg r.1 smp = r1 at h1 ⊢
+  unfold observeRest
+  have hk : (smp.keyed cfg).series = cfg.rep smp.series := rfl
+  rw [hk, h1]
   dsimp only
   split
-  · left; exact h0
+  · left; exact h1
   · right
-    refine ⟨r.1.now, (rollGlobal cfg r.1).globalWindowCount, ?_⟩
+    refine ⟨r1.1.now, (rollGlobal cfg r1.1).globalWindowCount, ?_⟩
     unfold observeSeries
     dsimp only
     rw [getElem?_insert_eq]
-    have : (rollGlobal cfg r.1).now = r.1.now := by
+    have : (rollGlobal cfg r1.1).now = r1.1.now := by
       unfold rollGlobal; dsimp only; split <;> rfl
-    simp [this]
+    have hc : (smp.keyed cfg).cls = smp.cls := rfl
+    simp [this, hk, hc]
 
-/-- **Retire then reuse (2.2a).** After `retire k`, the next sample for `k` is checked as a
-new series: it is passed `UNCHECKED` at the cap or starts from `initSeries`. -/
+/-- **Retire then reuse (2.2a).** After `retire` of a sample's effective series `k`, the next
+sample for `k` (revision 7: or for any member of its cluster) is checked as a new series: it is
+passed `UNCHECKED` at the cap or starts from `initSeries`. -/
 theorem retire_then_fresh (cfg cfg' : Config V) (st : State V) (smp : Sample V) :
-    let st1 := (retire cfg st smp.series).1
-    (observe cfg' st1 smp).1.table[smp.series]? = none ∨
-      ∃ now gc, (observe cfg' st1 smp).1.table[smp.series]? =
-        some (processSeries cfg' (cfg'.resolve smp.series smp.cls) now gc smp
-          (initSeries (cfg'.resolve smp.series smp.cls) now)).ss :=
+    let st1 := (retire cfg st (cfg'.rep smp.series)).1
+    (observe cfg' st1 smp).1.table[cfg'.rep smp.series]? = none ∨
+      ∃ now gc, (observe cfg' st1 smp).1.table[cfg'.rep smp.series]? =
+        some (processSeries cfg' (cfg'.resolve (cfg'.rep smp.series) smp.cls) now gc
+          (smp.keyed cfg') (initSeries (cfg'.resolve (cfg'.rep smp.series) smp.cls) now)).ss :=
   observe_fresh cfg' _ smp (by rw [retire_table]; simp)
+
+/-- Revision 7, lazy retire: after a sample whose id `s` has another representative in the table
+in force, `s` itself holds no state; whatever it held was emitted (`clusterRetire_ok`). -/
+theorem observe_member_retired (cfg : Config V) (st : State V) (smp : Sample V)
+    (h : cfg.rep smp.series ≠ smp.series) :
+    (observe cfg st smp).1.table[smp.series]? = none := by
+  unfold observe
+  dsimp only
+  generalize fireStaleness cfg { st with now := max st.now smp.arrivalNs } = r
+  have h1 : (clusterRetire cfg r.1 smp).1.table[smp.series]? = none := by
+    rw [clusterRetire_table]; simp [h]
+  generalize clusterRetire cfg r.1 smp = r1 at h1 ⊢
+  unfold observeRest
+  have hk : (smp.keyed cfg).series = cfg.rep smp.series := rfl
+  rw [hk]
+  split
+  · split
+    · exact h1
+    · unfold observeSeries; dsimp only
+      rw [getElem?_insert_eq]; simp [hk, h, h1, rollGlobal_table]
+  · unfold observeSeries; dsimp only
+    rw [getElem?_insert_eq]; simp [hk, h, h1, rollGlobal_table]
 
 /-- After `retire k` in any stream, nothing is pending for `k` and its state is gone. -/
 theorem retire_frees (b : Bool) (cfg : Config V) (evs : List (Event V)) (k : UInt64) :

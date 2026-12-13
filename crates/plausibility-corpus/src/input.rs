@@ -143,9 +143,10 @@ pub struct ThresholdTable {
     /// sample's `class` when the series has no entry of its own.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub classes: BTreeMap<ClassId, SeriesOverride>,
-    /// Extension (docs/spec/cold-path.md): template cluster id per log
-    /// series, published by the cold path for the host's template stage.
-    /// The hot-path core ignores it.
+    /// Template cluster id per series (hot-path.md section 2.2b, revision 7),
+    /// published by the cold path (docs/spec/cold-path.md): the hot path
+    /// processes every member of a cluster as its representative, the
+    /// smallest series id of the cluster.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub clusters: BTreeMap<SeriesId, u32>,
 }

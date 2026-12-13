@@ -12,7 +12,9 @@
 // Series capacity. The filter is built with a fixed capacity, and behaves
 // identically to an unbounded table under the cap rule as long as the
 // capacity is at least min(distinct series, largest max_series) of the
-// stream. With a file, a pre-scan that keeps only series ids gives exactly
+// stream, where the distinct series include every id a table maps to a
+// template cluster (revision 7: representatives need not be sample ids).
+// With a file, a pre-scan that keeps only series ids gives exactly
 // that. With stdin, up to 65 536 records of a stream are held back to find
 // it (enough for any differential-test stream); a longer stream is built
 // with the largest max_series seen so far, at least 1M (the default), and
@@ -70,6 +72,15 @@ func (z *sizer) add(ev *corpus.Event) {
 	switch ev.Kind {
 	case corpus.EvConfig:
 		z.maxSeries = max(z.maxSeries, ev.Spec.MaxSeries)
+		// Revision 7: a sample is kept under its cluster representative, which
+		// need not appear as a sample id itself; every representative is a
+		// key of some table's clusters.
+		for id := range ev.Spec.Clusters {
+			if z.distinct == nil {
+				z.distinct = map[uint64]struct{}{}
+			}
+			z.distinct[id] = struct{}{}
+		}
 	case corpus.EvSample:
 		if z.distinct == nil {
 			z.distinct = map[uint64]struct{}{}

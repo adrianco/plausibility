@@ -267,6 +267,24 @@ func ParseConfig(line []byte) (core.TableSpec, error) {
 			spec.Classes[uint32(id)] = e
 		}
 	}
+	if v, ok := o["clusters"]; ok {
+		var m map[string]json.RawMessage
+		if err = json.Unmarshal(v, &m); err != nil {
+			return spec, err
+		}
+		spec.Clusters = make(map[uint64]uint32, len(m))
+		for k, cv := range m {
+			id, err := strconv.ParseUint(k, 10, 64)
+			if err != nil {
+				return spec, fmt.Errorf("clusters key %q", k)
+			}
+			c, err := parseU32(cv)
+			if err != nil {
+				return spec, fmt.Errorf("cluster id: %w", err)
+			}
+			spec.Clusters[id] = c
+		}
+	}
 	if v, ok := o["series"]; ok {
 		var m map[string]map[string]json.RawMessage
 		if err = json.Unmarshal(v, &m); err != nil {

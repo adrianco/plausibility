@@ -180,7 +180,9 @@ The fixes were found on seeds 1 to 5 and carry over to seeds 6 to 10. Held-out s
 
 ## Template clustering
 
-Novel log templates are embedded once (token unigrams and bigrams plus character trigrams, feature-hashed to 256 dimensions, L2-normalised) and searched in a `ruvector-core` `VectorDB`. A template within cosine distance 0.5 (measured: near-duplicates 0.16 to 0.33, distinct templates 0.97 to 1.14) of an existing one joins its cluster; otherwise it starts a new cluster. Cluster ids are published in the threshold table as an optional `clusters` map from series id to cluster id. The hot-path core ignores this field (the spec has no use for it yet); it is for the host's template stage, which re-keys log series of one cluster to one series, so that a flood of near-duplicates is deduplicated as one template. Making the core itself group by cluster would be a hot-path change (Lean, Rust and Go together) and is not done.
+Novel log templates are embedded once (token unigrams and bigrams plus character trigrams, feature-hashed to 256 dimensions, L2-normalised) and searched in a `ruvector-core` `VectorDB`. A template within cosine distance 0.5 (measured: near-duplicates 0.16 to 0.33, distinct templates 0.97 to 1.14) of an existing one joins its cluster; otherwise it starts a new cluster. Cluster ids are published in the threshold table as an optional `clusters` map from series id to cluster id. Since hot-path.md revision 7 (section 2.2b, ADR 20) the hot path itself treats the whole cluster as one template: every series of a cluster is processed as its representative, the smallest series id of the cluster, so a flood of near-duplicates meets one budget and one spike ladder and is deduplicated, summarised or sampled as one series. Output records carry the representative's id. State a member held before it joined (or from when it was the representative) is retired, exactly as `retire`, on its next sample. Lean, Rust and Go implement this identically (golden fixture `clusters-flood`).
+
+The published cluster id is scoped to one source: the cold path numbers clusters per (zone, component, template cluster), so near-duplicate templates are merged only among the log series of one component in one zone. An unscoped template cluster would merge, for example, the same `upstream timeout` template logged by every component in every zone into one hot-path series, hiding a zone that stopped logging and making the merged rate look too rapid. `inspect` still reports the unscoped template cluster per series. The simulator's two log templates per component are distinct, so in the existing scenarios no two series share a published cluster and no hot-path record changes.
 
 ## Wiring
 
@@ -223,7 +225,7 @@ Nothing new is needed in the hot path: when a table declares `cold_enabled`, a s
 
 ## Formats extensions
 
-- Threshold table: optional `clusters` (`{"<series id>": <cluster id>}`), omitted when empty.
+- Threshold table: optional `clusters` (`{"<series id>": <cluster id>}`), omitted when empty; a hot-path field since revision 7 (formats.md).
 - Truth: `{"kind":"attrs","series":["…"],"at_ns":…,"attrs":{"agent_version":"1.9.0",…}}`, written by the simulator when an injection changes a series' agent, schema or unit attributes, and again when it ends.
 
 ## Results (5 seeds each, `plausibility-cold assess --seeds 1-5`)

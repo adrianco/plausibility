@@ -282,7 +282,9 @@ impl Filter {
         self.core.capacity
     }
 
-    /// Process one sample (section 5).
+    /// Process one sample (section 5). A sample of a series the table maps to
+    /// a template cluster is processed, and its records keyed, as the
+    /// cluster's representative (section 2.2b, revision 7).
     #[inline]
     pub fn observe<S: Sink + ?Sized>(&mut self, s: &Sample, out: &mut S) {
         self.core.observe(&self.table, s, out)
@@ -485,6 +487,21 @@ impl Core {
         self.now = self.now.max(s.arrival_ns);
         let now = self.now;
         self.fire_stale(t, out);
+        // Step 1a (revision 7, section 2.2b): the sample is processed as its
+        // effective series, the representative of its template cluster. State
+        // its own id still holds (from before it joined the cluster, or from
+        // when it was the representative) is retired first, exactly as `retire`.
+        let keyed;
+        let s = {
+            let e = t.rep(s.series);
+            if e != s.series {
+                self.retire(t, s.series, out);
+                keyed = Sample { series: e, ..*s };
+                &keyed
+            } else {
+                s
+            }
+        };
         // A decreasing arrival time is treated as equal to the previous one.
         let arrival = now;
         let lag = arrival.saturating_sub(s.event_ns);

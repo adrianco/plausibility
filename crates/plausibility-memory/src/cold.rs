@@ -257,6 +257,13 @@ pub struct ColdPath {
     peers: HashMap<Sid, Vec<Sid>>,
     triads: Option<Vec<(Sid, Sid, Sid)>>,
     pub(crate) clusters: BTreeMap<SeriesId, u32>,
+    /// Cluster ids published in the threshold table, one per (zone,
+    /// component, template cluster): the hot path merges the series of one
+    /// published cluster into one (hot-path.md section 2.2b), so
+    /// near-duplicate templates are merged only within one source, never
+    /// across zones or components.
+    hot_clusters: BTreeMap<SeriesId, u32>,
+    scoped_clusters: HashMap<(String, String, u32), u32>,
     base: Option<ThresholdTable>,
     base_changed: bool,
     pub(crate) version: u16,
@@ -287,6 +294,8 @@ impl ColdPath {
             peers: HashMap::new(),
             triads: None,
             clusters: BTreeMap::new(),
+            hot_clusters: BTreeMap::new(),
+            scoped_clusters: HashMap::new(),
             base: None,
             base_changed: false,
             version: 0,
@@ -413,7 +422,18 @@ impl ColdPath {
             Ctx::Log { series, body } => {
                 let c = self.clusterer.assign(&body);
                 self.stats.templates += 1;
+                let (zone, component) = match self.series.get(&series) {
+                    Some(s) => (s.info.zone.clone(), s.info.component.clone()),
+                    // Unknown source: a cluster of its own.
+                    None => (format!("#{series}"), String::new()),
+                };
+                let next = self.scoped_clusters.len() as u32 + 1;
+                let id = *self
+                    .scoped_clusters
+                    .entry((zone, component, c))
+                    .or_insert(next);
                 self.clusters.insert(SeriesId(series), c);
+                self.hot_clusters.insert(SeriesId(series), id);
             }
             Ctx::SeriesEnd { series } => self.end_series(series),
             Ctx::Control {
@@ -1063,7 +1083,7 @@ impl ColdPath {
             o.cold_valid_until_ns = Some(until);
             t.series.insert(SeriesId(id), o);
         }
-        t.clusters = self.clusters.clone();
+        t.clusters = self.hot_clusters.clone();
         self.published = desired;
         self.last_pub_ns = now;
         self.base_changed = false;

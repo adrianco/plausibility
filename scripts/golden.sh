@@ -5,6 +5,12 @@
 # manifest (corpus/golden.tsv) of hashes, and the files are regenerated from
 # the deterministic simulator.
 #
+# Fixtures: corpus/fixtures/NAME.py is a deterministic generator of a
+# hand-designed input.jsonl for behaviour no simulator scenario produces (for
+# example template clusters published mid-stream, hot-path.md revision 7). Its
+# manifest row is "fixture:NAME", seed "-", and the generator's hash in the
+# scenario_sha256 column; it is checked exactly like a scenario.
+#
 #   scripts/golden.sh verify   regenerate every manifest row, check the
 #                              scenario file, input and Lean expected hashes,
 #                              check the simulator is deterministic (generates
@@ -62,10 +68,20 @@ build() {
 }
 
 # gen SCENARIO SEED DIR: simulate into DIR, twice, and fail unless both runs
-# produce identical input.jsonl and truth.jsonl.
+# produce identical input.jsonl and truth.jsonl. A "fixture:NAME" scenario
+# runs its generator twice instead.
 gen() {
   local sc=$1 seed=$2 dir=$3 twin
   rm -rf "$dir" && mkdir -p "$dir"
+  if [[ $sc == fixture:* ]]; then
+    local g=corpus/fixtures/${sc#fixture:}.py
+    python3 "$g" >"$dir/input.jsonl"
+    if ! python3 "$g" | cmp -s - "$dir/input.jsonl"; then
+      echo "FAIL $sc: fixture generator is not deterministic (two runs differ)" >&2
+      return 1
+    fi
+    return 0
+  fi
   "$SIM" run --scenario "scenarios/$sc.toml" --seed "$seed" --out "$dir" 2>/dev/null
   twin=$(mktemp -d)
   "$SIM" run --scenario "scenarios/$sc.toml" --seed "$seed" --out "$twin" 2>/dev/null
@@ -103,6 +119,16 @@ if [[ $mode == update ]]; then
       echo "updated $sc seed $seed" >&2
     done
   done
+  for f in corpus/fixtures/*.py; do
+    [[ -f $f ]] || continue
+    sc=fixture:$(basename "$f" .py)
+    d=$OUT/${sc/:/-}
+    gen "$sc" - "$d"
+    "$LEAN_BIN" "$d/input.jsonl" >"$d/expected.jsonl"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$sc" - "$(sha "$f")" "$(sha "$d/input.jsonl")" \
+      "$(sha "$d/expected.jsonl")" "$(wc -l <"$d/expected.jsonl" | tr -d ' ')" >>"$tmp"
+    echo "updated $sc" >&2
+  done
   mv "$tmp" "$MANIFEST"
   echo "wrote $MANIFEST; review with git diff before committing" >&2
   exit 0
@@ -118,6 +144,11 @@ bad() { echo "FAIL $*"; fail=1; }
 for f in scenarios/*.toml; do
   sc=$(basename "$f" .toml)
   cut -f1 "$MANIFEST" | grep -qx "$sc" || bad "$sc: scenario has no manifest row (run update)"
+done
+for f in corpus/fixtures/*.py; do
+  [[ -f $f ]] || continue
+  sc=fixture:$(basename "$f" .py)
+  cut -f1 "$MANIFEST" | grep -qx "$sc" || bad "$sc: fixture has no manifest row (run update)"
 done
 
 # check IMPL OUTPUT EXPECTED_SHA LEAN_OUTPUT LABEL
@@ -142,9 +173,14 @@ while IFS=$'\t' read -r sc seed sc_sha in_sha exp_sha records; do
   n=$((n + 1))
   label="$sc seed $seed"
   f=scenarios/$sc.toml
+  d=$OUT/$sc-$seed
+  if [[ $sc == fixture:* ]]; then
+    label=$sc
+    f=corpus/fixtures/${sc#fixture:}.py
+    d=$OUT/${sc/:/-}
+  fi
   if [[ ! -f $f ]]; then bad "$label: scenario file missing"; continue; fi
   [[ $(sha "$f") == "$sc_sha" ]] || bad "$label: scenario file changed since the manifest (run update)"
-  d=$OUT/$sc-$seed
   gen "$sc" "$seed" "$d" || { fail=1; continue; }
   inp=ok
   [[ $(sha "$d/input.jsonl") == "$in_sha" ]] || { bad "$label: input.jsonl hash differs from manifest"; inp=FAIL; }

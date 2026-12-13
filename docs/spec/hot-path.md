@@ -1,6 +1,6 @@
 # Hot-path specification
 
-Version 1 · 10 December 2026 (revision 6: see changelog at the end)
+Version 1 · 12 December 2026 (revision 7: see changelog at the end)
 
 This is the normative definition of the plausibility filter's hot path. The Lean model in `spec/lean`, the Rust crate `plausibility-core` and the Go package `go/core` implement it, and must produce identical output records for every input stream. Where this document and an implementation disagree, the implementation is wrong; where this document and the Lean model disagree, the Lean model is the tie-breaker and this document is fixed.
 
@@ -37,6 +37,14 @@ Arrival times passed to the filter MUST be non-decreasing; the filter is driven 
 
 `retire(series)` ends a series that the host knows has gone (a pod replaced, a scale-in, a target removed from discovery). It flushes the series' pending record and held run (section 7.5), then deletes its state and its staleness entry, freeing its slot. It emits no `Missing` record. A later sample for the same id creates a new series. Retiring an unknown series does nothing.
 
+### 2.2b Template clusters
+
+The threshold table MAY map series ids to template cluster ids (`u32`), published by the cold path when it finds near-duplicate log or alert templates (docs/spec/cold-path.md, Template clustering). Every series of a cluster is processed as one series, its **representative**: for a series `s` that the table in force maps to cluster `c`, `rep(s)` is the smallest series id `t` with `clusters[t] = c` in that table. A series the table does not map is its own representative, `rep(s) = s`. The **effective series id** of a sample is `rep(sample.series)`, computed with the table in force when the sample is observed (section 5 step 1a). A flood of near-duplicate templates spread over many series therefore meets one budget, one spike ladder and one accounting.
+
+State is keyed by effective series id. When a series that holds state of its own (from before it joined a cluster, or from when it was the representative and a smaller id has since joined) next has a sample whose effective id is another series, that state is retired first, exactly as `retire(series)` (2.2a): pending record and held run flushed, state and staleness entry deleted, no `Missing` record. Until then the state stays, ages and can fire staleness like any other. `retire(s)` and staleness act on state keys as before; retiring a member that holds no state does nothing, retiring a representative ends the cluster's state.
+
+Implementations precompute the series-to-representative map when the table is built, so that the lookup on the hot path is constant time and allocation-free. A table with no clusters behaves exactly as revision 6.
+
 ### 2.3 Series configuration
 
 Configuration is resolved for each sample, most specific first: the table's per-series entry for the series id, else the class entry for the sample's `class`, else the table's default. Each entry overrides only the fields it names, on top of the default. A `class` with no entry uses the default. Classes let a host configure new series (from metric-name and attribute rules it owns) without republishing the table. The table is immutable once published and carries a `u16` version.
@@ -60,6 +68,8 @@ Configuration is resolved for each sample, most specific first: the table's per-
 Note on `max_step`: the subtraction `v - last` is an IEEE operation, which is deterministic across conforming implementations; it is the only value arithmetic in the checks.
 
 The table also holds global settings: `max_series` (cardinality cap, default 1 048 576) and `global_budget` (samples per window across all series, default `u32::MAX`, meaning off). The global window length is the default configuration's `window_ns`.
+
+**Clusters.** The table's optional `clusters` map (2.2b) holds a `u32` cluster id per series id. A cluster id outside the `u32` range is malformed input, like any other out-of-range field (formats.md); it is not a validation rule.
 
 **Validation.** A table is invalid if any resolved series configuration has `window_ns <= 0`, `expected_interval_ns <= 0`, `sample_keep == 0`, `budget == 0`, `min`, `max` or `max_step` NaN, or `min > max`, or if `max_series == 0`. An invalid initial table is a construction error. A table published later that is invalid, or whose `threshold_version` is not greater than the current one, is rejected: the current table stays in force and a `rejected_tables` counter increments.
 
@@ -98,7 +108,7 @@ The smoothing shift is `s = 3` for both EWMAs.
 
 ## 4. Outputs
 
-Every call returns zero or more output records, in a defined order. Each record carries a verdict (section 8).
+Every call returns zero or more output records, in a defined order. Each record carries a verdict (section 8). Every record carries the series id of the state it was built from: for a sample, its effective series id (2.2b).
 
 | Record | Fields | Emitted when |
 | --- | --- | --- |
@@ -109,7 +119,7 @@ Every call returns zero or more output records, in a defined order. Each record 
 
 `count` in `Run` and `Summary` is the number of samples the record stands for; its verdict `suppressed` is `count - 1`. A `Sample` record's `suppressed` is `held_suppressed`, the number of samples dropped at the sample rung since the last record that accounted for them (zero except at the sample rung). A `Missing` record stands for no sample and has `suppressed = 0`.
 
-A `Sample` record echoes the sample's fields as received, including its original `arrival_ns` even if that was earlier than `now` (section 2.1).
+A `Sample` record echoes the sample's fields as received, including its original `arrival_ns` even if that was earlier than `now` (section 2.1), except `series`, which is the sample's effective series id (2.2b; the id received when the table does not map it).
 
 **Held run.** Samples dropped at the sample rung are accounted for by a `Run` record with `action = sample`, `rung = sample`, `count = held_suppressed`, `value = held_value` (the last dropped sample's value), `first_ns`/`last_ns` = `held_first_ns`/`held_last_ns` (arrival times of the first and last dropped samples), `lag_ms = held_lag_ms` (the last dropped sample's), and flags `held_flags | SUMMARISED`. It is emitted when the series leaves the sample rung, when it fires as missing, and on `flush()`, and it resets `held_suppressed`, `held_flags` to 0.
 
@@ -117,14 +127,15 @@ A `Sample` record echoes the sample's fields as received, including its original
 
 **Rung.** Every record carries the rung at which it was built (for `Run` and `Summary`, the rung when the pending record was created); a `Missing` record carries the series' current rung. A `Run` built at the sample rung (the held run) has `action = sample`; any other `Run` has `action = dedup`.
 
-**Accounting invariant.** Over any input, for each series, the sum over its emitted `Sample`, `Run` and `Summary` records of `1 + suppressed` equals the number of samples received for it, once all pending runs and summaries are flushed (section 7.5). Samples dropped at the sample rung and not yet accounted for are reported by the next kept `Sample` for that series or by a held run.
+**Accounting invariant.** Over any input, for each effective series id, the sum over its emitted `Sample`, `Run` and `Summary` records of `1 + suppressed` equals the number of samples received for it, once all pending runs and summaries are flushed (section 7.5). A sample is received for its effective series id under the table in force when it arrives (2.2b); without clusters that is the id it carries. Samples dropped at the sample rung and not yet accounted for are reported by the next kept `Sample` for that series or by a held run.
 
 ## 5. Per-sample procedure
 
 `observe(sample)`:
 
 1. `now = max(now, arrival_ns)`. Fire staleness for all series with `deadline_ns <= now` (section 6.1). Their `Missing` records come first in the output.
-2. Look up the series. If absent and `series_count >= max_series`, emit `Sample` with only `UNCHECKED` set and `action = pass`, `overflow_series += 1`, and stop. Such samples are not counted in the global window. If absent otherwise, create it.
+1a. Let `e = rep(sample.series)` in the table in force (2.2b). If `e != sample.series` and state exists for `sample.series`, retire it exactly as `retire(sample.series)` (2.2a); its records follow the `Missing` records of step 1 and precede this sample's. From here on the sample is processed in every respect as a sample of series `e`: configuration resolution (the per-series entry of `e`, else the class entry for the sample's `class`, else the default), state, checks, spike ladder, cold-path bits of `e`'s entry, and the cap check.
+2. Look up the series (the effective series `e`). If absent and `series_count >= max_series`, emit `Sample` with only `UNCHECKED` set and `action = pass`, `overflow_series += 1`, and stop. Such samples are not counted in the global window. If absent otherwise, create it.
 3. Compute flags (section 6.2 to 6.7) against the state **before** this sample.
 4. Update state (section 6.8).
 5. Apply the spike ladder (section 7), which decides which records to emit.
@@ -321,7 +332,7 @@ Penalties are uncalibrated in version 1; calibration is an open question in DESI
 
 The Lean model proves, and the differential tests check, the following:
 
-1. **Accounting.** The invariant in section 4.
+1. **Accounting.** The invariant in section 4 (per effective series id, revision 7).
 2. **Fail-open.** Every sample contributes to exactly one emitted record's `1 + suppressed`, or to `held_suppressed`; none is lost.
 3. **Determinism.** Output is a function of the input sequence and the threshold table.
 4. **Flag soundness and completeness.** Each hot-path flag is set if and only if its condition in section 6 holds.
@@ -335,3 +346,4 @@ The Lean model proves, and the differential tests check, the following:
 - **Revision 4 (10 December 2026).** NaN bounds are invalid; the held run is emitted early rather than let `held_suppressed` saturate; action and rung of `Run` and `Missing` records, and window-length changes on table replacement, are stated.
 - **Revision 5 (10 December 2026).** From the Rust implementation, each matched against the Lean model: effective arrival time used everywhere except the echoed sample; duplicate rule independent of `seq`; `sample_counter` reset on any entry to the sample rung and wraps; pass/annotate uses final flags including cold bits; runs and summaries flush before `count` saturates; rung byte encoding; cap-overflow samples carry no cold bits; capacity versus `max_series`.
 - **Revision 6 (10 December 2026).** From the messy-clean simulation (restarts, pod churn, scaling): counter epochs (`start_ns`) so a declared restart resets counters and sequence numbers without `OVERFLOW` or `OUT_OF_ORDER`, and samples from an older epoch are out of order; `retire` frees a series without a `Missing` record (fixes state leaking under pod churn until the cap); configuration classes resolve config for new series without republishing the table.
+- **Revision 7 (12 December 2026).** Acceptance criterion 15: template clusters return to the hot path (2.2b). The table's optional `clusters` map (until now ignored by the core) makes every series of a cluster one series, its representative (the smallest member id): a new step 1a in section 5 computes the effective series id and lazily retires state the received id still holds; records carry the effective series id, the echoed `Sample` included; the accounting invariant (section 4, property 1) is per effective series id. Tables without clusters behave exactly as revision 6.

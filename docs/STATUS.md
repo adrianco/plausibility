@@ -1,6 +1,6 @@
 # Status and handoff
 
-10 December 2026 · written for moving development to a new machine after two host crashes; updated 11 December 2026 after milestones 5 to 8, and 12 December 2026 after the incident scenarios and cold-path false-positive work (ADR 19)
+10 December 2026 · written for moving development to a new machine after two host crashes; updated 11 December 2026 after milestones 5 to 8, and 12 December 2026 after the incident scenarios, cold-path false-positive work (ADR 19) and criterion 15 (spec revision 7, ADR 20)
 
 Everything below is committed and pushed. `main` and `mission/plausibility` point at the same commit. Nothing was lost in the crashes: uncommitted agent work was recovered and committed, marked WIP where it was not verified.
 
@@ -8,10 +8,10 @@ Everything below is committed and pushed. `main` and `mission/plausibility` poin
 
 | Milestone | State |
 | --- | --- |
-| M0 Product definition | Done: PRFAQ, acceptance criteria, ADRs 1 to 16 (now 19), hot-path spec (revision 6), formats spec |
+| M0 Product definition | Done: PRFAQ, acceptance criteria, ADRs 1 to 20, hot-path spec (revision 7), formats spec |
 | M1 Simulator | Done: 23 scenarios; golden corpus as a hash manifest (`corpus/golden.tsv`, `scripts/golden.sh`, ADR 4 amendment), verified in CI on Linux |
 | M2 Rust reference core | Done: 69 Kani harnesses (capacity 1), loom, 41 ns mean / 83 ns p99 at 100k series, 0 allocations |
-| M2 Lean model and proofs | Done to revision 6, proofs audited and extended for epochs, retire and classes. 10-million-stream three-way campaign complete (Lean = Rust = Go, 0 divergences, 4.86 billion records, 11 December 2026) |
+| M2 Lean model and proofs | Done to revision 7, proofs audited and extended for epochs, retire, classes and template clusters. 10-million-stream three-way campaign complete (Lean = Rust = Go, 0 divergences, 4.86 billion records, 11 December 2026) |
 | M3 Go port and Collector processor | Done: matches Lean on the golden corpus and 10 million random streams; ocb Collector smoke test; 0 allocations per sample; 128 to 139 ns p99 at 100k series on a quiet machine |
 | M4 Visualisation | Done for all four layers (hot, cold, control, model), live, replay and export (criterion 27). Demo live at https://adrianco.github.io/plausibility/zone-failure-demo.html |
 | M5 Cold path on ruVector | Done: `plausibility-memory`; hazards 2 (80%), 4 cross-signal (100%), 9 (100%) over 5 seeds; cold-path-down fail-open tested; restart gaps explained (`docs/spec/cold-path.md`) |
@@ -22,6 +22,7 @@ Everything below is committed and pushed. `main` and `mission/plausibility` poin
 | Basic simulation (ADR 17, issue #2) | Done 12 December 2026: `plausibility-basic` runs 14 cases (clean, hazards 1 to 10, canary, stuck after relabel, planned drain) through the production loop and records traces with `inspect` snapshots of the hot path and the ruVector-backed cold path; `docs/index.html` replays them and is the site's front page. All cases behave as expected except the planned drain (issue #1). New cold-path stuck-at check (`stuck.rs`) |
 | Absent rules and planned drains (issue #1, ADR 18) | Done: generated `absent()` and drain rules (`deploy/prometheus/rules`, `plausibility-control rules`), promtool tests on `never-appears`, `planned-drain`, `forgotten-drain` (`deploy/check.sh --rules-only`); cold-path drain windows, gauges and forgotten-drain monitor; processor staleness markers on `MISSING` |
 | Incident scenarios and held-out cold path (next steps 1 and 2) | Done 12 December 2026: six scenarios from public incident reports (`scenarios/incidents/`, `docs/spec/incident-scenarios.md`), expectations committed before running; held-out seeds 6 to 10 for M5 and M6; cold-path false positives traced to their causes and mostly removed (ADR 19), detection unchanged |
+| Template clusters in the hot path (criterion 15, ADR 20) | Done 12 December 2026: spec revision 7. The table's `clusters` map makes every series of a cluster one series, its representative (smallest member id), in Lean, Rust and Go; lazy retire of a member's own state; accounting per effective series id. Tables without clusters behave exactly as revision 6 (the 26 golden runs are byte-identical). New golden fixture `fixture:clusters-flood`. The cold path publishes cluster ids scoped per zone and component. The Kani `obs_glue_*` harnesses were changed to reach the lazy retire and have not been re-run |
 | ruVector fork and PRs | Fork `adrianco/RuVector`; eleven draft PRs, none reviewed or merged yet, CI awaiting maintainer approval: ruvnet/RuVector#1574 (CUSUM), #1575 (quantile sketch), #1576 (prime-radiant deadlock), #1577 (sona features), #1578 (sona pattern bound), #1579 (gate decision reasons), #1580 (TileZero key and clock), #1581 (n-gram embedding), #1587 (replay recomputes decisions), #1588 (per-action evidence), #1589 (`ruvector-drain`); see ADR 16 status |
 
 ## Verified results
@@ -30,7 +31,7 @@ Measured on the new machine (M5 Pro, 18 cores, 64 GB, macOS arm64) on 10 and 11 
 
 **Conformance (criteria 8, 10, 34).**
 
-- Golden corpus: 23 scenarios, seed 1, as a hash manifest (`corpus/golden.tsv`); `scripts/golden.sh verify` regenerates every input, checks the simulator is deterministic, and checks Lean, Rust and Go byte for byte. Passes locally and in CI on Linux (`.github/workflows/conformance.yml`).
+- Golden corpus: 26 scenario runs, seed 1, plus the hand-designed fixture `clusters-flood` (template clusters published mid-stream, `corpus/fixtures/`), as a hash manifest (`corpus/golden.tsv`); `scripts/golden.sh verify` regenerates every input, checks the simulator is deterministic, and checks Lean, Rust and Go byte for byte. Passes locally and in CI on Linux (`.github/workflows/conformance.yml`).
 - Random streams: two complete 10-million-stream three-way campaigns, 0 divergences each (`spec/lean/campaign.log`): seed 8000001 (4.86 billion records, Go before the bounded timer heap) and seed 11000001 (4.86 billion records, current Go). Plus 100 000 to 200 000-stream checks after each merge that touched the hot path.
 - The Collector processor, replayed through OTLP, matches Lean on every sample verdict of all 19 original scenarios; the Prometheus per-flag counts equal the reference on 9 scenarios (`deploy/check.sh`).
 
@@ -58,7 +59,7 @@ Under heavy load (other builds running) Go `observe` p99 reached 1.7 to 3.6 µs,
 
 **Proofs (criteria 33, 35, 36).**
 
-- Lean: all properties in `spec/lean/README.md` proved with no `sorry`, audited at revision 6 and extended for counter epochs, retire and classes (`Proofs/Revision6.lean`). Formerly open properties now proved: staleness firing order, index = reference over any stream (`Proofs/Staleness.lean`); member conservation as a multiset (`Proofs/Members.lean`); series count bound, valid-table installation, held state zero outside the sample rung (`Proofs/Bounds.lean`); `satMul`, `ewma3`, `floorTo`, `lagMs` against their `Int` references (`Proofs/Arith.lean`). 64 theorems axiom-checked (`propext`, `Classical.choice`, `Quot.sound`). Open: decimal conversion and the JSON codec (tested).
+- Lean: all properties in `spec/lean/README.md` proved with no `sorry`, audited at revision 7 and extended for counter epochs, retire, classes and template clusters (`Proofs/Revision6.lean`; accounting and member conservation are per effective series id since revision 7, with `accounting_raw` giving the revision 6 statement when no table has clusters). Formerly open properties now proved: staleness firing order, index = reference over any stream (`Proofs/Staleness.lean`); member conservation as a multiset (`Proofs/Members.lean`); series count bound, valid-table installation, held state zero outside the sample rung (`Proofs/Bounds.lean`); `satMul`, `ewma3`, `floorTo`, `lagMs` against their `Int` references (`Proofs/Arith.lean`). 69 theorems axiom-checked (`propext`, `Classical.choice`, `Quot.sound`). Open: decimal conversion and the JSON codec (tested).
 - Kani: 69 harnesses verify, each alone under 8 GB and 10 minutes, covering `observe` (glue and each phase), `tick`, `flush`, `retire`, `publish` and the components, from a checked invariant at capacity 1 over ten state shapes (`src/filter_kani.rs` header). Not covered: capacity 2 or more (collisions, multi-timer sweeps, multi-series flush sort), lookup with two or more table entries (killed at 8 GB), sketch sortedness (checked by differential testing). NaN from `+inf + -inf` in summary sums is spec-defined IEEE behaviour, not a panic.
 - loom: threshold-table swap passes; it found a use-after-free in the first version.
 
@@ -73,6 +74,7 @@ Each revision came from an independent reader of the spec finding a problem befo
 | 4 | Lean model | NaN bounds invalid; held count never saturates |
 | 5 | Rust core | Nine clarifications, each checked against Lean |
 | 6 | `messy-clean` simulation | Counter epochs (`start_ns`), `retire` (fixes state leaking under pod churn), configuration classes |
+| 7 | Criterion 15 | Template clusters: series of one cluster are processed as their representative (ADR 20) |
 
 ## Setting up the new machine
 
@@ -168,7 +170,7 @@ Milestones 1 to 8 are done to the acceptance criteria with the caveats above. Re
 3. ~~**Processor retention** shorter than a gap loses the `MISSING` flag (8 against 10 on single-missing in Prometheus)~~ Done 12 December 2026: the Missing records were emitted; the returning samples of the two series silent longer than their retention (30 s) came back as new series without the flag. Retire-by-timeout now waits for the Missing record and remembers the series, so its return carries `MISSING`: 10 of 10 on single-missing replayed through the processor with retention 10 (`TestRetentionKeepsMissing`, `TestReplayRetentionMissing`), and 10 against 10 in Prometheus (`CHECK_RETENTION_FACTOR=10 deploy/check.sh single-missing`).
 4. **Kani** beyond capacity 1, and lookup with two or more table entries under the 8 GB cap.
 5. **Lean**: the one open property, decimal conversion and the JSON codec (tested against Python and by differential testing, not proved).
-6. ~~**Go cold-path client** (gRPC) for the Collector processor~~ Done 12 December 2026 (ADR 8 amendment, cold-path.md "gRPC service"): `plausibility-cold-grpc` (feature `grpc`) and the processor's `cold.endpoint` client. Over gRPC, single-zeroed gives 116 `ZEROED` records and single-coordination 695 `COORDINATION`, the same as in-process (`scripts/cold-grpc-e2e.sh`, in CI). The processor also exposes the drain gauges (`plausibility_drain_active`, `plausibility_drain_overdue`), and its logs pipeline has a client that gets template clusters (`planned-drain`, `forgotten-drain` and `zone-failure-retry-storm` in the same script). Still open: cluster ids in the hot path (a spec change across Lean, Rust and Go).
+6. ~~**Go cold-path client** (gRPC) for the Collector processor~~ Done 12 December 2026 (ADR 8 amendment, cold-path.md "gRPC service"): `plausibility-cold-grpc` (feature `grpc`) and the processor's `cold.endpoint` client. Over gRPC, single-zeroed gives 116 `ZEROED` records and single-coordination 695 `COORDINATION`, the same as in-process (`scripts/cold-grpc-e2e.sh`, in CI). The processor also exposes the drain gauges (`plausibility_drain_active`, `plausibility_drain_overdue`), and its logs pipeline has a client that gets template clusters (`planned-drain`, `forgotten-drain` and `zone-failure-retry-storm` in the same script). Cluster ids in the hot path are done too (spec revision 7, ADR 20).
 7. **ruVector**: shepherd the eight draft PRs (#1574 to #1581) and the follow-ups listed in ADR 16; move `plausibility-memory`, `-control` and `-model` from the pinned commit to merged upstream versions as they land.
 
 ## Repository map

@@ -39,11 +39,24 @@ def tpend (t : Std.HashMap UInt64 (SeriesState V)) (s : UInt64) : Nat :=
 
 def State.pend (st : State V) (s : UInt64) : Nat := tpend st.table s
 
-/-- Samples for series `s` in an event list. -/
-def received (s : UInt64) : List (Event V) → Nat
+/-- Samples received for series `s` in an event list, by the id they carry. -/
+def receivedRaw (s : UInt64) : List (Event V) → Nat
   | [] => 0
-  | .sample x :: rest => (if x.series = s then 1 else 0) + received s rest
-  | _ :: rest => received s rest
+  | .sample x :: rest => (if x.series = s then 1 else 0) + receivedRaw s rest
+  | _ :: rest => receivedRaw s rest
+
+/-- One event's contribution to `received`: a sample counts for its effective series (revision 7,
+section 2.2b), the representative of its id in the table `c` in force when it arrives. -/
+def received1 (c : Config V) (s : UInt64) : Event V → Nat
+  | .sample x => if c.rep x.series = s then 1 else 0
+  | _ => 0
+
+/-- Samples received for effective series `s` in an event list, starting with table `c` in force
+and following the tables the stream installs (`Config.next`). Without clusters this is
+`receivedRaw` (`received_eq_raw`). -/
+def received (c : Config V) (s : UInt64) : List (Event V) → Nat
+  | [] => 0
+  | e :: rest => received1 c s e + received (c.next e) s rest
 
 /-- The values of the members in arrival order (members are stored newest first). -/
 def memberValues (ms : List (Member V)) : List V := ms.reverse.map (·.sample.value)

@@ -1,6 +1,6 @@
 # PlausibilitySpec: Lean 4 model of the hot path
 
-This is the executable specification of `docs/spec/hot-path.md` (revision 6) with proofs of its
+This is the executable specification of `docs/spec/hot-path.md` (revision 7) with proofs of its
 section 10 properties. Following ADR 9 and the AWS Cedar approach, the model is the tie-breaker
 between the prose and the Rust and Go implementations. It compiles to a native binary,
 `plausibility-lean`, which produces `expected.jsonl` for the golden corpus and is the reference in
@@ -45,7 +45,7 @@ Times are native `Int64` with saturating operations. Sample lines in the formats
 | `PlausibilitySpec/Model.lean` | `observe`, `tick`, `flush`, `step` and `runEvents` as pure functions `Config → State → input → State × List Record`. Each section of the spec maps to a named function, among them `Config.valid`, `fireStaleness`, `rollWindow`, `leaveSample`, `escalate`, `setRung`, `hotFlags`, `updateState`, `ladder`, `emitSample`, `holdSample`, `emitHeld` and `processSeries`. |
 | `PlausibilitySpec/Decimal.lean` | Correctly rounded decimal-to-binary64 conversion and round-tripping output. |
 | `PlausibilitySpec/Json.lean`, `Codec.lean`, `Main.lean` | The JSON Lines reader and writer for formats.md, and the CLI. |
-| `PlausibilitySpec/Proofs/*.lean` | The proofs (see below). `Revision6.lean` holds the statements specific to revision 6 (epochs, retire, classes). `Staleness.lean`, `Members.lean` and `Bounds.lean` close the formerly open properties 1, 2, 6, 7 and 8. Proof-only helper definitions there (`observeRest`, `State.forget`, `IndexInv`) do not change the model. |
+| `PlausibilitySpec/Proofs/*.lean` | The proofs (see below). `Revision6.lean` holds the statements specific to revisions 6 and 7 (epochs, retire, classes, cluster retire). `Staleness.lean`, `Members.lean` and `Bounds.lean` close the formerly open properties 1, 2, 6, 7 and 8. Proof-only helper definitions there (`State.forget`, `IndexInv`) do not change the model. `observeRest` (cap check and `observeSeries`) and `clusterRetire` moved into `Model.lean` at revision 7, where `observe` is defined from them. |
 
 Notes on the model:
 
@@ -53,28 +53,39 @@ Notes on the model:
 - **Pass-rung Sample records.** These report and reset `held_suppressed`/`held_flags` exactly as kept samples do. By the spec both are always zero outside the sample rung, because the held run is emitted on leaving it (`held_zero_reachable` proves this for `held_suppressed`), so the output is identical. This keeps the proofs uniform.
 - **Staleness order.** `--reference-staleness` computes the due list by scanning and sorting the table. `staleness_index_eq_ref` proves that it emits the same records as the index, and `tests/run.sh` also checks that the outputs are byte-identical.
 - **Number conversion.** Lean's own `Float.ofScientific` is not correctly rounded, so decimals are converted exactly. `tests/float_check.py` compares 20,041 inputs (hard cases and random ones) bit for bit with Python's correctly rounded `float()` and finds 0 mismatches.
+- **Template clusters (revision 7, 2.2b).** `Config.rep` is defined from the table's `clusters` map directly: the smallest series id with the same cluster id, found by a fold, or the id itself when unmapped. Rust and Go precompute the same map at table build. `observe` is `fireStaleness`, then `clusterRetire` (retire the received id's own state when its representative differs), then `observeRest` on `smp.keyed cfg`, the sample with its series replaced by the representative. The codec rejects a cluster id outside `u32` as a decode error.
 - **Table validation.** This follows section 2.3, including the revision 4 rule that a NaN `min`, `max` or `max_step` is invalid. An invalid initial table makes the executable exit with an error. A later table that is invalid or not newer is rejected and counted in `rejectedTables`; the current table stays in force.
 
 ## Proof status (hot-path.md section 10)
 
-**Revision audited: 6.** Every theorem below was checked against revision 6, not only rebuilt. The main theorems quantify over every revision-6 input:
+**Revision audited: 7.** Every theorem below was checked against revision 7, not only rebuilt. The main theorems quantify over every revision-7 input, including tables with `clusters` installed, changed and dissolved mid-stream:
 
 - **Event streams.** `accounting`, `accounting_after_flush`, `no_hidden_hazards`, `summary_exact`, `held_bounded`, `staleness_index_eq_ref`, `member_conservation`, `series_bounded`, `config_valid_reachable` (from a valid initial table) and `held_zero_reachable` hold for any `List (Event V)` from the initial state, so they cover `retire` events and table replacements and rejections.
 - **Samples.** `fail_open` and `observe_ok` take any `Sample`, including any `startNs` and `cls`, and any state satisfying the invariant.
 - **Configurations.** The flag theorems take an arbitrary `SeriesConfig`, so they cover whichever entry `Config.resolve` picks for the sample (series, class or default). `accounting` and `fail_open` take an arbitrary `Config` that need not be valid.
 
-None of them assumes a hypothesis that excludes revision-6 behaviour. The flag conditions in `Spec` (FlagSoundness.lean) were re-read against hot-path.md 6.1a, 6.2 and 6.4 at revision 6.
+None of them assumes a hypothesis that excludes revision-6 or revision-7 behaviour. The flag conditions in `Spec` (FlagSoundness.lean) were re-read against hot-path.md 6.1a, 6.2 and 6.4 at revision 6.
 
 All theorems are generic over `ValueOps`, with no IEEE assumptions. `#print axioms` (in `Proofs/Axioms.lean`, printed by every build) shows that each one depends only on `propext`, `Classical.choice` and `Quot.sound` (`mkFlags_only_hot` uses only `propext` and `Quot.sound`). None uses `sorryAx`, `bv_decide` or `native_decide` (`Lean.ofReduceBool`). The source contains no `sorry`, `admit` or `axiom` declaration.
 
-In the Revision column, "≤ 4" means the theorem was first proved at revision 4 or earlier and was re-checked at revision 6.
+In the Revision column, "≤ 4" means the theorem was first proved at revision 4 or earlier and was re-checked at revisions 6 and 7.
+
+**Statements changed at revision 7.** With clusters, a sample is received for its *effective* series id (2.2b), computed with the table in force when it arrives, so the statements that count received samples changed meaning, honestly and not by weakening:
+
+- `received` (Basic.lean) is now threaded through the tables a stream installs: `received c s (e :: rest) = received1 c s e + received (c.next e) s rest`, where `received1` counts a sample `x` when `c.rep x.series = s` and `Config.next` is the table `step` leaves in force. The revision 6 count is kept as `receivedRaw`. `accounting` and `accounting_after_flush` now equal `received cfg s evs`.
+- `observe_ok` and `fail_open` add one to the accounting of `cfg.rep smp.series` (not `smp.series`) and none to others. The lazy retire inside `observe` conserves accounting (`clusterRetire_ok`).
+- `member_conservation` and `members_after_flush` compare with `recvd cfg s evs`, threaded the same way; a member is the keyed sample (`smp.keyed cfg`, the series replaced by its representative, every other field as received).
+- `observe_fresh` and `retire_then_fresh` are stated for the effective series (`retire_then_fresh` retires `cfg'.rep smp.series`).
+- `accounting_raw` recovers the revision 6 statement word for word (`= receivedRaw s evs`) for any stream in which no table, initial or installed, maps a series (`NoClusters`), through `received_eq_raw`.
 
 | # | Property | Status | Revision | Theorem (file) |
 | --- | --- | --- | --- | --- |
 | 1 | Accounting: per series, the sum over Sample/Run/Summary records (held runs included) of `1 + suppressed`, plus what is still pending (run/summary count and `held_suppressed`), equals the samples received. This holds over any event stream: samples with any epoch and class, ticks, flushes, table replacements and rejections, and `retire`. | **Proved** | ≤ 4; covers `retire` since 6 | `accounting` (Accounting.lean) |
 | 1 | After `flush()`, emitted alone equals received | **Proved** | ≤ 4, 6 | `accounting_after_flush` |
+| 1 | Revision 7: the counts above are per effective series id (`received` follows the table in force). With no clusters in any table they equal the revision 6 count of samples carrying the id. | **Proved** (new) | 7 | `accounting`, `received_eq_raw`, `accounting_raw`, `step_fst` (Accounting.lean) |
 | 2 | Fail-open: every `observe` adds exactly one to its series' accounting and none to others. This holds on every path: cap/`UNCHECKED`, staleness (pending and held runs), roll and escalation flushes, leaving the sample rung, every rung, and a new series created with the class-resolved config. `tick`, `flush` and `retire` conserve accounting. `retire` moves the retired series' pending count into emitted records, leaving 0 pending. | **Proved** | ≤ 4; `retire_ok` 6 | `fail_open`, `observe_ok`, `tick_ok`, `flush_ok`, `retire_ok` (Accounting.lean) |
 | 2a | Retire (2.2a): retiring an unknown series does nothing. Retire deletes the series' state and leaves every other series' state unchanged. It emits only that series' pending run or summary and held run, never a `Missing`. After `retire k` in any stream, `k` has no state and nothing pending. A later sample for `k` is either passed `UNCHECKED` at the cap or starts a fresh series: its state is `processSeries` over `initSeries` for the newly resolved config, so nothing of the retired state survives. | **Proved** (new) | 6 | `retire_unknown`, `retire_table`, `retire_out`, `retire_frees`, `observe_fresh`, `retire_then_fresh` (Revision6.lean) |
+| 2b | Template clusters (2.2b, revision 7): the lazy retire changes only the received id's state, and after a sample whose representative differs from its id, that id holds no state. | **Proved** (new) | 7 | `clusterRetire_table`, `observe_member_retired` (Revision6.lean) |
 | 3 | Determinism | **Proved** (trivial for a pure total function) | 6 | `determinism`, `runEvents_cons` |
 | 4 | Flag soundness and completeness: flag ∈ `hotFlags` ↔ its section 6 condition, transcribed independently as a `Prop`, for any config, pre-state and sample (`startNs` included). Covers MISSING, OVERFLOW (counter rule only when not out of order and not a counter-epoch change), CORRUPT (−inf excluded from the `min` rule), OUT_OF_ORDER (seq rule suppressed by an epoch change, old epochs out of order, duplicate rule guarded by `has_value`), TOO_RAPID, INFREQUENT and DELAYED | **Proved** | 6 (epoch terms added at 6) | `missing_iff` … `delayed_iff` (FlagSoundness.lean) |
 | 4 | …and the checks see the pre-sample state (including `last_start_ns`). The window count is the post-roll, post-increment count. `observe` attaches exactly `hotFlags`, with no other bits. | **Proved** | 6 | `checkFields_pre`, `windowCount_pre`, `processSeries_flags`, `mkFlags_only_hot` |
@@ -122,12 +133,13 @@ These are recorded here and never removed (ADR 9). A property that has since bee
   - Held runs: `held_flush`, `held_leave` (held run on leaving the sample rung), `held_stale` (held run before `Missing`), `hidden_hazard_sample_rung` (a dropped CORRUPT sample's flag carried by the next kept sample).
   - Tables and cap: `global`, `tables` (rejected tables), `unchecked`, `cold`.
   - Revision 6: `epochs` (restart without OVERFLOW/OUT_OF_ORDER, old epoch out of order, `last_seq` reset), `retire` (pending run emitted, no Missing, a fresh series afterwards), `classes` (series entry over class entry over default, per sample).
+  - Revision 7: `clusters` (two members collapse into the representative; a later table adds a smaller id, so the representative changes and the old representative's state is retired lazily with its pending run).
   - Input formats: `numbers` (JSON number forms).
 - **Batch mode** over all the cases in one process.
 - **Rejection of invalid initial tables** (`tests/invalid_initial.jsonl`, and `tests/invalid_nan.jsonl` for a NaN bound). The `tables` case also rejects a later table with a NaN `max_step`.
 - **Decimal conversion** against Python (`tests/float_check.py`).
 - **`--selftest-arith`.**
-- **Random streams** (`tests/gen_stream.py`): index staleness against reference staleness, and the accounting invariant checked on the output (`tests/check_accounting.py`).
+- **Random streams** (`tests/gen_stream.py`): index staleness against reference staleness, and the accounting invariant checked on the output (`tests/check_accounting.py`). Since revision 7 the streams install tables with clusters at a third, a half and three quarters of the stream, and `check_accounting.py` counts each sample for its effective id under the table in force.
 
 ## Specification issues
 
@@ -145,6 +157,10 @@ It also follows revision 6:
 - **Counter epochs.** Sample `start_ns` is compared with the state's `last_start_ns` (`epochChangeB`, `oldEpochB`).
 - **Retire.** `retire` flushes the series' pending record and held run, then deletes its state and staleness index entry, without a `Missing` record.
 - **Configuration classes.** `Config.resolve` takes the per-series entry, else the class entry, else the default, and is resolved for each sample. Class entries are validated like series entries.
+
+And revision 7:
+
+- **Template clusters.** `Config.rep`, `clusterRetire` and `Sample.keyed` (see the notes above).
 
 New questions from revision 6, each modelled as stated:
 

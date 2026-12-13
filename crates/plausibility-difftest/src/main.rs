@@ -102,6 +102,22 @@ fn gen_table(g: &mut Rng, version: u16, ids: &[u64]) -> cp::input::ThresholdTabl
             t.series.insert(SeriesId(id), o);
         }
     }
+    // Template clusters (revision 7): half the tables map some of the
+    // stream's series (and an unobserved id) to a few cluster ids, so members
+    // join, leave and change representative as tables are replaced.
+    if g.r(2) == 0 {
+        let cluster_ids = [0u32, 1, 2, u32::MAX];
+        for &id in ids {
+            if g.r(2) == 0 {
+                let c = cluster_ids[g.r(cluster_ids.len() as u64) as usize];
+                t.clusters.insert(SeriesId(id), c);
+            }
+        }
+        if g.r(4) == 0 {
+            t.clusters
+                .insert(SeriesId(g.n()), cluster_ids[g.r(4) as usize]);
+        }
+    }
     if g.r(40) == 0 {
         t.default.window_ns = 0;
     } // invalid (rejected if not initial)
