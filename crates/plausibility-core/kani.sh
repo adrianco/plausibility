@@ -9,6 +9,12 @@ set -e
 K="${PLAUSIBILITY_KANI_HOME:-$HOME/.local/share/plausibility-kani}"
 export RUSTUP_HOME="$K/rustup" CARGO_HOME="$K/cargo" KANI_HOME="$K/kani"
 export PATH="$K/cargo/bin:$PATH"
+# Fall back to a standard Kani install (`cargo install kani-verifier` into
+# ~/.cargo/bin, bundle in ~/.kani) when the private one has no cargo-kani.
+if [ "$1" != setup ] && [ ! -x "$K/cargo/bin/cargo-kani" ] && [ -x "$HOME/.cargo/bin/cargo-kani" ]; then
+    export PATH="$HOME/.cargo/bin:$PATH"
+    [ -d "$K/kani" ] || export KANI_HOME="$HOME/.kani"
+fi
 cd "$(dirname "$0")"
 TARGET="$(cd ../.. && pwd)/target/kani"
 if [ "$1" = setup ]; then
