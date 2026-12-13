@@ -73,3 +73,8 @@ open Plausibility
 #print axioms processSeries_m
 #print axioms member_conservation
 #print axioms members_after_flush
+-- open property 3, arithmetic helpers (Proofs/Arith.lean)
+#print axioms satMul_toInt
+#print axioms ewma3_toInt
+#print axioms floorTo_toInt
+#print axioms lagMs_eq
