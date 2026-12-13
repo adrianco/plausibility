@@ -24,7 +24,8 @@ fn mix_total() {
 /// The counts are fixed per harness so that the builder's sort and dedup
 /// unroll over concrete lengths. With two entries the builder's sort
 /// (byte-chunk swaps of entries) exceeds the 8 GB memory cap, so probing
-/// past a colliding entry is not model-checked here.
+/// past a colliding entry is checked on the builder's output form instead
+/// (`lookup_resolve_direct`).
 fn lookup_resolve(n: u8) {
     let mut b = ThresholdTable::builder(1);
     for _ in 0..n {
@@ -75,6 +76,138 @@ fn lookup_resolve_0() {
 #[kani::solver(minisat)]
 fn lookup_resolve_1() {
     lookup_resolve(1);
+}
+
+/// Real `lookup` and `resolve` on a table with `N` per-series entries and
+/// `N` classes as the builder leaves it (`kani_stubs::table_with`: sorted,
+/// deduplicated, validated, indexed by the real `build_index`), with `mix`
+/// replaced by the identity (`mix_identity`: the index uses a key only
+/// through `mix(key) & mask`, and the identity reaches every ideal slot, so
+/// every probe chain, collision and wrap-around of the index is explored).
+/// Functional: `lookup(id)` is the entry with key `id` if there is one, else
+/// the default; `resolve(id, class)` is that entry's configuration, else the
+/// class entry for `class`, else the default configuration.
+fn lookup_resolve_direct<const N: usize>() {
+    let t = crate::config::kani_stubs::table_with::<N>();
+    let id: u64 = kani::any();
+    let class: u32 = kani::any();
+    let e = t.lookup(id);
+    let c = t.resolve(id, class);
+    let es = t.kani_entries();
+    let cs = t.kani_classes();
+    let mut hit = None;
+    let mut chit = None;
+    for k in 0..N {
+        if es[k].0 == id {
+            hit = Some(k);
+        }
+        if cs[k].0 == class {
+            chit = Some(k);
+        }
+    }
+    match hit {
+        Some(k) => {
+            assert!(core::ptr::eq(e, &es[k].1));
+            assert!(core::ptr::eq(c, &es[k].1.config));
+        }
+        None => {
+            assert!(core::ptr::eq(e, t.default_entry()));
+            match chit {
+                Some(k) => assert!(core::ptr::eq(c, &cs[k].1)),
+                None => assert!(core::ptr::eq(c, &t.default_entry().config)),
+            }
+        }
+    }
+    assert_eq!(e.cold_flags & !flags::COLD_MASK, 0);
+    if N >= 2 {
+        // The probe for the second key passes the first (same ideal slot),
+        // also from the last slot round to slot 0.
+        let mask = (N * 2).next_power_of_two() as u64 - 1;
+        let collide = es[0].0 & mask == es[1].0 & mask;
+        kani::cover!(collide && hit == Some(1), "probe past a collision");
+        kani::cover!(
+            collide && hit == Some(1) && es[1].0 & mask == mask,
+            "probe wraps around"
+        );
+        kani::cover!(hit.is_none() && chit == Some(1), "class entry");
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(9)]
+#[kani::solver(minisat)]
+#[kani::stub(crate::config::mix, crate::config::kani_stubs::mix_identity)]
+fn lookup_resolve_direct_2() {
+    lookup_resolve_direct::<2>();
+}
+
+#[kani::proof]
+#[kani::unwind(9)]
+#[kani::solver(minisat)]
+#[kani::stub(crate::config::mix, crate::config::kani_stubs::mix_identity)]
+fn lookup_resolve_direct_3() {
+    lookup_resolve_direct::<3>();
+}
+
+/// Real `rep` on a cluster structure of `N` entries as the builder leaves
+/// it (`kani_stubs::table_with_reps`: symbolic distinct members, symbolic
+/// smaller representatives, index by the real `build_index`), any query id,
+/// `mix` the identity (every ideal slot, collision and wrap-around of the
+/// representative index): never panics; `rep(id)` is the representative
+/// stored for `id` if `id` is a member, else `id`; so it is `id` or a
+/// smaller id.
+fn rep_lookup_direct<const N: usize>() {
+    let t = crate::config::kani_stubs::table_with_reps::<N>();
+    let id: u64 = kani::any();
+    let r = t.rep(id);
+    let mut want = id;
+    for &(m, rr) in t.kani_reps() {
+        if m == id {
+            want = rr;
+        }
+    }
+    assert_eq!(r, want);
+    assert!(r <= id);
+    if N >= 2 {
+        let reps = t.kani_reps();
+        let mask = (N * 2).next_power_of_two() as u64 - 1;
+        kani::cover!(
+            reps[0].0 & mask == reps[1].0 & mask && id == reps[1].0,
+            "probe past a collision"
+        );
+    }
+}
+
+#[kani::proof]
+#[kani::unwind(9)]
+#[kani::solver(minisat)]
+#[kani::stub(crate::config::mix, crate::config::kani_stubs::mix_identity)]
+fn rep_lookup_direct_0() {
+    rep_lookup_direct::<0>();
+}
+
+#[kani::proof]
+#[kani::unwind(9)]
+#[kani::solver(minisat)]
+#[kani::stub(crate::config::mix, crate::config::kani_stubs::mix_identity)]
+fn rep_lookup_direct_1() {
+    rep_lookup_direct::<1>();
+}
+
+#[kani::proof]
+#[kani::unwind(9)]
+#[kani::solver(minisat)]
+#[kani::stub(crate::config::mix, crate::config::kani_stubs::mix_identity)]
+fn rep_lookup_direct_2() {
+    rep_lookup_direct::<2>();
+}
+
+#[kani::proof]
+#[kani::unwind(9)]
+#[kani::solver(minisat)]
+#[kani::stub(crate::config::mix, crate::config::kani_stubs::mix_identity)]
+fn rep_lookup_direct_3() {
+    rep_lookup_direct::<3>();
 }
 
 /// `Sketch::insert` cannot panic, and keeps `len <= 64`, for every sketch

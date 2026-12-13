@@ -198,6 +198,18 @@ impl TimerHeap {
         true
     }
 
+    /// Replace the heap by `entries` in this order (positions recorded, no
+    /// sifting): lets a harness fix which series is on top, so heap
+    /// positions are constants for CBMC. Heap order is the caller's to
+    /// assume (`Core::kani_inv` checks it).
+    pub fn kani_set(&mut self, entries: &[Entry]) {
+        self.heap.clear();
+        for (k, e) in entries.iter().enumerate() {
+            self.heap.push(*e);
+            self.pos[e.idx as usize] = k as u32;
+        }
+    }
+
     pub fn kani_entries(&self) -> &[Entry] {
         &self.heap
     }

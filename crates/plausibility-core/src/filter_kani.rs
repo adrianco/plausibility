@@ -28,6 +28,9 @@
 //! invariant states, and `fresh_filter_inv` shows a new filter satisfies it,
 //! so by induction no sequence of `observe`, `tick`, `flush`, `retire` and
 //! `publish` (which never touches `Core`) panics — at capacity 1 (below).
+//! At capacity 2 the same predicate (`kani_inv::<2, 4>`) is assumed and
+//! asserted on selected shapes (`C2`, below), which covers the interactions
+//! of two series but not every capacity-2 state.
 //!
 //! `observe` is verified in four pieces. `fire_stale` is `tick`'s body:
 //! `tick_*` proves it from every invariant state, establishing `kani_inv` and
@@ -52,13 +55,40 @@
 //!   not) and every value; `sketch_insert_full` checks the merge path.
 //! - `config::mix` by the constant 0 (`mix_zero`): at capacity 1 the index
 //!   has two slots and at most one key, and probing is cyclic, so both
-//!   ideal slots are equivalent up to rotation. `mix_total` proves `mix`
-//!   total.
+//!   ideal slots are equivalent up to rotation. At capacity 2 and in the
+//!   table-lookup harnesses, by the identity (`mix_identity`): the indexes
+//!   use a key only through `mix(key) & mask`, and the identity reaches
+//!   every ideal slot, so every collision, probe chain and wrap-around is
+//!   explored. `mix_total` proves `mix` total.
 //! - `ThresholdTable::lookup` / `resolve` by a fresh arbitrary entry or
 //!   valid configuration (`lookup_any`, `resolve_any`);
 //!   `lookup_resolve_{0,1}` prove the real functions never panic and
 //!   return an entry of the table (all validated by the builder), for tables
-//!   with 0 or 1 per-series entries and classes.
+//!   with 0 or 1 per-series entries and classes built by the real builder;
+//!   `lookup_resolve_direct_{2,3}` prove them functionally correct (the
+//!   entry with that id, else the class entry, else the default) on tables
+//!   with 2 and 3 entries and classes in the form the builder leaves them
+//!   (`kani_stubs::table_with`: sorted, deduplicated, validated, indexed by
+//!   the real `build_index`; the builder's own sort is not executed).
+//! - `ThresholdTable::rep` (revision 7) by any id (`rep_any`), so the
+//!   `obs_glue_*` harnesses reach the lazy retire of a cluster member, which
+//!   runs the real `Core::retire`. `rep_lookup_direct_{0,1,2,3}` prove the
+//!   real `rep` never panics and returns the representative stored for a
+//!   member, else the id itself, so `id` or a smaller id, on cluster
+//!   structures of 0 to 3 entries in the form the builder leaves them
+//!   (`kani_stubs::table_with_reps`). That the stored representative is the
+//!   cluster's smallest id is the builder's grouping loop after two
+//!   standard-library sorts; executing it symbolically with even two
+//!   mappings ran out of time at 7.8 GB (the deduplicated length is
+//!   symbolic, so the unstable sort unrolls its quicksort), so it is
+//!   checked by `tests/clusters.rs` and by differential testing against
+//!   Lean, not by Kani.
+//! - At capacity 2 only, `Core::flush_pending` / `flush_held` by what they
+//!   do to a pending run or held run of a live slot with no pending summary
+//!   (`kani_flush_pending_run`, `kani_flush_held_run`: clear it and emit
+//!   one well-formed run record of that series). The real functions touch
+//!   only `series[i]` and the summary pool, which is empty in `C2` shapes,
+//!   and run unstubbed in every capacity-1 harness.
 //! - The pure helpers `floor_to` (asserting its precondition `w > 0`),
 //!   `sat_mul`, `abs` and `lag_ms` by unconstrained results;
 //!   `arith_helpers_total` proves them total. No index, allocation or
@@ -89,17 +119,45 @@
 //! - Any valid configuration per sample, any default configuration (global
 //!   window), any cold-path settings, `max_series`, global budget, version.
 //! - Samples with every field arbitrary; series ids existing, new, or
-//!   rejected at the cap.
+//!   rejected at the cap; with `rep_any`, any effective series id, so the
+//!   lazy retire of the received id (revision 7) runs before the lookup.
+//! - Capacity 2 (index of 4 slots, `mix_identity`), from every invariant
+//!   state of the shape with every field symbolic, including the hash-index
+//!   contents (every placement of the two entries the invariant allows),
+//!   with an empty summary pool:
+//!   - `tick` with both series armed, either one on top of the heap, each
+//!     timer possibly needing a lazy re-key: both may fire in one sweep,
+//!     and `Missing` records come out in strictly ascending
+//!     `(deadline_ns, series)` (`c2_tick_armed2_top{0,1}`); one of two
+//!     armed (`c2_tick_armed1`). The index is fixed here (tick never reads
+//!     it).
+//!   - `retire` of either series or an unknown id with backward-shift
+//!     deletion over every placement, the remaining entry shifted back or
+//!     not, with 0, 1 or 2 timers armed, and next to a retired slot
+//!     (`c2_retire_*`).
+//!   - `flush` of two live series: run and held records in ascending
+//!     series id, nothing left pending (`c2_flush_live2`; index fixed).
+//!   - `observe` glue: find-or-create probing past or colliding with the
+//!     other entry (one live series), reusing a free slot next to a live
+//!     series (either slot retired), rejection at the cap and lazy retire
+//!     with two live series (`c2_obs_glue_*`; phases stubbed as at
+//!     capacity 1).
+//!   - A new capacity-2 filter satisfies the invariant
+//!     (`c2_fresh_filter_inv`).
 //!
 //! # Not covered
 //!
-//! - Capacities above 1: two or more series interacting through hash
-//!   collisions and probe chains, the heap order of several timers firing
-//!   in one sweep, `flush`'s sort over several series, backward-shift
-//!   deletion past a neighbour, a summary pool of several slots. The
-//!   arithmetic and the per-series logic do not depend on the capacity, and
-//!   the timer heap alone is verified at 3 entries (`timer_heap_symbolic`),
-//!   but these interactions are not model-checked.
+//! - Capacity 2 is covered on the shapes above, not as a partition of all
+//!   capacity-2 invariant states: not covered there are pending summaries
+//!   (a pool of two slots), the observe phases (`window_*`, `check_*`,
+//!   `ladder_*`, which act on one slot), `tick`/`flush` on shapes with a
+//!   retired slot, and `observe` with no series. Capacities above 2 are not
+//!   model-checked; the timer heap alone is verified at 3 entries
+//!   (`timer_heap_symbolic`).
+//! - `TableBuilder::build` with 2 or more per-series entries, classes or
+//!   cluster mappings (its standard-library sorts; see above). The lookup
+//!   functions are verified on its output form, not on its execution.
+//! - Tables with 4 or more entries, or cluster structures of 4 or more.
 //! - Sketch contents in generated states (empty; see above).
 //! - The standard library sort and `Vec` growth.
 //! - `sync` and `SharedTable` concurrency (loom covers the swap).
@@ -328,12 +386,21 @@ impl Core {
         }
     }
 
+    /// `kani_inv` at the filter's (concrete) capacity: 1 or 2.
+    pub(crate) fn kani_inv_any(&self) -> bool {
+        match self.capacity {
+            1 => self.kani_inv::<1, 2>(),
+            2 => self.kani_inv::<2, 4>(),
+            _ => false,
+        }
+    }
+
     /// Precondition shared by the observe phases: `i` is a live slot of an
     /// invariant state and `arrival` is the current time.
     fn kani_phase_pre(&self, i: usize, arrival: i64) {
         assert!(i < self.series.len() && self.series[i].live);
         assert!(arrival == self.now);
-        assert!(self.kani_inv::<1, 2>());
+        assert!(self.kani_inv_any());
     }
 
     #[allow(dead_code)] // used only through `kani::stub`
@@ -395,6 +462,79 @@ impl Core {
     fn kani_fire_stale_post<S: Sink + ?Sized>(&mut self, _t: &ThresholdTable, _out: &mut S) {
         kani::assume(self.kani_none_due());
     }
+
+    #[allow(dead_code)] // used only through `kani::stub`
+    /// Stub for `flush_pending` in the capacity-2 harnesses whose summary
+    /// pool is empty: asserts the slot is live and holds no pending summary,
+    /// then does what the real function does to a pending run (clear it and
+    /// emit one run record of that series), without building the record's
+    /// contents. The real function touches only `series[i]` and the summary
+    /// pool, and runs unstubbed in every capacity-1 harness.
+    fn kani_flush_pending_run<S: Sink + ?Sized>(
+        &mut self,
+        i: usize,
+        t: &ThresholdTable,
+        e: &crate::config::SeriesEntry,
+        out: &mut S,
+    ) {
+        let now = self.now;
+        let sr = &mut self.series[i];
+        assert!(sr.live && sr.pending != Pending::Summary);
+        if sr.pending == Pending::Run {
+            sr.pending = Pending::None;
+            kani_emit_run(t, e, now, sr.id, out);
+        }
+    }
+
+    #[allow(dead_code)] // used only through `kani::stub`
+    /// Stub for `flush_held` in the capacity-2 harnesses: what the real
+    /// function does (clear the held run and emit one run record of that
+    /// series if `held_suppressed > 0`), without building the record's
+    /// contents. The real function touches only `series[i]` and runs
+    /// unstubbed in every capacity-1 harness.
+    fn kani_flush_held_run<S: Sink + ?Sized>(
+        &mut self,
+        i: usize,
+        t: &ThresholdTable,
+        e: &crate::config::SeriesEntry,
+        out: &mut S,
+    ) {
+        let now = self.now;
+        let sr = &mut self.series[i];
+        assert!(sr.live);
+        if sr.held_suppressed != 0 {
+            sr.held_suppressed = 0;
+            sr.held_flags = 0;
+            kani_emit_run(t, e, now, sr.id, out);
+        }
+    }
+}
+
+/// A well-formed run record of `series` (for the flush stubs above).
+fn kani_emit_run<S: Sink + ?Sized>(
+    t: &ThresholdTable,
+    e: &crate::config::SeriesEntry,
+    now: i64,
+    series: u64,
+    out: &mut S,
+) {
+    out.emit(&Record::Run(RunRecord {
+        series,
+        value: 0.0,
+        count: 1,
+        first_ns: 0,
+        last_ns: 0,
+        verdict: verdict(
+            t,
+            e,
+            now,
+            flags::SUMMARISED,
+            Action::Dedup,
+            0,
+            0,
+            Rung::Pass,
+        ),
+    }));
 }
 
 /// Stub for `floor_to`: its only panic conditions are `w == 0` and
@@ -839,4 +979,298 @@ fn fresh_filter_inv() {
     let Some(t) = any_table() else { return };
     let f = Filter::with_capacity(t, 1);
     assert!(f.core.kani_inv::<1, 2>());
+}
+
+// ---------------------------------------------------------------------------
+// Capacity 2 (index of 4 slots): two series interacting through the hash
+// index, the timer heap, the free list and `flush`'s sort.
+
+/// Verdict sink for the capacity-2 harnesses: checks every verdict is
+/// well-formed (as `NullSink`), that `Missing` records come in strictly
+/// ascending `(deadline_ns, series)` order (section 6.1), and that run and
+/// summary records come in ascending series order when `sorted` is set
+/// (`flush`, section 7.5).
+struct OrderSink {
+    sorted: bool,
+    last_missing: Option<(i64, u64)>,
+    last_series: Option<u64>,
+    missing: u32,
+}
+
+impl OrderSink {
+    fn new(sorted: bool) -> Self {
+        OrderSink {
+            sorted,
+            last_missing: None,
+            last_series: None,
+            missing: 0,
+        }
+    }
+}
+
+impl Sink for OrderSink {
+    fn emit(&mut self, r: &Record) {
+        NullSink.emit(r);
+        match r {
+            Record::Missing(m) => {
+                let key = (m.deadline_ns, m.series);
+                assert!(self.last_missing.is_none_or(|p| p < key));
+                self.last_missing = Some(key);
+                self.missing += 1;
+            }
+            Record::Run(_) | Record::Summary(_) if self.sorted => {
+                assert!(self.last_series.is_none_or(|p| p <= r.series()));
+                self.last_series = Some(r.series());
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Capacity-2 state shape. Unlike `C1`, the hash-index contents are fully
+/// symbolic when `index` is set (`kani_inv` places each live series' entry
+/// anywhere its probe chain allows), the heap order is fixed by `top` with
+/// symbolic deadlines, and `mix` is the identity (`mix_identity`), so the two
+/// series' ideal slots range over all 16 combinations: collisions, probe
+/// chains, wrap-around and backward-shift deletion past a neighbour. The
+/// summary pool is empty (pending runs and held runs only; summaries are
+/// covered at capacity 1).
+#[derive(Clone, Copy)]
+struct C2 {
+    /// Per slot: 0 absent, 1 retired, 2 live; an absent slot is last.
+    series: [u8; 2],
+    /// Per slot: armed in the timer heap (live slots only).
+    armed: [bool; 2],
+    /// Hash-index contents symbolic (every placement `kani_inv` allows);
+    /// else each live series at the next index slot from 0, in slot order
+    /// (for `tick` and `flush`, which never read the index).
+    index: bool,
+    /// The slot whose timer is on top of the heap when both are armed.
+    top: usize,
+}
+
+fn c2_state(sh: C2) -> Option<Filter> {
+    let t = any_table()?;
+    let mut f = Filter::with_capacity(t, 2);
+    f.rejected_tables = kani::any();
+    let c = &mut f.core;
+    c.now = kani::any();
+    c.overflow_series = kani::any();
+    c.gw_started = kani::any();
+    c.gw_start = kani::any();
+    c.gw_count = kani::any();
+    let mut armed = [None; 2];
+    for k in 0..2 {
+        if sh.series[k] == 0 {
+            continue;
+        }
+        let mut sr: Series = kani::any();
+        sr.summary = 0;
+        sr.live = sh.series[k] == 2;
+        if sr.live {
+            c.live += 1;
+            if sh.armed[k] {
+                armed[k] = Some(crate::timer::Entry {
+                    // At or before the series' deadline (`kani_inv`), so
+                    // the sweep may re-key it first.
+                    deadline: kani::any(),
+                    series: sr.id,
+                    idx: k as u32,
+                });
+            }
+        } else {
+            c.free_slots.push(k as u32);
+        }
+        c.series.push(sr);
+    }
+    // Heap in a fixed order (`top` first); `kani_inv` assumes heap order.
+    match (armed[sh.top], armed[1 - sh.top]) {
+        (Some(a), Some(b)) => c.timers.kani_set(&[a, b]),
+        (Some(a), None) | (None, Some(a)) => c.timers.kani_set(&[a]),
+        (None, None) => {}
+    }
+    if sh.index {
+        for h in 0..4 {
+            let v: u8 = kani::any();
+            c.index[h] = [kani::any(), v as u64];
+        }
+    } else {
+        let mut h = 0;
+        for k in 0..c.series.len() {
+            if c.series[k].live {
+                c.index[h] = [c.series[k].id, k as u64 + 1];
+                h += 1;
+            }
+        }
+    }
+    kani::assume(c.kani_inv::<2, 4>());
+    Some(f)
+}
+
+/// tick with up to two armed timers: both may fire in one sweep (in heap
+/// order, each possibly re-keyed first), and `Missing` records come out in
+/// ascending `(deadline_ns, series)`.
+fn op_c2_tick(sh: C2) {
+    let Some(mut f) = c2_state(sh) else { return };
+    let mut out = OrderSink::new(false);
+    f.tick(kani::any(), &mut out);
+    assert!(f.core.kani_inv::<2, 4>());
+    assert!(f.core.kani_none_due());
+    if sh.armed[0] && sh.armed[1] {
+        kani::cover!(out.missing == 2, "both series fired in one sweep");
+    }
+}
+
+/// retire of either series or an unknown id, with backward-shift deletion
+/// over every placement of the two index entries.
+fn op_c2_retire(sh: C2) {
+    let Some(mut f) = c2_state(sh) else { return };
+    let before = f.core.live;
+    let id: u64 = kani::any();
+    let other = f.core.index.iter().position(|e| e[1] != 0 && e[0] != id);
+    f.retire(id, &mut NullSink);
+    assert!(f.core.kani_inv::<2, 4>());
+    assert!(f.core.live <= before);
+    kani::cover!(
+        f.core.live < before && other.is_some_and(|h| f.core.index[h][1] == 0),
+        "the remaining entry was shifted back"
+    );
+}
+
+/// flush of two series: in ascending series id, nothing left pending.
+fn op_c2_flush(sh: C2) {
+    let Some(mut f) = c2_state(sh) else { return };
+    let mut out = OrderSink::new(true);
+    f.flush(&mut out);
+    assert!(f.core.kani_inv::<2, 4>());
+    for sr in f.core.series.iter() {
+        assert!(sr.pending == Pending::None && sr.held_suppressed == 0);
+    }
+}
+
+/// The observe glue at capacity 2: find-or-create probing past (or
+/// colliding with) the other series' entry, slot reuse from the free list,
+/// rejection at the cap, and the lazy retire of a cluster member (`rep_any`).
+fn op_c2_observe_glue(sh: C2) {
+    let Some(mut f) = c2_state(sh) else { return };
+    let before = f.core.live;
+    f.observe(&any_sample(kani::any()), &mut NullSink);
+    assert!(f.core.kani_inv::<2, 4>());
+    kani::cover!(f.core.live > before, "a series was created");
+    kani::cover!(
+        (0..4).any(|h| f.core.index[h][1] != 0 && (f.core.index[h][0] & 3) as usize != h),
+        "an index entry sits past its ideal slot"
+    );
+}
+
+macro_rules! c2_harnesses {
+    ($( $name:ident => $op:ident $shape:expr; )*) => { $(
+        #[kani::proof]
+        #[kani::unwind(5)]
+        #[kani::solver(minisat)]
+        #[kani::stub(Sketch::insert, sketch_insert_noop)]
+        #[kani::stub(crate::config::mix, crate::config::kani_stubs::mix_identity)]
+        #[kani::stub(super::floor_to, floor_to_model)]
+        #[kani::stub(super::sat_mul, sat_mul_model)]
+        #[kani::stub(super::abs, abs_model)]
+        #[kani::stub(super::lag_ms, lag_ms_model)]
+        #[kani::stub(crate::config::ThresholdTable::lookup, crate::config::kani_stubs::lookup_any)]
+        #[kani::stub(crate::config::ThresholdTable::resolve, crate::config::kani_stubs::resolve_any)]
+        #[kani::stub(Core::flush_pending, Core::kani_flush_pending_run)]
+        #[kani::stub(Core::flush_held, Core::kani_flush_held_run)]
+        fn $name() {
+            $op($shape);
+        }
+    )* };
+}
+
+macro_rules! c2_observe_harnesses {
+    ($( $name:ident => $op:ident $shape:expr; )*) => { $(
+        #[kani::proof]
+        #[kani::unwind(5)]
+        #[kani::solver(minisat)]
+        #[kani::stub(Sketch::insert, sketch_insert_noop)]
+        #[kani::stub(crate::config::mix, crate::config::kani_stubs::mix_identity)]
+        #[kani::stub(super::floor_to, floor_to_model)]
+        #[kani::stub(super::sat_mul, sat_mul_model)]
+        #[kani::stub(super::abs, abs_model)]
+        #[kani::stub(super::lag_ms, lag_ms_model)]
+        #[kani::stub(crate::config::ThresholdTable::lookup, crate::config::kani_stubs::lookup_any)]
+        #[kani::stub(crate::config::ThresholdTable::resolve, crate::config::kani_stubs::resolve_any)]
+        #[kani::stub(Core::flush_pending, Core::kani_flush_pending_run)]
+        #[kani::stub(Core::flush_held, Core::kani_flush_held_run)]
+        #[kani::stub(crate::config::ThresholdTable::rep, crate::config::kani_stubs::rep_any)]
+        #[kani::stub(Core::fire_stale, Core::kani_fire_stale_post)]
+        #[kani::stub(Core::window_step, Core::kani_window_step_pre)]
+        #[kani::stub(Core::check_update, Core::kani_check_update_pre)]
+        #[kani::stub(Core::ladder, Core::kani_ladder_pre)]
+        fn $name() {
+            $op($shape);
+        }
+    )* };
+}
+
+/// Two live series, nothing armed, symbolic index.
+const LIVE2: C2 = C2 {
+    series: [2, 2],
+    armed: [false, false],
+    index: true,
+    top: 0,
+};
+const LIVE2_ARMED1: C2 = C2 {
+    armed: [true, false],
+    ..LIVE2
+};
+const LIVE2_ARMED2: C2 = C2 {
+    armed: [true, true],
+    ..LIVE2
+};
+const LIVE_DEAD: C2 = C2 {
+    series: [2, 1],
+    armed: [true, false],
+    ..LIVE2
+};
+const DEAD_LIVE: C2 = C2 {
+    series: [1, 2],
+    armed: [false, true],
+    ..LIVE2
+};
+const LIVE1: C2 = C2 {
+    series: [2, 0],
+    armed: [true, false],
+    ..LIVE2
+};
+/// Both armed, fixed index (tick never reads it), slot 0's timer on top.
+const TICK2: C2 = C2 {
+    index: false,
+    ..LIVE2_ARMED2
+};
+
+c2_harnesses! {
+    c2_tick_armed2_top0 => op_c2_tick TICK2;
+    c2_tick_armed2_top1 => op_c2_tick C2 { top: 1, ..TICK2 };
+    c2_tick_armed1 => op_c2_tick C2 { armed: [true, false], ..TICK2 };
+    c2_retire_live2 => op_c2_retire LIVE2;
+    c2_retire_live2_armed1 => op_c2_retire LIVE2_ARMED1;
+    c2_retire_live2_armed2 => op_c2_retire LIVE2_ARMED2;
+    c2_retire_live_dead => op_c2_retire LIVE_DEAD;
+    c2_flush_live2 => op_c2_flush C2 { index: false, ..LIVE2 };
+}
+
+c2_observe_harnesses! {
+    c2_obs_glue_live1 => op_c2_observe_glue LIVE1;
+    c2_obs_glue_live_dead => op_c2_observe_glue LIVE_DEAD;
+    c2_obs_glue_dead_live => op_c2_observe_glue DEAD_LIVE;
+    c2_obs_glue_live2 => op_c2_observe_glue LIVE2_ARMED1;
+}
+
+/// A new capacity-2 filter satisfies the invariant.
+#[kani::proof]
+#[kani::unwind(5)]
+#[kani::solver(minisat)]
+#[kani::stub(crate::config::mix, crate::config::kani_stubs::mix_identity)]
+fn c2_fresh_filter_inv() {
+    let Some(t) = any_table() else { return };
+    let f = Filter::with_capacity(t, 2);
+    assert!(f.core.kani_inv::<2, 4>());
 }
