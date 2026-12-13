@@ -55,7 +55,7 @@ Under heavy load (other builds running) Go `observe` p99 reached 1.7 to 3.6 µs,
 
 **Proofs (criteria 33, 35, 36).**
 
-- Lean: all properties in `spec/lean/README.md` proved with no `sorry`, audited at revision 6 and extended for counter epochs, retire and classes (`Proofs/Revision6.lean`); 42 theorems axiom-checked (`propext`, `Classical.choice`, `Quot.sound`). Open: staleness firing order (tested), member conservation, a few arithmetic helpers and the JSON codec (tested), held state zero outside the sample rung, series count bound, valid-table installation.
+- Lean: all properties in `spec/lean/README.md` proved with no `sorry`, audited at revision 6 and extended for counter epochs, retire and classes (`Proofs/Revision6.lean`). Formerly open properties now proved: staleness firing order, index = reference over any stream (`Proofs/Staleness.lean`); member conservation as a multiset (`Proofs/Members.lean`); series count bound, valid-table installation, held state zero outside the sample rung (`Proofs/Bounds.lean`); `satMul`, `ewma3`, `floorTo`, `lagMs` against their `Int` references (`Proofs/Arith.lean`). 64 theorems axiom-checked (`propext`, `Classical.choice`, `Quot.sound`). Open: decimal conversion and the JSON codec (tested).
 - Kani: 69 harnesses verify, each alone under 8 GB and 10 minutes, covering `observe` (glue and each phase), `tick`, `flush`, `retire`, `publish` and the components, from a checked invariant at capacity 1 over ten state shapes (`src/filter_kani.rs` header). Not covered: capacity 2 or more (collisions, multi-timer sweeps, multi-series flush sort), lookup with two or more table entries (killed at 8 GB), sketch sortedness (checked by differential testing). NaN from `+inf + -inf` in summary sums is spec-defined IEEE behaviour, not a panic.
 - loom: threshold-table swap passes; it found a use-after-free in the first version.
 
@@ -164,7 +164,7 @@ Milestones 1 to 8 are done to the acceptance criteria with the caveats above. Re
 2. **False positives** of the cold and model paths under zone failure (8.9e-4 sample rate; 5/89 model verdicts), and messy-clean clock-skew `DEGRADATION`.
 3. **Processor retention** shorter than a gap loses the `MISSING` flag (8 against 10 on single-missing in Prometheus): retain retired-by-timeout series until their staleness fires.
 4. **Kani** beyond capacity 1, and lookup with two or more table entries under the 8 GB cap.
-5. **Lean** open properties, starting with staleness firing order.
+5. **Lean**: the one open property, decimal conversion and the JSON codec (tested against Python and by differential testing, not proved).
 6. **Go cold-path client** (gRPC) for the Collector processor; cluster ids in the hot path (a spec change across Lean, Rust and Go).
 7. **ruVector**: shepherd the eight draft PRs (#1574 to #1581) and the follow-ups listed in ADR 16; move `plausibility-memory`, `-control` and `-model` from the pinned commit to merged upstream versions as they land.
 
