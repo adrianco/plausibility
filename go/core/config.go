@@ -102,6 +102,10 @@ type TableSpec struct {
 	// Classes are configuration classes (revision 6), resolved after the
 	// per-series entry and before the default.
 	Classes map[uint32]SeriesEntry
+	// Clusters maps series ids to template cluster ids (revision 7, section
+	// 2.2b): every series of a cluster is processed as its representative,
+	// the smallest series id mapped to the same cluster.
+	Clusters map[uint64]uint32
 }
 
 // DefaultTableSpec returns a table spec with the defaults of section 2.3.
@@ -143,6 +147,13 @@ type Table struct {
 	mask         uint64
 	classIDs     []uint32 // sorted
 	classes      []SeriesEntry
+	// Template clusters (revision 7): for each mapped series whose
+	// representative is another series, its id and representative, indexed
+	// by repSlots (0 empty, else index + 1). Precomputed so Rep is one probe.
+	repIDs   []uint64
+	reps     []uint64
+	repSlots []uint32
+	repMask  uint64
 }
 
 // NewTable validates spec and builds a table.
@@ -187,16 +198,83 @@ func NewTable(spec TableSpec) (*Table, error) {
 	for n < 2*len(ids) {
 		n <<= 1
 	}
-	t.slots = make([]uint32, n)
-	t.mask = uint64(n - 1)
-	for i, id := range ids {
-		h := mix(id) & t.mask
-		for t.slots[h] != 0 {
-			h = (h + 1) & t.mask
+	t.slots, t.mask = buildIndex(ids)
+	// Clusters: the representative of a cluster is its smallest series id.
+	if len(spec.Clusters) > 0 {
+		type member struct {
+			cluster uint32
+			id      uint64
 		}
-		t.slots[h] = uint32(i + 1)
+		ms := make([]member, 0, len(spec.Clusters))
+		for id, c := range spec.Clusters {
+			ms = append(ms, member{c, id})
+		}
+		slices.SortFunc(ms, func(a, b member) int {
+			if a.cluster != b.cluster {
+				if a.cluster < b.cluster {
+					return -1
+				}
+				return 1
+			}
+			if a.id < b.id {
+				return -1
+			}
+			if a.id > b.id {
+				return 1
+			}
+			return 0
+		})
+		for k := 0; k < len(ms); {
+			j := k + 1
+			for j < len(ms) && ms[j].cluster == ms[k].cluster {
+				t.repIDs = append(t.repIDs, ms[j].id)
+				t.reps = append(t.reps, ms[k].id)
+				j++
+			}
+			k = j
+		}
 	}
+	t.repSlots, t.repMask = buildIndex(t.repIDs)
 	return t, nil
+}
+
+// buildIndex returns a linear-probing index over ids, at most half full:
+// slot value 0 is empty, else the key's index + 1.
+func buildIndex(ids []uint64) ([]uint32, uint64) {
+	n := 2
+	for n < 2*len(ids) {
+		n <<= 1
+	}
+	slots := make([]uint32, n)
+	mask := uint64(n - 1)
+	for i, id := range ids {
+		h := mix(id) & mask
+		for slots[h] != 0 {
+			h = (h + 1) & mask
+		}
+		slots[h] = uint32(i + 1)
+	}
+	return slots, mask
+}
+
+// Rep is the effective series id of id (section 2.2b, revision 7): the
+// representative of its template cluster, the smallest series id mapped to
+// the same cluster; id itself when the table does not map it.
+func (t *Table) Rep(id uint64) uint64 {
+	if len(t.reps) == 0 {
+		return id
+	}
+	h := mix(id) & t.repMask
+	for {
+		s := t.repSlots[h]
+		if s == 0 {
+			return id
+		}
+		if t.repIDs[s-1] == id {
+			return t.reps[s-1]
+		}
+		h = (h + 1) & t.repMask
+	}
 }
 
 // MustTable is NewTable that panics on error.

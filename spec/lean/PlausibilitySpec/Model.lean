@@ -1,6 +1,6 @@
 import PlausibilitySpec.Types
 /-!
-# The hot-path state machine (hot-path.md revision 6, sections 5 to 8)
+# The hot-path state machine (hot-path.md revision 7, sections 5 to 8)
 
 `observe`, `tick` and `flush` are pure functions `Config → State → input → State × List Record`.
 Section references are to `docs/spec/hot-path.md`.
@@ -418,21 +418,43 @@ def observeSeries (cfg : Config V) (st : State V) (smp : Sample V) (ss : SeriesS
              index := (index.erase (ss.deadlineNs, smp.series)).insert
                         (r.ss.deadlineNs, smp.series) }, r.out)
 
-def observe (cfg : Config V) (st : State V) (smp : Sample V) : State V × List (Record V) :=
-  let st := { st with now := max st.now smp.arrivalNs }
-  let r := fireStaleness cfg st
-  let st := r.1
+/-- Section 2.2a (revision 6): flush the series' pending record and held run, then delete its
+state and staleness entry. No `Missing` record. -/
+def retire (cfg : Config V) (st : State V) (s : UInt64) : State V × List (Record V) :=
+  match st.table[s]? with
+  | none => (st, [])
+  | some ss =>
+    let r1 := flushPending cfg st.now ss
+    let r2 := emitHeld cfg st.now s r1.1
+    let table := st.table
+    let st := { st with table := (∅ : Std.HashMap UInt64 (SeriesState V)) }
+    ({ st with table := table.erase s, index := st.index.erase (ss.deadlineNs, s) },
+      r1.2 ++ r2.2)
+
+/-- Section 5 steps 2 to 5 for a sample already keyed by its effective series: the cap check,
+then the per-series update. -/
+def observeRest (cfg : Config V) (smp : Sample V) (st : State V) : State V × List (Record V) :=
   match st.table[smp.series]? with
   | none =>
     if st.table.size ≥ cfg.maxSeries then
       ({ st with overflowSeries := st.overflowSeries + 1 },
-        r.2 ++ [uncheckedRecord cfg smp (lagMs (satSub st.now smp.eventNs))])
-    else
-      let r2 := observeSeries cfg st smp (initSeries (cfg.resolve smp.series smp.cls) st.now)
-      (r2.1, r.2 ++ r2.2)
-  | some ss =>
-    let r2 := observeSeries cfg st smp ss
-    (r2.1, r.2 ++ r2.2)
+        [uncheckedRecord cfg smp (lagMs (satSub st.now smp.eventNs))])
+    else observeSeries cfg st smp (initSeries (cfg.resolve smp.series smp.cls) st.now)
+  | some ss => observeSeries cfg st smp ss
+
+/-- Section 5 step 1a (revision 7): a sample whose series has another representative retires
+the state its own id still holds (from before it joined the cluster, or from when it was the
+representative), exactly as `retire`. -/
+def clusterRetire (cfg : Config V) (st : State V) (smp : Sample V) :
+    State V × List (Record V) :=
+  if cfg.rep smp.series = smp.series then (st, []) else retire cfg st smp.series
+
+def observe (cfg : Config V) (st : State V) (smp : Sample V) : State V × List (Record V) :=
+  let st := { st with now := max st.now smp.arrivalNs }
+  let r := fireStaleness cfg st
+  let r1 := clusterRetire cfg r.1 smp
+  let r2 := observeRest cfg (smp.keyed cfg) r1.1
+  (r2.1, r.2 ++ r1.2 ++ r2.2)
 
 /-! ## Tick and flush (sections 2.2, 7.5) -/
 
@@ -450,23 +472,16 @@ def flushSeries (cfg : Config V) (st : State V) (s : UInt64) : State V × List (
     let st := { st with table := (∅ : Std.HashMap UInt64 (SeriesState V)) }
     ({ st with table := table.insert s r2.1 }, r1.2 ++ r2.2)
 
-/-- Section 2.2a (revision 6): flush the series' pending record and held run, then delete its
-state and staleness entry. No `Missing` record. -/
-def retire (cfg : Config V) (st : State V) (s : UInt64) : State V × List (Record V) :=
-  match st.table[s]? with
-  | none => (st, [])
-  | some ss =>
-    let r1 := flushPending cfg st.now ss
-    let r2 := emitHeld cfg st.now s r1.1
-    let table := st.table
-    let st := { st with table := (∅ : Std.HashMap UInt64 (SeriesState V)) }
-    ({ st with table := table.erase s, index := st.index.erase (ss.deadlineNs, s) },
-      r1.2 ++ r2.2)
-
 def flush (cfg : Config V) (st : State V) : State V × List (Record V) :=
   forEachSeries (flushSeries cfg) st (st.table.keys.mergeSort (fun a b => decide (a ≤ b)))
 
 /-! ## Event streams -/
+
+/-- The table in force after an event: a `config` event replaces it only if the new table is
+valid and newer (section 2.3); every other event keeps it. -/
+def Config.next (c : Config V) : Event V → Config V
+  | .config c' => if c'.valid && decide (c'.version > c.version) then c' else c
+  | _ => c
 
 /-- A later table replaces the current one only if it is valid and newer (section 2.3). -/
 def step (cs : Config V × State V) : Event V → (Config V × State V) × List (Record V)

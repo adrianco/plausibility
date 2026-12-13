@@ -468,26 +468,27 @@ theorem resp_observeSeries (cfg : Config V) (smp : Sample V) (ss : SeriesState V
   dsimp only
   split <;> exact ⟨rfl, rfl⟩
 
-/-- `observe` after staleness: the cap check and the per-series update. -/
-def observeRest (cfg : Config V) (smp : Sample V) (st : State V) : State V × List (Record V) :=
-  match st.table[smp.series]? with
-  | none =>
-    if st.table.size ≥ cfg.maxSeries then
-      ({ st with overflowSeries := st.overflowSeries + 1 },
-        [uncheckedRecord cfg smp (lagMs (satSub st.now smp.eventNs))])
-    else observeSeries cfg st smp (initSeries (cfg.resolve smp.series smp.cls) st.now)
-  | some ss => observeSeries cfg st smp ss
-
+/-- `observe` is staleness, then (revision 7) the lazy retire of a cluster member's own state,
+then the cap check and the per-series update for the keyed sample (`observeRest`, Model.lean). -/
 theorem observe_eq (cfg : Config V) (st : State V) (smp : Sample V) :
     observe cfg st smp =
       let r := fireStaleness cfg { st with now := max st.now smp.arrivalNs }
-      ((observeRest cfg smp r.1).1, r.2 ++ (observeRest cfg smp r.1).2) := by
-  unfold observe observeRest
-  dsimp only
-  generalize fireStaleness cfg _ = r
-  cases r.1.table[smp.series]? with
-  | none => dsimp only; split <;> rfl
-  | some _ => rfl
+      let r1 := clusterRetire cfg r.1 smp
+      ((observeRest cfg (smp.keyed cfg) r1.1).1,
+        r.2 ++ r1.2 ++ (observeRest cfg (smp.keyed cfg) r1.1).2) := rfl
+
+theorem resp_clusterRetire (cfg : Config V) (smp : Sample V) :
+    Resp (clusterRetire cfg · smp) := by
+  intro a b h
+  show (clusterRetire cfg a smp).2 = (clusterRetire cfg b smp).2 ∧
+    (clusterRetire cfg a smp).1.forget = (clusterRetire cfg b smp).1.forget
+  by_cases hc : cfg.rep smp.series = smp.series
+  · have e : ∀ x : State V, clusterRetire cfg x smp = (x, []) := fun x => by
+      simp [clusterRetire, hc]
+    rw [e, e]; exact ⟨rfl, h⟩
+  · have e : ∀ x : State V, clusterRetire cfg x smp = retire cfg x smp.series := fun x => by
+      simp [clusterRetire, hc]
+    rw [e, e]; exact resp_retire cfg smp.series a b h
 
 theorem resp_observeRest (cfg : Config V) (smp : Sample V) : Resp (observeRest cfg smp) := by
   intro a b h
@@ -517,6 +518,12 @@ theorem rs_flush (cfg : Config V) (st : State V) :
 theorem rs_retire (cfg : Config V) (st : State V) (s : UInt64) :
     (retire cfg st s).1.referenceStaleness = st.referenceStaleness := by
   unfold retire; split <;> rfl
+
+theorem rs_clusterRetire (cfg : Config V) (st : State V) (smp : Sample V) :
+    (clusterRetire cfg st smp).1.referenceStaleness = st.referenceStaleness := by
+  unfold clusterRetire; split
+  · rfl
+  · exact rs_retire cfg st smp.series
 
 theorem rs_observeRest (cfg : Config V) (smp : Sample V) (st : State V) :
     (observeRest cfg smp st).1.referenceStaleness = st.referenceStaleness := by
@@ -657,6 +664,12 @@ theorem retire_inv (cfg : Config V) (st : State V) (s : UInt64) (hi : IndexInv s
     · rw [ite_eq_right hk]
       exact ⟨fun h => h.2, fun h => ⟨fun e' => hk (by rw [← e']), h⟩⟩
 
+theorem clusterRetire_inv (cfg : Config V) (st : State V) (smp : Sample V) (hi : IndexInv st) :
+    IndexInv (clusterRetire cfg st smp).1 := by
+  unfold clusterRetire; split
+  · exact hi
+  · exact retire_inv cfg st smp.series hi
+
 /-- **No stale index entry after `retire`** (in index mode, under the invariant). -/
 theorem retire_no_stale (cfg : Config V) (st : State V) (k : UInt64) (hi : IndexInv st)
     (d : Int64) : (d, k) ∉ (retire cfg st k).1.index := by
@@ -688,6 +701,14 @@ theorem sim_fireStaleness (cfg : Config V) (a b : State V) (h : Sim a b) :
   · rw [(forEachSeries_fireOne_fields ..).2.2]; exact ha
   · rw [(forEachSeries_fireOne_fields ..).2.2]; exact hb
 
+theorem sim_clusterRetire (cfg : Config V) (smp : Sample V) (a b : State V) (h : Sim a b) :
+    (clusterRetire cfg a smp).2 = (clusterRetire cfg b smp).2 ∧
+      Sim (clusterRetire cfg a smp).1 (clusterRetire cfg b smp).1 := by
+  obtain ⟨hf, ha, hb, hi⟩ := h
+  obtain ⟨o1, f1⟩ := resp_clusterRetire cfg smp a b hf
+  exact ⟨o1, f1, by rw [rs_clusterRetire]; exact ha, by rw [rs_clusterRetire]; exact hb,
+    clusterRetire_inv cfg b smp hi⟩
+
 theorem sim_now (a b : State V) (h : Sim a b) (t : Int64) :
     Sim { a with now := max a.now t } { b with now := max b.now t } := by
   obtain ⟨hf, ha, hb, hi⟩ := h
@@ -712,10 +733,12 @@ theorem sim_step (a b : State V) (h : Sim a b) (cfg : Config V) (e : Event V) :
     rw [observe_eq, observe_eq]
     dsimp only
     obtain ⟨o1, h2⟩ := sim_fireStaleness cfg _ _ (sim_now a b h smp.arrivalNs)
-    obtain ⟨o2, f2⟩ := resp_observeRest cfg smp _ _ h2.1
-    refine ⟨by first | trivial | rfl, by rw [o1, o2], f2, ?_, ?_, observeRest_inv cfg smp _ h2.2.2.2⟩
-    · rw [rs_observeRest]; exact h2.2.1
-    · rw [rs_observeRest]; exact h2.2.2.1
+    obtain ⟨c1, h3⟩ := sim_clusterRetire cfg smp _ _ h2
+    obtain ⟨o2, f2⟩ := resp_observeRest cfg (smp.keyed cfg) _ _ h3.1
+    refine ⟨by first | trivial | rfl, by rw [o1, c1, o2], f2, ?_, ?_,
+      observeRest_inv cfg _ _ h3.2.2.2⟩
+    · rw [rs_observeRest]; exact h3.2.1
+    · rw [rs_observeRest]; exact h3.2.2.1
   | tick t =>
     simp only [step, tick]
     obtain ⟨o1, h2⟩ := sim_fireStaleness cfg _ _ (sim_now a b h t)

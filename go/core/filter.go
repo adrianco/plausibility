@@ -114,6 +114,7 @@ type Filter struct {
 	gwOn     bool
 	scratch  []uint64
 	rec      Record
+	keyed    Sample // the sample re-keyed to its cluster representative (revision 7)
 }
 
 type indexSlot struct {
@@ -266,7 +267,9 @@ func (f *Filter) setRung(sr *series, r Rung) {
 	sr.rung = r
 }
 
-// Observe processes one sample (section 5), emitting records to out.
+// Observe processes one sample (section 5), emitting records to out. A
+// sample of a series the table maps to a template cluster is processed, and
+// its records keyed, as the cluster's representative (section 2.2b).
 func (f *Filter) Observe(s *Sample, out Sink) {
 	t := f.table
 	if s.ArrivalNs > f.now {
@@ -274,6 +277,16 @@ func (f *Filter) Observe(s *Sample, out Sink) {
 	}
 	now := f.now
 	f.fireStale(out)
+	// Step 1a (revision 7, section 2.2b): the sample is processed as its
+	// effective series, the representative of its template cluster. State its
+	// own id still holds (from before it joined the cluster, or from when it
+	// was the representative) is retired first, exactly as Retire.
+	if e := t.Rep(s.Series); e != s.Series {
+		f.Retire(s.Series, out)
+		f.keyed = *s
+		f.keyed.Series = e
+		s = &f.keyed
+	}
 	arrival := now
 	lag := satSub(arrival, s.EventNs)
 	lms := lagMs(lag)

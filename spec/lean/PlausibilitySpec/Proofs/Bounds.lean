@@ -87,33 +87,6 @@ theorem observeSeries_table (cfg : Config V) (st : State V) (smp : Sample V)
   dsimp only
   rw [rollGlobal_table]
 
-/-- A sample creates at most one series, and only while the count is below the `max_series` of
-the table in force (section 5 step 2): afterwards the count is at most the larger of the count
-before and `max_series`. -/
-theorem observe_size (cfg : Config V) (st : State V) (smp : Sample V) :
-    (observe cfg st smp).1.table.size ≤ max st.table.size cfg.maxSeries ∧
-    (observe cfg st smp).1.table.size ≤ st.table.size + 1 := by
-  rw [observe_eq]
-  dsimp only
-  have h1 := fireStaleness_size cfg { st with now := max st.now smp.arrivalNs }
-  generalize fireStaleness cfg _ = r at h1 ⊢
-  change r.1.table.size = st.table.size at h1
-  unfold observeRest
-  split
-  · split
-    · show r.1.table.size ≤ _ ∧ r.1.table.size ≤ _
-      omega
-    · rename_i hcap
-      obtain ⟨v, hv⟩ := observeSeries_table cfg r.1 smp
-        (initSeries (cfg.resolve smp.series smp.cls) r.1.now)
-      rw [hv]
-      have := size_insert_le r.1.table smp.series v
-      omega
-  · rename_i ss hss
-    obtain ⟨v, hv⟩ := observeSeries_table cfg r.1 smp ss
-    rw [hv, size_insert_of_getElem? hss]
-    omega
-
 /-- `retire` removes exactly the retired series from the count. -/
 theorem retire_size (cfg : Config V) (st : State V) (k : UInt64) :
     (retire cfg st k).1.table.size = if k ∈ st.table then st.table.size - 1 else st.table.size := by
@@ -137,6 +110,44 @@ theorem retire_size_live (cfg : Config V) (st : State V) (k : UInt64) (ss : Seri
       rw [Std.HashMap.isEmpty_eq_size_eq_zero, hz]; rfl
     exact Std.HashMap.isEmpty_iff_forall_not_mem.mp he k hm
   omega
+
+/-- Revision 7: the lazy retire of a cluster member never adds a series. -/
+theorem clusterRetire_size (cfg : Config V) (st : State V) (smp : Sample V) :
+    (clusterRetire cfg st smp).1.table.size ≤ st.table.size := by
+  unfold clusterRetire
+  split
+  · exact Nat.le_refl _
+  · rw [retire_size]; split <;> omega
+
+/-- A sample creates at most one series, and only while the count is below the `max_series` of
+the table in force (section 5 step 2): afterwards the count is at most the larger of the count
+before and `max_series`. (Revision 7: the series created is the sample's effective series, and
+the lazy retire of the sample's own id may first remove one.) -/
+theorem observe_size (cfg : Config V) (st : State V) (smp : Sample V) :
+    (observe cfg st smp).1.table.size ≤ max st.table.size cfg.maxSeries ∧
+    (observe cfg st smp).1.table.size ≤ st.table.size + 1 := by
+  rw [observe_eq]
+  dsimp only
+  have h1 := fireStaleness_size cfg { st with now := max st.now smp.arrivalNs }
+  generalize fireStaleness cfg _ = r at h1 ⊢
+  change r.1.table.size = st.table.size at h1
+  have h2 := clusterRetire_size cfg r.1 smp
+  generalize clusterRetire cfg r.1 smp = r1 at h2 ⊢
+  unfold observeRest
+  split
+  · split
+    · show r1.1.table.size ≤ _ ∧ r1.1.table.size ≤ _
+      omega
+    · rename_i hcap
+      obtain ⟨v, hv⟩ := observeSeries_table cfg r1.1 (smp.keyed cfg)
+        (initSeries (cfg.resolve (smp.keyed cfg).series (smp.keyed cfg).cls) r1.1.now)
+      rw [hv]
+      have := size_insert_le r1.1.table (smp.keyed cfg).series v
+      omega
+  · rename_i ss hss
+    obtain ⟨v, hv⟩ := observeSeries_table cfg r1.1 (smp.keyed cfg) ss
+    rw [hv, size_insert_of_getElem? hss]
+    omega
 
 /-- The largest `max_series` among the table events of a stream. -/
 def cfgCap : List (Event V) → Nat
@@ -387,20 +398,6 @@ theorem observeSeries_hz (cfg : Config V) (st : State V) (smp : Sample V) (ss : 
   rw [rollGlobal_table] at h
   exact this s ss' h
 
-theorem observe_hz (cfg : Config V) (st : State V) (smp : Sample V) (hi : HZInv st) :
-    HZInv (observe cfg st smp).1 := by
-  rw [observe_eq]
-  dsimp only
-  have h1 := fireStaleness_hz cfg { st with now := max st.now smp.arrivalNs } hi
-  generalize fireStaleness cfg _ = r at h1 ⊢
-  unfold observeRest
-  split
-  · split
-    · exact h1
-    · exact observeSeries_hz cfg _ smp _ h1 (fun _ => rfl)
-  · rename_i ss hss
-    exact observeSeries_hz cfg _ smp _ h1 (h1 _ _ hss)
-
 theorem flushSeries_hz (cfg : Config V) (st : State V) (s : UInt64) (hi : HZInv st) :
     HZInv (flushSeries cfg st s).1 := by
   unfold flushSeries
@@ -415,6 +412,26 @@ theorem retire_hz (cfg : Config V) (st : State V) (k : UInt64) (hi : HZInv st) :
   split at h
   · cases h
   · exact hi s ss h
+
+theorem observe_hz (cfg : Config V) (st : State V) (smp : Sample V) (hi : HZInv st) :
+    HZInv (observe cfg st smp).1 := by
+  rw [observe_eq]
+  dsimp only
+  have h1 := fireStaleness_hz cfg { st with now := max st.now smp.arrivalNs } hi
+  generalize fireStaleness cfg _ = r at h1 ⊢
+  have h2 : HZInv (clusterRetire cfg r.1 smp).1 := by
+    unfold clusterRetire
+    split
+    · exact h1
+    · exact retire_hz cfg r.1 smp.series h1
+  generalize clusterRetire cfg r.1 smp = r1 at h2 ⊢
+  unfold observeRest
+  split
+  · split
+    · exact h2
+    · exact observeSeries_hz cfg _ _ _ h2 (fun _ => rfl)
+  · rename_i ss hss
+    exact observeSeries_hz cfg _ _ _ h2 (h2 _ _ hss)
 
 theorem step_hz (cs : Config V × State V) (e : Event V) (hi : HZInv cs.2) :
     HZInv (step cs e).1.2 := by

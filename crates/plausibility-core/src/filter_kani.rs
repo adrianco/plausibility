@@ -600,7 +600,9 @@ fn op_ladder(sh: C1) {
 /// The glue of observe (time, lookup, find-or-create, the overflow path)
 /// with the three phases replaced by stubs that assert their preconditions
 /// (`kani_*_pre`) and `fire_stale` by its postcondition. Any series id:
-/// existing, new, or rejected at the cap.
+/// existing, new, or rejected at the cap. `ThresholdTable::rep` is replaced by
+/// any id (`rep_any`), so the effective series may differ from the received
+/// one and the lazy retire of section 5 step 1a (revision 7) runs for real.
 fn op_observe_glue(sh: C1) {
     let Some(mut f) = c1_state(sh) else { return };
     let id: u64 = if kani::any() && sh.series == 2 {
@@ -681,6 +683,7 @@ macro_rules! c1_observe_harnesses {
         #[kani::stub(super::lag_ms, lag_ms_model)]
         #[kani::stub(crate::config::ThresholdTable::lookup, crate::config::kani_stubs::lookup_any)]
         #[kani::stub(crate::config::ThresholdTable::resolve, crate::config::kani_stubs::resolve_any)]
+        #[kani::stub(crate::config::ThresholdTable::rep, crate::config::kani_stubs::rep_any)]
         #[kani::stub(Core::fire_stale, Core::kani_fire_stale_post)]
         #[kani::stub(Core::window_step, Core::kani_window_step_pre)]
         #[kani::stub(Core::check_update, Core::kani_check_update_pre)]

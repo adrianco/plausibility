@@ -36,7 +36,7 @@ pub fn cfg(c: &cp::input::SeriesConfig) -> pc::SeriesConfig {
 }
 
 /// Core table from a `config` line: per-series entries (with cold flags) and
-/// class entries, each resolved over the default.
+/// class entries, each resolved over the default, and template clusters.
 pub fn table(t: &cp::input::ThresholdTable) -> Result<pc::ThresholdTable, pc::ConfigError> {
     let mut b = pc::ThresholdTable::builder(t.threshold_version)
         .max_series(t.max_series as usize)
@@ -55,6 +55,10 @@ pub fn table(t: &cp::input::ThresholdTable) -> Result<pc::ThresholdTable, pc::Co
     }
     for (c, o) in &t.classes {
         b = b.class(c.0, cfg(&t.default.with(o)));
+    }
+    // Template clusters (hot-path.md section 2.2b, revision 7).
+    for (id, c) in &t.clusters {
+        b = b.cluster(id.0, *c);
     }
     b.build()
 }

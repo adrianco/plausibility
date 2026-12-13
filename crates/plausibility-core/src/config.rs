@@ -1,5 +1,6 @@
-//! Threshold table: per-series configuration (hot-path.md section 2.3) and
-//! cold-path flags (section 8). Immutable once built.
+//! Threshold table: per-series configuration (hot-path.md section 2.3),
+//! template clusters (section 2.2b, revision 7) and cold-path flags
+//! (section 8). Immutable once built.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -118,6 +119,13 @@ pub struct ThresholdTable {
     /// Open-addressing index into `entries` (0 = empty, else entry index + 1).
     slots: Vec<u32>,
     mask: usize,
+    /// Template clusters (section 2.2b): `(series, representative)` for every
+    /// mapped series whose representative is another series, precomputed at
+    /// build so that [`ThresholdTable::rep`] is one probe and allocation-free.
+    reps: Vec<(u64, u64)>,
+    /// Open-addressing index into `reps` (0 = empty, else index + 1).
+    rep_slots: Vec<u32>,
+    rep_mask: usize,
 }
 
 /// Builder for [`ThresholdTable`].
@@ -130,6 +138,23 @@ pub struct TableBuilder {
     default: SeriesEntry,
     entries: Vec<(u64, SeriesEntry)>,
     classes: Vec<(u32, SeriesConfig)>,
+    clusters: Vec<(u64, u32)>,
+}
+
+/// Open-addressing index (linear probing, at most half full) over the keys
+/// `ids`: slot value 0 = empty, else key index + 1.
+fn build_index(ids: impl Iterator<Item = u64>, n: usize) -> (Vec<u32>, usize) {
+    let cap = (n * 2).next_power_of_two().max(2);
+    let mut slots = vec![0u32; cap];
+    let mask = cap - 1;
+    for (i, id) in ids.enumerate() {
+        let mut h = mix(id) as usize & mask;
+        while slots[h] != 0 {
+            h = (h + 1) & mask;
+        }
+        slots[h] = i as u32 + 1;
+    }
+    (slots, mask)
 }
 
 #[inline]
@@ -173,7 +198,16 @@ impl TableBuilder {
             default: SeriesEntry::default(),
             entries: Vec::new(),
             classes: Vec::new(),
+            clusters: Vec::new(),
         }
+    }
+    /// Template cluster of a series (section 2.2b, revision 7): every series
+    /// mapped to the same cluster id is processed as its representative, the
+    /// smallest series id of the cluster. A later call for the same series
+    /// replaces the earlier one.
+    pub fn cluster(mut self, series: u64, cluster: u32) -> Self {
+        self.clusters.push((series, cluster));
+        self
     }
     /// Full (already merged over the default) configuration for a class
     /// (section 2.3, revision 6). A later call for the same class replaces it.
@@ -240,16 +274,25 @@ impl TableBuilder {
         for (c, cfg) in &self.classes {
             check(cfg, None).map_err(|_| ConfigError::Class(*c))?;
         }
-        let cap = (self.entries.len() * 2).next_power_of_two().max(2);
-        let mut slots = vec![0u32; cap];
-        let mask = cap - 1;
-        for (i, (id, _)) in self.entries.iter().enumerate() {
-            let mut h = mix(*id) as usize & mask;
-            while slots[h] != 0 {
-                h = (h + 1) & mask;
+        let (slots, mask) = build_index(self.entries.iter().map(|e| e.0), self.entries.len());
+        // Clusters: last mapping per series wins; then, per cluster, the
+        // smallest series id is the representative of every member.
+        self.clusters.reverse();
+        self.clusters.sort_by_key(|e| e.0);
+        self.clusters.dedup_by_key(|e| e.0);
+        self.clusters.sort_unstable_by_key(|&(id, c)| (c, id));
+        let mut reps: Vec<(u64, u64)> = Vec::new();
+        let mut k = 0;
+        while k < self.clusters.len() {
+            let (rep, c) = self.clusters[k];
+            let mut j = k + 1;
+            while j < self.clusters.len() && self.clusters[j].1 == c {
+                reps.push((self.clusters[j].0, rep));
+                j += 1;
             }
-            slots[h] = i as u32 + 1;
+            k = j;
         }
+        let (rep_slots, rep_mask) = build_index(reps.iter().map(|r| r.0), reps.len());
         Ok(ThresholdTable {
             version: self.version,
             max_series: self.max_series,
@@ -260,6 +303,9 @@ impl TableBuilder {
             classes: self.classes,
             slots,
             mask,
+            reps,
+            rep_slots,
+            rep_mask,
         })
     }
 }
@@ -316,6 +362,30 @@ impl ThresholdTable {
             h = (h + 1) & self.mask;
         }
         &self.default
+    }
+    /// Effective series id (section 2.2b, revision 7): the representative of
+    /// `id`'s template cluster, the smallest series id mapped to the same
+    /// cluster; `id` itself when the table does not map it (or it is the
+    /// smallest). One probe, no allocation; free when the table has no clusters.
+    #[inline]
+    pub fn rep(&self, id: u64) -> u64 {
+        if self.reps.is_empty() {
+            return id;
+        }
+        let mut h = mix(id) as usize & self.rep_mask;
+        // The index is at most half full, so an empty slot ends every probe.
+        for _ in 0..self.rep_slots.len() {
+            let s = self.rep_slots[h];
+            if s == 0 {
+                break;
+            }
+            let r = self.reps[(s - 1) as usize];
+            if r.0 == id {
+                return r.1;
+            }
+            h = (h + 1) & self.rep_mask;
+        }
+        id
     }
     /// Configuration for a sample (section 2.3): the per-series entry, else
     /// the class entry, else the default. Cold-path flags always come from
@@ -411,6 +481,15 @@ pub(crate) mod kani_stubs {
         }))
     }
 
+    /// Over-approximates `ThresholdTable::rep`: any series id (the real
+    /// function returns `id` or a series of the table's clusters). Lets the
+    /// `observe` glue harnesses reach the lazy retire of a cluster member
+    /// (section 5 step 1a, revision 7).
+    #[allow(dead_code)] // used only through `kani::stub`
+    pub(crate) fn rep_any(_t: &ThresholdTable, _id: u64) -> u64 {
+        kani::any()
+    }
+
     /// Over-approximates `ThresholdTable::resolve`: a fresh, arbitrary valid
     /// configuration (the real function returns a validated configuration of
     /// the table: `lookup_resolve_0, lookup_resolve_1`).
@@ -441,6 +520,9 @@ pub(crate) mod kani_stubs {
             classes: alloc::vec::Vec::new(),
             slots: alloc::vec![0; 2],
             mask: 1,
+            reps: alloc::vec::Vec::new(),
+            rep_slots: alloc::vec![0; 2],
+            rep_mask: 1,
         }
     }
 
@@ -450,6 +532,9 @@ pub(crate) mod kani_stubs {
         }
         pub(crate) fn kani_classes(&self) -> &[(u32, SeriesConfig)] {
             &self.classes
+        }
+        pub(crate) fn kani_reps(&self) -> &[(u64, u64)] {
+            &self.reps
         }
     }
 }

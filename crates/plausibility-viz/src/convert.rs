@@ -52,6 +52,10 @@ pub fn table(t: &ThresholdTable) -> Result<pc::ThresholdTable, pc::ConfigError> 
     for (c, o) in &t.classes {
         b = b.class(c.0, series_config(&t.default.with(o)));
     }
+    // Template clusters (hot-path.md section 2.2b, revision 7).
+    for (id, c) in &t.clusters {
+        b = b.cluster(id.0, *c);
+    }
     b.build()
 }
 

@@ -137,7 +137,17 @@ def decodeConfig (o : JVal) : D (Config FVal) := do
       classes := classes.insert c (← applySeriesConfig dflt v)
   | some _ => throw "classes: expected object"
   | none => pure ()
-  return { version, maxSeries, globalBudget, coldEnabled, default := dflt, overrides, classes }
+  -- revision 7: template clusters, series id (decimal string key) to cluster id (u32)
+  let mut clusters : Std.HashMap UInt64 Nat := {}
+  match o.get? "clusters" with
+  | some (.obj kvs) =>
+    for (k, v) in kvs do
+      let s ← toU64 "clusters key" (.str k)
+      clusters := clusters.insert s (← toNatBounded "cluster id" U32_MAX v)
+  | some _ => throw "clusters: expected object"
+  | none => pure ()
+  return { version, maxSeries, globalBudget, coldEnabled, default := dflt, overrides, classes,
+           clusters }
 
 def decodeEvent (o : JVal) : D (Event FVal) := do
   match o.get? "kind" with

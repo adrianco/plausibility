@@ -1,6 +1,6 @@
 # Stream and corpus formats
 
-Version 1 · 10 December 2026
+Version 1 · 10 December 2026 (template clusters added 12 December 2026, hot-path.md revision 7)
 
 All files are JSON Lines (one JSON object per line, UTF-8). They are shared by the simulator, the Lean model, the Rust and Go hot paths, the scorer and the visualiser.
 
@@ -20,7 +20,7 @@ The first line is the threshold table; then events in arrival order.
  "default":{"kind":"gauge","min":"-Inf","max":"+Inf","max_step":"+Inf","expected_interval_ns":10000000000,
             "stale_factor":3,"infrequent_factor":2,"lag_floor_ns":2000000000,"lag_factor":4,
             "future_tolerance_ns":1000000000,"budget":100,"window_ns":1000000000,"sample_keep":16,"warmup":4},
- "series":{"1234":{"kind":"counter","min":0}}}
+ "series":{"1234":{"kind":"counter","min":0}},"clusters":{"1234":7,"1235":7}}
 {"kind":"sample","series":"1234","event_ns":0,"arrival_ns":5000000,"seq":"1","value":42.0}
 {"kind":"sample","series":"1234","event_ns":0,"arrival_ns":5000000,"seq":"1","value":42.0,"start_ns":-3600000000000,"class":2}
 {"kind":"retire","series":"1234"}
@@ -28,7 +28,7 @@ The first line is the threshold table; then events in arrival order.
 {"kind":"flush"}
 ```
 
-Per-series entries, and class entries under `"classes":{"<u32>":{...}}`, override only the fields they name. Sample fields `start_ns` and `class` are optional (default 0); `start_ns` is a JSON number like other times. `kind` is `gauge`, `counter` or `delta`. A `config` line later in the stream replaces the table from that point (cold-path publication; the version must increase). It may carry per-series `cold_flags` (int) and `cold_valid_until_ns`.
+Per-series entries, and class entries under `"classes":{"<u32>":{...}}`, override only the fields they name. Sample fields `start_ns` and `class` are optional (default 0); `start_ns` is a JSON number like other times. `kind` is `gauge`, `counter` or `delta`. A `config` line later in the stream replaces the table from that point (cold-path publication; the version must increase). It may carry per-series `cold_flags` (int) and `cold_valid_until_ns`. The optional `clusters` map (hot-path.md section 2.2b, revision 7) maps series ids, written as decimal string keys like `series` keys, to template cluster ids, JSON integers in the `u32` range; a value outside it, or a key that is not a decimal u64, makes the line malformed. It is omitted when empty. Every series of a cluster is processed as its representative, the smallest series id of the cluster, and output records carry that id (an echoed `sample` record included).
 
 ## Output stream (`output.jsonl`)
 

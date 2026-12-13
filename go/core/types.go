@@ -1,5 +1,5 @@
 // Package core is the native Go port of the plausibility filter's hot path,
-// implementing docs/spec/hot-path.md (revision 6). It mirrors the Rust
+// implementing docs/spec/hot-path.md (revision 7). It mirrors the Rust
 // reference crate plausibility-core and must produce output identical to the
 // Lean model for every input stream.
 //

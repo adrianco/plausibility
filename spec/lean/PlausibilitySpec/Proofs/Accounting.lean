@@ -125,43 +125,34 @@ theorem observeSeries_ok (cfg : Config V) (st : State V) (smp : Sample V) (ss : 
   simp only [State.pend, rollGlobal_table] at *
   exact this
 
-/-- Section 10 (2), fail-open: every `observe` — checked, or passed `UNCHECKED` at the
-cardinality cap — increases the series' accounting (`acct` of the records emitted plus what
-the series holds pending) by exactly one, and changes no other series' accounting. -/
-theorem observe_ok (cfg : Config V) (st : State V) (smp : Sample V) (h : Inv st) :
-    OpOK st (observe cfg st smp) (fun s => if smp.series = s then 1 else 0) := by
-  unfold observe
-  dsimp only
-  have h0 : Inv { st with now := max st.now smp.arrivalNs } := h
-  obtain ⟨f1, f2, f3⟩ := fireStaleness_ok cfg { st with now := max st.now smp.arrivalNs } h0
-  generalize fireStaleness cfg { st with now := max st.now smp.arrivalNs } = r at f1 f2 f3
-  have f3' : ∀ s, acct s r.2 + r.1.pend s = st.pend s := f3
+/-- Section 5 steps 2 to 5 for a keyed sample: checked, or passed `UNCHECKED` at the
+cardinality cap, it adds exactly one to the accounting of `smp.series` and none to others. -/
+theorem observeRest_ok (cfg : Config V) (smp : Sample V) (st : State V) (h : Inv st) :
+    OpOK st (observeRest cfg smp st) (fun s => if smp.series = s then 1 else 0) := by
+  unfold observeRest
   split
   · rename_i hnone
     split
-    · refine ⟨f1, AllOK.append f2 (fun x hx => by
+    · refine ⟨h, fun x hx => by
         simp only [List.mem_singleton] at hx; subst hx
         refine ⟨by simp [Record.weight, Record.members, uncheckedRecord, mkVerdict], ?_, trivial⟩
         intro m hm
         simp only [Record.members, uncheckedRecord, List.mem_singleton] at hm
-        subst hm; exact subset_refl _), ?_⟩
+        subst hm; exact subset_refl _, ?_⟩
       intro s
-      have := f3' s
-      simp only [acct_append, State.pend] at *
+      simp only [State.pend]
       by_cases hs : smp.series = s
-      · subst hs; simp [uncheckedRecord, Record.series, Record.weight, mkVerdict]; omega
-      · simp [uncheckedRecord, Record.series, hs]; omega
-    · have hold : tpend r.1.table smp.series = (initSeries (cfg.resolve smp.series smp.cls) r.1.now).pend := by
+      · subst hs; simp [uncheckedRecord, Record.series, Record.weight, mkVerdict, acct, tpend,
+          hnone]
+      · simp [uncheckedRecord, Record.series, hs, acct]
+    · have hold : tpend st.table smp.series =
+          (initSeries (cfg.resolve smp.series smp.cls) st.now).pend := by
         simp [tpend, hnone, initSeries, SeriesState.pend, Pending.count]
-      obtain ⟨o1, o2, o3⟩ := observeSeries_ok cfg r.1 smp _ f1 hold
+      exact observeSeries_ok cfg st smp _ h hold
         ⟨trivial, rfl, fun m hm => (by simp [initSeries] at hm), Nat.zero_le _⟩
-      refine ⟨o1, AllOK.append f2 o2, fun s => ?_⟩
-      have := f3' s; have := o3 s; simp only [acct_append] at *; omega
   · rename_i ss hss
-    have hold : tpend r.1.table smp.series = ss.pend := by simp [tpend, hss]
-    obtain ⟨o1, o2, o3⟩ := observeSeries_ok cfg r.1 smp ss f1 hold (f1 _ _ hss)
-    refine ⟨o1, AllOK.append f2 o2, fun s => ?_⟩
-    have := f3' s; have := o3 s; simp only [acct_append] at *; omega
+    have hold : tpend st.table smp.series = ss.pend := by simp [tpend, hss]
+    exact observeSeries_ok cfg st smp ss h hold (h _ _ hss)
 
 theorem tick_ok (cfg : Config V) (st : State V) (t : Int64) (h : Inv st) :
     OpOK st (tick cfg st t) (fun _ => 0) :=
@@ -267,6 +258,40 @@ theorem retire_ok (cfg : Config V) (st : State V) (k : UInt64) (h : Inv st) :
       · simp [hk, acct_of_series_ne (fun r hr => (o1 r hr).1) hk]
     · simp [State.pend, tpend]
 
+/-- Revision 7: the lazy retire of a cluster member's own state conserves accounting. -/
+theorem clusterRetire_ok (cfg : Config V) (st : State V) (smp : Sample V) (h : Inv st) :
+    OpOK st (clusterRetire cfg st smp) (fun _ => 0) := by
+  unfold clusterRetire
+  split
+  · exact ⟨h, allOK_nil, fun s => by simp⟩
+  · exact (retire_ok cfg st smp.series h).1
+
+/-- Section 10 (2), fail-open: every `observe` (checked, or passed `UNCHECKED` at the
+cardinality cap) increases the accounting (`acct` of the records emitted plus what the series
+holds pending) of the sample's effective series, the representative of its id in the table in
+force (revision 7), by exactly one, and changes no other series' accounting. Without clusters
+the effective series is the sample's own (`rep_of_unmapped`). -/
+theorem observe_ok (cfg : Config V) (st : State V) (smp : Sample V) (h : Inv st) :
+    OpOK st (observe cfg st smp) (fun s => if cfg.rep smp.series = s then 1 else 0) := by
+  unfold observe
+  dsimp only
+  have h0 : Inv { st with now := max st.now smp.arrivalNs } := h
+  obtain ⟨f1, f2, f3⟩ := fireStaleness_ok cfg { st with now := max st.now smp.arrivalNs } h0
+  generalize fireStaleness cfg { st with now := max st.now smp.arrivalNs } = r at f1 f2 f3
+  have f3' : ∀ s, acct s r.2 + r.1.pend s = st.pend s := f3
+  obtain ⟨c1, c2, c3⟩ := clusterRetire_ok cfg r.1 smp f1
+  generalize clusterRetire cfg r.1 smp = r1 at c1 c2 c3
+  obtain ⟨o1, o2, o3⟩ := observeRest_ok cfg (smp.keyed cfg) r1.1 c1
+  generalize observeRest cfg (smp.keyed cfg) r1.1 = r2 at o1 o2 o3
+  refine ⟨o1, AllOK.append (AllOK.append f2 c2) o2, fun s => ?_⟩
+  have e1 := f3' s
+  have e2 := c3 s
+  have e3 := o3 s
+  have hk : (smp.keyed cfg).series = cfg.rep smp.series := rfl
+  rw [hk] at e3
+  simp only [acct_append, Nat.add_zero] at e1 e2 e3 ⊢
+  omega
+
 theorem flush_ok (cfg : Config V) (st : State V) (h : Inv st) :
     OpOK st (flush cfg st) (fun _ => 0) ∧ ∀ s, (flush cfg st).1.pend s = 0 := by
   refine ⟨forEachSeries_ok _ (fun st s h => flushSeries_ok cfg st s h) _ _ h, fun s => ?_⟩
@@ -278,40 +303,47 @@ theorem flush_ok (cfg : Config V) (st : State V) (h : Inv st) :
 
 /-! ## Event streams -/
 
+theorem step_fst (cs : Config V × State V) (e : Event V) : (step cs e).1.1 = cs.1.next e := by
+  cases e with
+  | config c =>
+    by_cases hc : (c.valid && decide (c.version > cs.1.version)) = true <;>
+      simp [step, Config.next, hc]
+  | sample x => rfl
+  | tick t => rfl
+  | flush => rfl
+  | retire k => rfl
+
 theorem step_ok (cs : Config V × State V) (e : Event V) (h : Inv cs.2) :
-    OpOK cs.2 ((step cs e).1.2, (step cs e).2) (fun s => received s [e]) := by
+    OpOK cs.2 ((step cs e).1.2, (step cs e).2) (fun s => received1 cs.1 s e) := by
   cases e with
   | config c =>
     simp only [step]
     split
-    · exact ⟨h, allOK_nil, fun s => by simp [received]⟩
-    · exact ⟨h, allOK_nil, fun s => by simp [received, State.pend]⟩
+    · exact ⟨h, allOK_nil, fun s => by simp [received1]⟩
+    · exact ⟨h, allOK_nil, fun s => by simp [received1, State.pend]⟩
   | sample x =>
     obtain ⟨a, b, c⟩ := observe_ok cs.1 cs.2 x h
-    exact ⟨a, b, fun s => by simpa [step, received] using c s⟩
+    exact ⟨a, b, fun s => by simpa [step, received1] using c s⟩
   | tick t =>
     obtain ⟨a, b, c⟩ := tick_ok cs.1 cs.2 t h
-    exact ⟨a, b, fun s => by simpa [step, received] using c s⟩
+    exact ⟨a, b, fun s => by simpa [step, received1] using c s⟩
   | flush =>
     obtain ⟨⟨a, b, c⟩, _⟩ := flush_ok cs.1 cs.2 h
-    exact ⟨a, b, fun s => by simpa [step, received] using c s⟩
+    exact ⟨a, b, fun s => by simpa [step, received1] using c s⟩
   | retire x =>
     obtain ⟨⟨a, b, c⟩, _⟩ := retire_ok cs.1 cs.2 x h
-    exact ⟨a, b, fun s => by simpa [step, received] using c s⟩
-
-theorem received_cons (s : UInt64) (e : Event V) (rest : List (Event V)) :
-    received s (e :: rest) = received s [e] + received s rest := by
-  cases e <;> simp [received]
+    exact ⟨a, b, fun s => by simpa [step, received1] using c s⟩
 
 theorem runEvents_ok : ∀ (evs : List (Event V)) (cs : Config V × State V), Inv cs.2 →
-    OpOK cs.2 ((runEvents cs evs).1.2, (runEvents cs evs).2) (fun s => received s evs)
+    OpOK cs.2 ((runEvents cs evs).1.2, (runEvents cs evs).2) (fun s => received cs.1 s evs)
   | [], cs, h => ⟨h, allOK_nil, fun s => by simp [runEvents, received]⟩
   | e :: rest, cs, h => by
     obtain ⟨a1, a2, a3⟩ := step_ok cs e h
     obtain ⟨b1, b2, b3⟩ := runEvents_ok rest (step cs e).1 a1
     refine ⟨b1, AllOK.append a2 b2, fun s => ?_⟩
+    rw [step_fst] at b3
     have := a3 s; have := b3 s
-    simp only [runEvents, acct_append, received_cons s e rest] at *
+    simp only [runEvents, acct_append, received] at *
     omega
 
 theorem init_inv (b : Bool) : Inv (State.init b : State V) := by
@@ -334,10 +366,12 @@ theorem runEvents_append : ∀ (a b : List (Event V)) (cs : Config V × State V)
 /-- **Section 10 (1), accounting invariant.** From the initial state, over any event stream
 (including threshold-table changes), for every series: the sum over its emitted `Sample`,
 `Run` and `Summary` records of `1 + suppressed`, plus what it still holds (pending run or
-summary count and `held_suppressed`), equals the samples received for it. -/
+summary count and `held_suppressed`), equals the samples received for it. Since revision 7 a
+sample is received for its effective series: the representative of its id in the table in force
+when it arrives (`received`). Without clusters that is its own id (`accounting_raw`). -/
 theorem accounting (b : Bool) (cfg : Config V) (evs : List (Event V)) (s : UInt64) :
     let r := runEvents (cfg, State.init b) evs
-    acct s r.2 + r.1.2.pend s = received s evs := by
+    acct s r.2 + r.1.2.pend s = received cfg s evs := by
   obtain ⟨_, _, h⟩ := runEvents_ok evs (cfg, State.init b) (init_inv b)
   have := h s
   simp only [init_pend] at this
@@ -346,7 +380,7 @@ theorem accounting (b : Bool) (cfg : Config V) (evs : List (Event V)) (s : UInt6
 /-- **Section 10 (1), after flush.** Once all pending runs and summaries are flushed, the
 emitted records alone account for every sample received. -/
 theorem accounting_after_flush (b : Bool) (cfg : Config V) (evs : List (Event V)) (s : UInt64) :
-    acct s (runEvents (cfg, State.init b) (evs ++ [.flush])).2 = received s evs := by
+    acct s (runEvents (cfg, State.init b) (evs ++ [.flush])).2 = received cfg s evs := by
   rw [runEvents_append]
   have h1 := accounting b cfg evs s
   obtain ⟨hinv, _, _⟩ := runEvents_ok evs (cfg, State.init b) (init_inv b)
@@ -358,11 +392,65 @@ theorem accounting_after_flush (b : Bool) (cfg : Config V) (evs : List (Event V)
   omega
 
 /-- **Section 10 (2), fail-open**, at the level of whole streams: each sample event adds
-exactly one to its series' accounting and none to any other series. -/
+exactly one to its effective series' accounting (revision 7) and none to any other series. -/
 theorem fail_open (cfg : Config V) (st : State V) (smp : Sample V) (h : Inv st) (s : UInt64) :
     acct s (observe cfg st smp).2 + (observe cfg st smp).1.pend s =
-      st.pend s + (if smp.series = s then 1 else 0) :=
+      st.pend s + (if cfg.rep smp.series = s then 1 else 0) :=
   (observe_ok cfg st smp h).2.2 s
+
+/-! ## Revision 7: without clusters, effective ids are the ids received -/
+
+/-- A table that maps no series to a cluster: every series is its own representative. -/
+def NoClusters (c : Config V) : Prop := ∀ s, c.rep s = s
+
+theorem rep_of_unmapped (c : Config V) (s : UInt64) (h : c.clusters[s]? = none) :
+    c.rep s = s := by
+  simp [Config.rep, h]
+
+theorem noClusters_of_unmapped (c : Config V) (h : ∀ s : UInt64, c.clusters[s]? = none) : NoClusters c :=
+  fun s => rep_of_unmapped c s (h s)
+
+theorem keyed_of_noClusters (c : Config V) (h : NoClusters c) (smp : Sample V) :
+    smp.keyed c = smp := by
+  simp [Sample.keyed, h smp.series]
+
+theorem received_eq_raw (c : Config V) (s : UInt64) : ∀ (evs : List (Event V)),
+    NoClusters c → (∀ c', Event.config c' ∈ evs → NoClusters c') →
+      received c s evs = receivedRaw s evs
+  | [], _, _ => rfl
+  | e :: rest, hc, he => by
+    have he' : ∀ c', Event.config c' ∈ rest → NoClusters c' :=
+      fun c' h => he c' (List.mem_cons_of_mem _ h)
+    cases e with
+    | config c' =>
+      have hn : NoClusters (c.next (.config c')) := by
+        simp only [Config.next]; split
+        · exact he c' (List.mem_cons_self ..)
+        · exact hc
+      simp only [received, received1, receivedRaw, Nat.zero_add]
+      exact received_eq_raw _ s rest hn he'
+    | sample x =>
+      simp only [received, received1, receivedRaw, hc x.series, Config.next]
+      rw [received_eq_raw _ s rest hc he']
+    | tick t =>
+      simp only [received, received1, receivedRaw, Config.next, Nat.zero_add]
+      exact received_eq_raw _ s rest hc he'
+    | flush =>
+      simp only [received, received1, receivedRaw, Config.next, Nat.zero_add]
+      exact received_eq_raw _ s rest hc he'
+    | retire k =>
+      simp only [received, received1, receivedRaw, Config.next, Nat.zero_add]
+      exact received_eq_raw _ s rest hc he'
+
+/-- **Section 10 (1) without clusters.** When neither the initial table nor any table in the
+stream maps a series to a cluster, the accounting invariant holds per series id as received,
+exactly as in revision 6. -/
+theorem accounting_raw (b : Bool) (cfg : Config V) (evs : List (Event V)) (s : UInt64)
+    (hc : NoClusters cfg) (he : ∀ c', Event.config c' ∈ evs → NoClusters c') :
+    let r := runEvents (cfg, State.init b) evs
+    acct s r.2 + r.1.2.pend s = receivedRaw s evs := by
+  rw [← received_eq_raw cfg s evs hc he]
+  exact accounting b cfg evs s
 
 end Plausibility
 

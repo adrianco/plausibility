@@ -59,6 +59,8 @@ structure Config where
   overrides : Std.HashMap UInt64 (SeriesConfig V)
   /-- class entries (revision 6), resolved over the default -/
   classes : Std.HashMap Nat (SeriesConfig V) := {}
+  /-- template clusters (revision 7, section 2.2b): series id to cluster id (a `u32`) -/
+  clusters : Std.HashMap UInt64 Nat := {}
 
 variable {V}
 
@@ -71,6 +73,19 @@ def Config.resolve (c : Config V) (s : UInt64) (cls : Nat) : SeriesConfig V :=
   match c.overrides[s]? with
   | some sc => sc
   | none => c.classes.getD cls c.default
+
+/-- Section 2.2b (revision 7): the representative of series `s` in this table, the smallest
+series id mapped to the same cluster as `s`; a series the table does not map is its own
+representative. -/
+def Config.rep (c : Config V) (s : UInt64) : UInt64 :=
+  match c.clusters[s]? with
+  | none => s
+  | some k => c.clusters.fold (init := s) fun acc t k' => if k' == k && t < acc then t else acc
+
+/-- The sample as processed (revision 7): keyed by its effective series id, the representative
+of its own id. Every other field is as received. -/
+def Sample.keyed (smp : Sample V) (c : Config V) : Sample V :=
+  { smp with series := c.rep smp.series }
 
 /-- A sample folded into a run or summary, with the hot flags computed for it. This is a
 ghost list used only by the proofs of section 10 properties 5 and 6; it is never output and

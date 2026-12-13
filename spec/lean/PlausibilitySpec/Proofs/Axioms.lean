@@ -78,3 +78,9 @@ open Plausibility
 #print axioms ewma3_toInt
 #print axioms floorTo_toInt
 #print axioms lagMs_eq
+-- revision 7, template clusters (Accounting.lean, Revision6.lean)
+#print axioms accounting_raw
+#print axioms received_eq_raw
+#print axioms step_fst
+#print axioms clusterRetire_table
+#print axioms observe_member_retired
