@@ -162,7 +162,7 @@ Milestones 1 to 8 are done to the acceptance criteria with the caveats above. Re
 
 1. **Realism.** Detection numbers are best case. Write scenarios from incident reports rather than from the checks, and extend held-out evaluation to M5 and M6.
 2. **False positives** of the cold and model paths under zone failure (8.9e-4 sample rate; 5/89 model verdicts), and messy-clean clock-skew `DEGRADATION`.
-3. **Processor retention** shorter than a gap loses the `MISSING` flag (8 against 10 on single-missing in Prometheus): retain retired-by-timeout series until their staleness fires.
+3. ~~**Processor retention** shorter than a gap loses the `MISSING` flag (8 against 10 on single-missing in Prometheus)~~ Done 12 December 2026: the Missing records were emitted; the returning samples of the two series silent longer than their retention (30 s) came back as new series without the flag. Retire-by-timeout now waits for the Missing record and remembers the series, so its return carries `MISSING`: 10 of 10 on single-missing replayed through the processor with retention 10 (`TestRetentionKeepsMissing`, `TestReplayRetentionMissing`).
 4. **Kani** beyond capacity 1, and lookup with two or more table entries under the 8 GB cap.
 5. **Lean** open properties, starting with staleness firing order.
 6. **Go cold-path client** (gRPC) for the Collector processor; cluster ids in the hot path (a spec change across Lean, Rust and Go).

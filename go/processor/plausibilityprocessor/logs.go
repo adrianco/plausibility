@@ -35,6 +35,7 @@ type logMeta struct {
 	lastBody     string
 	lastSeen     int64
 	retainNs     int64
+	missing      bool // Missing reported and the series has not returned
 }
 
 type logsProcessor struct {
@@ -47,6 +48,7 @@ type logsProcessor struct {
 
 	cur     plog.LogRecord
 	curID   uint64
+	curMeta *logMeta
 	matched bool
 	inObs   bool
 	out     *outLogs
@@ -89,13 +91,18 @@ func logSeriesID(res pcommon.Map, scope string, sev plog.SeverityNumber, sevText
 
 // Emit receives core records (core.Sink).
 func (p *logsProcessor) Emit(r *core.Record) {
+	r = p.eng.carry(r)
 	p.eng.count(r)
 	if p.inObs && r.Kind == core.RecordSample && r.Series == p.curID && !p.matched {
 		p.matched = true
+		if m := p.curMeta; m != nil {
+			m.missing = false
+		}
 		p.va.put(p.cur.Attributes(), &r.Verdict)
 		return
 	}
 	if m := p.meta[r.Series]; m != nil {
+		m.missing = r.Kind == core.RecordMissing
 		p.out.record(m, r, p.cfg.Logs.EmitMissing)
 	}
 }
@@ -153,9 +160,9 @@ func (p *logsProcessor) processRecord(lr plog.LogRecord, res pcommon.Map, resKey
 	}
 	s := core.Sample{Series: id, EventNs: int64(ev), ArrivalNs: arrival, Seq: seqOf(lr.Attributes()), Value: 1}
 	overflowBefore := p.eng.f.Stats().OverflowSeries
-	p.cur, p.curID, p.matched, p.inObs = lr, id, false, true
+	p.cur, p.curID, p.curMeta, p.matched, p.inObs = lr, id, m, false, true
 	ok := p.eng.observe(&s, p)
-	p.inObs = false
+	p.inObs, p.curMeta = false, nil
 	if !ok {
 		v := uncheckedVerdict(p.eng.table.Version())
 		p.va.put(lr.Attributes(), &v)
@@ -173,8 +180,12 @@ func (p *logsProcessor) sweep(now int64) {
 		return
 	}
 	e.lastSweep = now
+	e.guarded(func() { e.f.Tick(now, p) }) // staleness due fires before any retire
 	for id, m := range p.meta {
-		if now-m.lastSeen > m.retainNs {
+		if expired(now-m.lastSeen, m.retainNs, m.missing) {
+			if m.missing {
+				e.bury(id)
+			}
 			e.guarded(func() { e.f.Retire(id, p) })
 			delete(p.meta, id)
 			e.retired++

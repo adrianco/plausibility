@@ -153,8 +153,9 @@ for sc in "${scenarios[@]}"; do
   samples=$(grep -c '"kind":"sample"' "$d/input.jsonl")
 
   if [ -n "$collector" ]; then kill "$collector"; wait "$collector" 2>/dev/null || true; fi
-  # Retention (a host policy, not part of the reference) is off: a gap longer
-  # than it would make the returning series new, without its MISSING flag.
+  # Retention (a host policy, not part of the reference) is off: a series
+  # retired during a gap longer than it comes back as a new series (the
+  # processor keeps its MISSING flag, but warmup and history restart).
   PLAUSIBILITY_REPLAY=true PLAUSIBILITY_RETENTION_FACTOR=0 PLAUSIBILITY_TABLE="$d/input.jsonl" "$otelcol" --config "$repo/go/collector/collector.yaml" \
     >"$d.collector.log" 2>&1 &
   collector=$!

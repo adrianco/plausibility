@@ -37,7 +37,12 @@
 // for it (a point with the NoRecordedValue flag, as the Prometheus receiver
 // emits when a target disappears), or when it has not been seen for
 // retention_factor x its staleness deadline (default 10x). Retiring flushes
-// its pending records and frees its slot without a Missing record.
+// its pending records and frees its slot without a Missing record. Retiring
+// by timeout waits until the series' Missing record has been reported (a
+// backstop retires it at twice the retention if it never is), and the
+// processor remembers it (up to max_series ids), so that if it returns its
+// first sample still carries MISSING, as in the reference, which never
+// retires. A series retired by a staleness marker comes back as new.
 //
 // Failure (ADR 7). A panic in the core is recovered: the point is passed
 // with UNCHECKED and the filter state is reset. Beyond max_series, new

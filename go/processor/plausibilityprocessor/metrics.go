@@ -33,6 +33,7 @@ type metricMeta struct {
 	lastStart        int64
 	lastSeen         int64
 	retainNs         int64
+	missing          bool // Missing reported and the series has not returned
 
 	// Identity of the in-place points, for staleness markers (stale.go);
 	// captured once at creation when Config.StaleMarkers is on.
@@ -96,9 +97,11 @@ var onNewMetrics func(*metricsProcessor)
 
 // Emit receives core records (core.Sink).
 func (p *metricsProcessor) Emit(r *core.Record) {
+	r = p.eng.carry(r)
 	p.eng.count(r)
 	if p.inObs && r.Kind == core.RecordSample && r.Series == p.curID && !p.matched {
 		p.matched = true
+		p.curMeta.missing = false
 		p.va.put(p.cur.Attributes(), &r.Verdict)
 		if p.cfg.StaleMarkers {
 			p.curMeta.stale.add(p.va.key(&r.Verdict))
@@ -109,6 +112,7 @@ func (p *metricsProcessor) Emit(r *core.Record) {
 	if m == nil {
 		return // cannot happen: metadata lives as long as the series
 	}
+	m.missing = r.Kind == core.RecordMissing
 	p.out.record(m, r)
 }
 
@@ -301,6 +305,7 @@ func (p *metricsProcessor) processPoint(m pmetric.Metric, dp pmetric.NumberDataP
 		if mm != nil {
 			p.retire(id)
 		}
+		p.eng.forget(id)
 		return true
 	}
 	created := mm == nil
@@ -350,15 +355,22 @@ func (p *metricsProcessor) retire(id uint64) {
 }
 
 // sweep retires series unseen for their retention period, at most once per
-// tick interval. Called with eng.mu held.
+// tick interval. Staleness due by now fires first, and a series is retired
+// only once its Missing record has been reported (see expired); it is then
+// buried so that, if it returns, its first sample still carries MISSING.
+// Called with eng.mu held.
 func (p *metricsProcessor) sweep(now int64) {
 	e := p.eng
 	if e.retainF == 0 || now-e.lastSweep < int64(p.cfg.TickInterval) {
 		return
 	}
 	e.lastSweep = now
+	e.guarded(func() { e.f.Tick(now, p) })
 	for id, m := range p.meta {
-		if now-m.lastSeen > m.retainNs {
+		if expired(now-m.lastSeen, m.retainNs, m.missing) {
+			if m.missing {
+				e.bury(id)
+			}
 			p.retire(id)
 		}
 	}
