@@ -467,7 +467,7 @@ pub(crate) mod kani_stubs {
     /// Over-approximates `ThresholdTable::lookup`: a fresh, arbitrary entry
     /// (cold flags within `COLD_MASK`, as the builder guarantees). The real
     /// function returns an entry of the table, which is one such entry
-    /// (`lookup_resolve_0, lookup_resolve_1`). The filter reads only an entry's cold-path
+    /// (`lookup_resolve_{0,1}`, `lookup_resolve_direct_{2,3}`). The filter reads only an entry's cold-path
     /// fields, so its configuration is left at the default. One fresh object
     /// per call keeps every `entry.field` read a single-object access for
     /// CBMC; pointing into the table instead made each read split three ways
@@ -492,7 +492,7 @@ pub(crate) mod kani_stubs {
 
     /// Over-approximates `ThresholdTable::resolve`: a fresh, arbitrary valid
     /// configuration (the real function returns a validated configuration of
-    /// the table: `lookup_resolve_0, lookup_resolve_1`).
+    /// the table: `lookup_resolve_{0,1}`, `lookup_resolve_direct_{2,3}`).
     pub(crate) fn resolve_any(_t: &ThresholdTable, _id: u64, _class: u32) -> &SeriesConfig {
         alloc::boxed::Box::leak(alloc::boxed::Box::new(any_valid_config()))
     }
@@ -524,6 +524,69 @@ pub(crate) mod kani_stubs {
             rep_slots: alloc::vec![0; 2],
             rep_mask: 1,
         }
+    }
+
+    /// What `TableBuilder::build` returns for a table with `N` per-series
+    /// entries and `N` classes, built directly (the builder's sorts of
+    /// entries over 100 bytes each exceed 8 GB symbolically): per-series ids
+    /// and classes symbolic but strictly increasing (the builder's
+    /// sort-and-dedup postcondition), every configuration an arbitrary valid
+    /// one (the builder validates each), cold flags within `COLD_MASK`, and
+    /// the per-series index built by the real `build_index`. Clusters empty.
+    pub(crate) fn table_with<const N: usize>() -> ThresholdTable {
+        let mut t = any_table();
+        let mut entries = alloc::vec::Vec::with_capacity(N);
+        let mut classes = alloc::vec::Vec::with_capacity(N);
+        let mut prev_id: Option<u64> = None;
+        let mut prev_class: Option<u32> = None;
+        for _ in 0..N {
+            let id: u64 = kani::any();
+            let class: u32 = kani::any();
+            kani::assume(prev_id.is_none_or(|p| p < id));
+            kani::assume(prev_class.is_none_or(|p| p < class));
+            prev_id = Some(id);
+            prev_class = Some(class);
+            let cold: u16 = kani::any();
+            entries.push((
+                id,
+                SeriesEntry {
+                    config: any_valid_config(),
+                    cold_flags: cold & crate::types::flags::COLD_MASK,
+                    cold_valid_until_ns: kani::any(),
+                },
+            ));
+            classes.push((class, any_valid_config()));
+        }
+        let (slots, mask) = super::build_index(entries.iter().map(|e| e.0), N);
+        t.entries = entries;
+        t.classes = classes;
+        t.slots = slots;
+        t.mask = mask;
+        t
+    }
+
+    /// What `TableBuilder::build` leaves in the cluster structure when `N`
+    /// series have a representative other than themselves, built directly:
+    /// `reps` holds `(member, rep)` with distinct members, each `rep`
+    /// smaller than its member (the representative is the smallest id of the
+    /// cluster), and `rep_slots` is built by the real `build_index`.
+    pub(crate) fn table_with_reps<const N: usize>() -> ThresholdTable {
+        let mut t = any_table();
+        let mut reps = alloc::vec::Vec::with_capacity(N);
+        for k in 0..N {
+            let m: u64 = kani::any();
+            let r: u64 = kani::any();
+            kani::assume(r < m);
+            for &(p, _) in reps.iter().take(k) {
+                kani::assume(p != m);
+            }
+            reps.push((m, r));
+        }
+        let (rep_slots, rep_mask) = super::build_index(reps.iter().map(|r| r.0), N);
+        t.reps = reps;
+        t.rep_slots = rep_slots;
+        t.rep_mask = rep_mask;
+        t
     }
 
     impl ThresholdTable {
