@@ -112,6 +112,8 @@ The held-out degradation miss (seed 6): three of the twelve ineffective scale-ou
 | control-hazards | 11/96 | 10/95 | Per seed one autoscaler scale-out mismatch on `api.c` or `fraud.c` during zone c's payment failure (the retry storm's load outruns the scale-out: arguably a true mismatch the truth does not label) and one or two missing-inputs findings on `api.c` after that failure (cold path, as above) |
 | conflicting-action, stale-runbook, wrong-bottleneck, model-hazards | 0 | 0 | |
 
+Rerun on 12 December 2026, before and after ADR 19 (identical): zone-failure-retry-storm 0/85 and 0/84, control-hazards 5/90 and 5/90, messy-clean 0/60 and 0/60. The zone-failure false positives above were the cold path's flow flags after the restore, which planned-drain handling (ADR 18) now explains. Held-out incident scenarios: `docs/spec/incident-scenarios.md`.
+
 Model flags on control injections' targets: `applied_too_long` 10/10 and `unsafe_action` 10/20 over the ten seeds (scripted actions with no effect in the model, and the delayed signal in `unsafe_low_confidence`).
 
 **Learned effects.** 0 of 0 judged in the scored scenarios: each run starts with an empty learner, and no undeclared action kind recurs three times in one run (between 0 and 17 outcomes are recorded per run). The learned path is tested in `tests/learned.rs` (three scale-ins raise CPU 30 %, the fourth is expected to and does not: a learned `model_mismatch`). Persisting the learner across runs is the obvious next step.

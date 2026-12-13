@@ -1,0 +1,71 @@
+# Incident: Slack outage, 4 January 2021.
+# Source: https://slack.engineering/slacks-outage-on-january-4th-2021/
+# Telemetry failures modelled: (1) "our dashboarding and alerting service
+# became unavailable": it ran in a different VPC from its databases and so
+# depended on the overloaded AWS Transit Gateways; the observability path
+# degraded with the network. (2) Misleading CPU: packet loss made web
+# threads wait, CPU utilisation fell, and "this drop in CPU utilization
+# initially triggered some automated downscaling", followed by large
+# upscaling on thread utilisation.
+# Simplified: the first-workday return of load is a 1.6x surge in every
+# zone; Transit Gateway packet loss is a slow dependency (latency x3, no CPU
+# cost) on the backend (payment) in every zone; the dashboard path is every
+# zone's telemetry path, degrading (lag and drops) over 20 minutes; failed
+# provisioning is not modelled. Hours are compressed into minutes.
+# Written from the incident narrative, before running any filter
+# (docs/spec/incident-scenarios.md).
+name = "slack-2021"
+description = "Slack, 4 Jan 2021: load returns after the holidays, Transit Gateway packet loss slows backends without CPU cost (CPU falls and misleads the autoscaler), and the dashboard path degrades in every zone."
+duration_s = 3000
+
+[[fault]]
+kind = "load_surge"
+zone = "a"
+start_s = 600
+duration_s = 1800
+factor = 1.6
+
+[[fault]]
+kind = "load_surge"
+zone = "b"
+start_s = 600
+duration_s = 1800
+factor = 1.6
+
+[[fault]]
+kind = "load_surge"
+zone = "c"
+start_s = 600
+duration_s = 1800
+factor = 1.6
+
+[[fault]]
+kind = "slow_dependency"
+zone = "a"
+component = "payment"
+start_s = 700
+duration_s = 1200
+factor = 3.0
+
+[[fault]]
+kind = "slow_dependency"
+zone = "b"
+component = "payment"
+start_s = 700
+duration_s = 1200
+factor = 3.0
+
+[[fault]]
+kind = "slow_dependency"
+zone = "c"
+component = "payment"
+start_s = 700
+duration_s = 1200
+factor = 3.0
+
+[[injection]]
+hazard = "degradation"
+select = { name = "*" }
+start_s = 700
+duration_s = 1200
+params = { lag_drift_ms = 3000.0, drop_rate = 0.2 }

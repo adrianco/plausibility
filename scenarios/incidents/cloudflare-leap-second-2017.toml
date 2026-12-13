@@ -1,0 +1,22 @@
+# Incident: Cloudflare DNS and the leap second, 1 January 2017.
+# Source: https://blog.cloudflare.com/how-and-why-the-leap-second-affected-cloudflare-dns/
+# Telemetry failure modelled: time going backwards. At 00:00 UTC the leap
+# second moved the clock back one second; RRDNS measured upstream response
+# time as now minus start, got a negative duration, and rand.Int63n
+# panicked on it. Any timestamp taken across that second is out of order.
+# Simplified: every agent's clock repeats the same second at the same moment
+# (event times set back by 1 s on every sample for two seconds); the DNS
+# failures themselves (about 0.2% of queries at peak, on a few machines) are
+# too small to model as a fault and are left out.
+# Written from the incident narrative, before running any filter
+# (docs/spec/incident-scenarios.md).
+name = "cloudflare-leap-second-2017"
+description = "Cloudflare, 1 Jan 2017: the leap second sets every clock back one second at once; timestamps taken across it are out of order."
+duration_s = 1800
+
+[[injection]]
+hazard = "out_of_order"
+select = { name = "*" }
+start_s = 900
+duration_s = 2
+params = { mode = "clock_skew", skew_s = 1.0, every = 1 }

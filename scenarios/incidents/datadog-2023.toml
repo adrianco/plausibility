@@ -1,0 +1,42 @@
+# Incident: Datadog multi-region infrastructure connectivity issue,
+# 8 to 10 March 2023.
+# Source: https://www.datadoghq.com/blog/2023-03-08-multiregion-infrastructure-connectivity-issue/
+# Telemetry failure modelled: the monitoring provider itself. An automatic
+# systemd security update restarted systemd-networkd on Ubuntu 22.04 nodes,
+# which deleted the routes managed by the Cilium network plugin; nodes in
+# five regions went offline at once. Customers' data intake was impacted;
+# on recovery real-time data was prioritised and "historical data that had
+# been ingested but left unprocessed" was backfilled, finishing two days
+# later. To a consumer, telemetry arrived late, then out of order as the
+# backfill landed behind fresh data.
+# Simplified: the provider is the path every series takes; intake first
+# degrades (lag and drops growing over ten minutes), then everything is
+# delivered two minutes late, then held-back samples arrive behind newer
+# ones (the backfill); about 48 hours compressed into 45 minutes. The
+# monitored services are healthy throughout.
+# Written from the incident narrative, before running any filter
+# (docs/spec/incident-scenarios.md).
+name = "datadog-2023"
+description = "Datadog, 8 Mar 2023: the monitoring provider's intake goes offline in every region; telemetry from healthy services degrades, arrives two minutes late, then backfills out of order."
+duration_s = 2700
+
+[[injection]]
+hazard = "degradation"
+select = { name = "*" }
+start_s = 600
+duration_s = 600
+params = { lag_drift_ms = 8000.0, drop_rate = 0.4 }
+
+[[injection]]
+hazard = "delayed"
+select = { name = "*" }
+start_s = 1200
+duration_s = 600
+params = { delay_s = 120.0 }
+
+[[injection]]
+hazard = "out_of_order"
+select = { name = "*" }
+start_s = 1800
+duration_s = 300
+params = { mode = "hold", every = 5 }

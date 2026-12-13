@@ -1,0 +1,38 @@
+# Incident: AWS Kinesis Data Streams event, us-east-1, 25 November 2020.
+# Source: https://aws.amazon.com/message/11201/
+# Telemetry failure modelled: CloudWatch ingests metrics through Kinesis. From
+# 05:15 PST PutMetricData saw rising error rates and latencies, "the vast
+# majority of metrics" were not processed, alarms went to INSUFFICIENT_DATA,
+# and delayed metrics were backfilled over the following hours. Reactive
+# Auto Scaling policies that depend on CloudWatch metrics were delayed.
+# Simplified: the region is zone a and its telemetry path is the zone's
+# agent; the services' own failures (Cognito, Lambda) are left out; 17 hours
+# are compressed into 40 minutes; the path first degrades (errors and
+# latency growing), then delivers everything about a minute late, while a
+# load surge in the zone gives the autoscaler something to act on.
+# Written from the incident narrative, before running any filter
+# (docs/spec/incident-scenarios.md).
+name = "aws-kinesis-2020"
+description = "AWS Kinesis us-east-1, 25 Nov 2020: zone a's telemetry path (CloudWatch on Kinesis) degrades, then delivers metrics a minute late for twenty minutes, while load rises and the autoscaler acts on stale metrics."
+duration_s = 2400
+
+[[injection]]
+hazard = "degradation"
+select = { name = "*", zone = "a" }
+start_s = 600
+duration_s = 300
+params = { lag_drift_ms = 5000.0, drop_rate = 0.5 }
+
+[[injection]]
+hazard = "delayed"
+select = { name = "*", zone = "a" }
+start_s = 900
+duration_s = 1200
+params = { delay_s = 60.0 }
+
+[[fault]]
+kind = "load_surge"
+zone = "a"
+start_s = 1200
+duration_s = 900
+factor = 1.5

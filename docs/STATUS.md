@@ -1,6 +1,6 @@
 # Status and handoff
 
-10 December 2026 · written for moving development to a new machine after two host crashes; updated 11 December 2026 after milestones 5 to 8
+10 December 2026 · written for moving development to a new machine after two host crashes; updated 11 December 2026 after milestones 5 to 8, and 12 December 2026 after the incident scenarios and cold-path false-positive work (ADR 19)
 
 Everything below is committed and pushed. `main` and `mission/plausibility` point at the same commit. Nothing was lost in the crashes: uncommitted agent work was recovered and committed, marked WIP where it was not verified.
 
@@ -8,7 +8,7 @@ Everything below is committed and pushed. `main` and `mission/plausibility` poin
 
 | Milestone | State |
 | --- | --- |
-| M0 Product definition | Done: PRFAQ, acceptance criteria, ADRs 1 to 16, hot-path spec (revision 6), formats spec |
+| M0 Product definition | Done: PRFAQ, acceptance criteria, ADRs 1 to 16 (now 19), hot-path spec (revision 6), formats spec |
 | M1 Simulator | Done: 23 scenarios; golden corpus as a hash manifest (`corpus/golden.tsv`, `scripts/golden.sh`, ADR 4 amendment), verified in CI on Linux |
 | M2 Rust reference core | Done: 69 Kani harnesses (capacity 1), loom, 41 ns mean / 83 ns p99 at 100k series, 0 allocations |
 | M2 Lean model and proofs | Done to revision 6, proofs audited and extended for epochs, retire and classes. 10-million-stream three-way campaign complete (Lean = Rust = Go, 0 divergences, 4.86 billion records, 11 December 2026) |
@@ -21,6 +21,7 @@ Everything below is committed and pushed. `main` and `mission/plausibility` poin
 | Grafana and Prometheus validation | Done: `deploy/check.sh`, per-flag Prometheus counts equal the reference on 9 scenarios; provisioned dashboard |
 | Basic simulation (ADR 17, issue #2) | Done 12 December 2026: `plausibility-basic` runs 14 cases (clean, hazards 1 to 10, canary, stuck after relabel, planned drain) through the production loop and records traces with `inspect` snapshots of the hot path and the ruVector-backed cold path; `docs/index.html` replays them and is the site's front page. All cases behave as expected except the planned drain (issue #1). New cold-path stuck-at check (`stuck.rs`) |
 | Absent rules and planned drains (issue #1, ADR 18) | Done: generated `absent()` and drain rules (`deploy/prometheus/rules`, `plausibility-control rules`), promtool tests on `never-appears`, `planned-drain`, `forgotten-drain` (`deploy/check.sh --rules-only`); cold-path drain windows, gauges and forgotten-drain monitor; processor staleness markers on `MISSING` |
+| Incident scenarios and held-out cold path (next steps 1 and 2) | Done 12 December 2026: six scenarios from public incident reports (`scenarios/incidents/`, `docs/spec/incident-scenarios.md`), expectations committed before running; held-out seeds 6 to 10 for M5 and M6; cold-path false positives traced to their causes and mostly removed (ADR 19), detection unchanged |
 | ruVector fork and PRs | Fork `adrianco/RuVector`; eleven draft PRs, none reviewed or merged yet, CI awaiting maintainer approval: ruvnet/RuVector#1574 (CUSUM), #1575 (quantile sketch), #1576 (prime-radiant deadlock), #1577 (sona features), #1578 (sona pattern bound), #1579 (gate decision reasons), #1580 (TileZero key and clock), #1581 (n-gram embedding), #1587 (replay recomputes decisions), #1588 (per-action evidence), #1589 (`ruvector-drain`); see ADR 16 status |
 
 ## Verified results
@@ -33,13 +34,15 @@ Measured on the new machine (M5 Pro, 18 cores, 64 GB, macOS arm64) on 10 and 11 
 - Random streams: two complete 10-million-stream three-way campaigns, 0 divergences each (`spec/lean/campaign.log`): seed 8000001 (4.86 billion records, Go before the bounded timer heap) and seed 11000001 (4.86 billion records, current Go). Plus 100 000 to 200 000-stream checks after each merge that touched the hot path.
 - The Collector processor, replayed through OTLP, matches Lean on every sample verdict of all 19 original scenarios; the Prometheus per-flag counts equal the reference on 9 scenarios (`deploy/check.sh`).
 
-**Detection (criteria 12, 16, 19, 23, 26).** Best-case numbers: injectors and most scenarios were written from the checks' own definitions. Held-out seeds were run for M7 and M8.
+**Detection (criteria 12, 16, 19, 23, 26).** Best-case numbers: injectors and most scenarios were written from the checks' own definitions. Held-out seeds were run for M5 to M8, and six held-out scenarios were written from public incident reports (below). Cold-path numbers are after ADR 19 (12 December 2026).
 
 - Hot path: 100 percent of hot-path injections. False positives 0 on clean-run; 2.3e-4 on `messy-clean` (restart `MISSING`), all explained by deploy events once the cold path runs.
-- Cold path (M5, 5 seeds): zeroed 20/25 (the 5 misses are one injection on a queue the model holds at 0), coordination 20/20 and 15/15, cross-signal corrupt 25/25.
-- Hazard 10 (M6, 5 seeds): slow-leak 15/15, single-degradation 20/20, pipeline-degradation 5/5. False-positive samples: clean-run 2.0e-5, messy-clean 2.7e-4, zone-failure 8.9e-4.
+- Cold path (M5, seeds 1 to 5 and held-out 6 to 10, identical): zeroed 20/25 (the 5 misses are one injection on a queue the model holds at 0), coordination 20/20 and 15/15, cross-signal corrupt 25/25.
+- Hazard 10 (M6, seeds 1 to 5 and held-out 6 to 10, identical): slow-leak 15/15, single-degradation 20/20, pipeline-degradation 5/5.
+- Cold-path false-positive samples, seeds 1 to 5 (before ADR 19 in brackets): clean-run 14 (14), messy-clean 68 (261), zone-failure-retry-storm 4 (50), planned-drain 0 (133), forgotten-drain 0 (16), slow-leak 35 (586), single-degradation 15 (540), pipeline-degradation 9 (13), never-appears, single-zeroed, single-coordination and canary-version-mismatch 7 each (7), single-corrupt 32 (32), single-corrupt-redundant 43 (43). Held-out seeds 6 to 10: messy-clean 111 (343), zone-failure 7 (61), slow-leak 6 (550), planned-drain 53 (835), clean-run 45 (45). Causes and fixes in `docs/spec/cold-path.md`, "False positives, December 2026". The slow-leak 586 against the recorded 68 came from `9d531fd` (saturating arithmetic changed which peers counted on a series' first sample, which moved one baseline in seed 4 into a drift); the underlying fault, a drift's end read as a new drift, is fixed.
+- Incident scenarios (held out, 5 seeds): every labelled hazard detected except the predicted `zeroed` miss when nothing reports (facebook-2021, 0/15). Cold-path false positives 5e-5 to 1.9e-2: canary `lost` after a long silence or delay flags whole paths (facebook-2021 6 532, aws-kinesis-2020 2 093 samples), a weakness the check-derived scenarios did not show; not fixed, to keep the scenarios held out.
 - Control (M7): 60/60 control-hazard injections on tuning seeds and on held-out seeds 6 to 10; false positives on clean actions 0/90 tuning, 1/90 held-out (zone-failure).
-- Model (M8): wrong-bottleneck 10/10 seeds; model hazards 5/5 on tuning seeds and 5/5 held-out except degradation 4/5. False positives (flagged/clean verdicts, held-out): messy-clean 0/60, zone-failure 5/89, control-hazards 10/95.
+- Model (M8): wrong-bottleneck 10/10 seeds; model hazards 5/5 on tuning seeds and 5/5 held-out except degradation 4/5. False positives (flagged/clean verdicts, held-out): messy-clean 0/60, zone-failure 5/89, control-hazards 10/95 as first recorded; rerun 12 December 2026 (before and after ADR 19, the same): zone-failure 0/84, control-hazards 5/90, messy-clean 0/60 (the zone-failure ones were cold-path flow flags after the restore, explained since ADR 18). Incident scenarios: control filter 6/165 and model filter 17/174 flagged clean verdicts on cloudflare-waf-2019 (holding futile scale-outs during CPU saturation; arguably right, not labelled), 0 elsewhere.
 - `infrequent` worst case of 2 minutes is inherent: about 10 samples for the averaged interval to cross a factor-2 threshold at 2.4 times a 5 s interval. A faster rule would be a spec change (not made).
 
 **Performance (criterion 11).** Quiet machine, 11 December 2026, 100 000 active series:
@@ -160,8 +163,8 @@ Rules:
 
 Milestones 1 to 8 are done to the acceptance criteria with the caveats above. Remaining work, in rough priority:
 
-1. **Realism.** Detection numbers are best case. Write scenarios from incident reports rather than from the checks, and extend held-out evaluation to M5 and M6.
-2. **False positives** of the cold and model paths under zone failure (8.9e-4 sample rate; 5/89 model verdicts), and messy-clean clock-skew `DEGRADATION`.
+1. **Canary loss after a long gap** (found by the incident scenarios): lost sequence numbers reported when a canary resumes after a silence it already reported, or after a long delay, flag the whole path for 8 intervals (facebook-2021, aws-kinesis-2020). Count such a resume once. Then write new held-out incident scenarios, since fixing this on the current six makes them tuning scenarios. More incidents worth modelling need small simulator features: GitHub 21 October 2018 (two primaries, split brain), Roblox October 2021 (monitoring that depends on the failing system).
+2. **Remaining cold-path false positives**: lag `DEGRADATION` on log series (clean-run seeds 3 and 7, planned-drain seed 10: their lag depends on when lines fall in the flush window, which follows the logged rate); `MISSING` at a deploy announced at the moment it stops (a hot-path staleness deadline already armed); flags held a few seconds past the scorer's 3-interval grace after redundant-corruption injections. The simulated autoscaler did not act under the incidents' load surges, so acting on stale or misleading metrics (Kinesis, Slack) is untested.
 3. ~~**Processor retention** shorter than a gap loses the `MISSING` flag (8 against 10 on single-missing in Prometheus)~~ Done 12 December 2026: the Missing records were emitted; the returning samples of the two series silent longer than their retention (30 s) came back as new series without the flag. Retire-by-timeout now waits for the Missing record and remembers the series, so its return carries `MISSING`: 10 of 10 on single-missing replayed through the processor with retention 10 (`TestRetentionKeepsMissing`, `TestReplayRetentionMissing`), and 10 against 10 in Prometheus (`CHECK_RETENTION_FACTOR=10 deploy/check.sh single-missing`).
 4. **Kani** beyond capacity 1, and lookup with two or more table entries under the 8 GB cap.
 5. **Lean**: the one open property, decimal conversion and the JSON codec (tested against Python and by differential testing, not proved).
@@ -188,7 +191,7 @@ Milestones 1 to 8 are done to the acceptance criteria with the caveats above. Re
 | `schemas/`, `contracts/` | Control contract schema and simulated controllers' contracts |
 | `corpus/`, `scripts/` | Golden manifest; `golden.sh`, `memcap.sh` |
 | `deploy/` | Prometheus and Grafana validation |
-| `scenarios/` | 26 scenario files (all in the golden manifest) |
+| `scenarios/` | 26 scenario files (all in the golden manifest); `scenarios/incidents/`: 6 held-out incident scenarios, outside the golden manifest |
 
 ## Branches
 

@@ -1,0 +1,43 @@
+# Incident: Cloudflare WAF regular expression outage, 2 July 2019.
+# Source: https://blog.cloudflare.com/details-of-the-cloudflare-outage-on-july-2-2019/
+# Telemetry behaviour modelled: none of it is wrong. A WAF managed rule whose
+# regular expression backtracked catastrophically was pushed globally at
+# once (rule changes were not staged); CPU on the servers handling HTTP and
+# HTTPS went to nearly 100% across the network and the edge returned 502s
+# for 27 minutes. The telemetry was alarming and true, and it changed in
+# every location at the same moment. The question: does a filter that relies
+# on peers (other zones) mistake a global, simultaneous real change for a
+# sensor failure?
+# Simplified: the edge proxy is the api component, losing 80% of its
+# capacity in all three zones at once; the rule push is not announced as a
+# deploy (it was not one); the loss of internal tools (Access) is not
+# modelled.
+# Written from the incident narrative, before running any filter
+# (docs/spec/incident-scenarios.md).
+name = "cloudflare-waf-2019"
+description = "Cloudflare WAF regex, 2 Jul 2019: a globally pushed rule exhausts edge CPU in every zone at once for 27 minutes. True but alarming telemetry, changing everywhere together."
+duration_s = 3000
+
+[[fault]]
+kind = "capacity_loss"
+zone = "a"
+component = "api"
+start_s = 900
+duration_s = 1620
+factor = 0.2
+
+[[fault]]
+kind = "capacity_loss"
+zone = "b"
+component = "api"
+start_s = 900
+duration_s = 1620
+factor = 0.2
+
+[[fault]]
+kind = "capacity_loss"
+zone = "c"
+component = "api"
+start_s = 900
+duration_s = 1620
+factor = 0.2
