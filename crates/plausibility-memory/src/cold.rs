@@ -297,12 +297,24 @@ impl ColdPath {
         b
     }
 
+    /// Context (topology, deploy events, control actions, attributes)
+    /// learned after the start, as truth records (cold-path.md, "Inputs").
+    pub fn add_context(&mut self, truth: &[TruthRecord]) {
+        self.ctx.extend(truth);
+    }
+
     /// The host's configuration class for a series (from its samples).
-    pub fn note_class(&mut self, series: Sid, class: u32) {
-        if let Some(s) = self.series.get_mut(&series)
-            && s.class.is_none()
-        {
-            s.class = Some(class);
+    /// Returns whether the series is known (declared in the topology); the
+    /// class of an unknown series is not kept.
+    pub fn note_class(&mut self, series: Sid, class: u32) -> bool {
+        match self.series.get_mut(&series) {
+            Some(s) => {
+                if s.class.is_none() {
+                    s.class = Some(class);
+                }
+                true
+            }
+            None => false,
         }
     }
 

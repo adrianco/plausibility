@@ -12,9 +12,17 @@ publish = false
 name = "plausibility-cold"
 path = "src/main.rs"
 
+[[bin]]
+name = "plausibility-cold-grpc"
+path = "src/grpc_main.rs"
+required-features = ["grpc"]
+
 [features]
 # Read-only snapshots for the basic simulation (ADR 17).
 inspect = ["plausibility-core/inspect"]
+# The cold path as a gRPC service (ADR 8): `plausibility-cold-grpc`. The
+# generated code is checked in (scripts/gen-proto.sh), so no protoc is needed.
+grpc = ["dep:tonic", "dep:tonic-prost", "dep:prost", "dep:tokio"]
 
 [dependencies]
 plausibility-core = { path = "../plausibility-core" }
@@ -23,6 +31,11 @@ plausibility-difftest = { path = "../plausibility-difftest" }
 plausibility-sim = { path = "../plausibility-sim" }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.150", features = ["float_roundtrip"] }
+# gRPC service (feature `grpc`), the versions plausibility-sim already uses.
+tonic = { version = "=0.14.10", optional = true }
+tonic-prost = { version = "=0.14.10", optional = true }
+prost = { version = "=0.14.6", optional = true }
+tokio = { version = "=1.54.1", features = ["rt", "rt-multi-thread", "time", "macros", "net", "signal"], optional = true }
 
 # ruVector, pinned to one commit (ADR 10). Each crate sits behind a trait in
 # src/traits.rs. Default features are off to keep storage, networking and

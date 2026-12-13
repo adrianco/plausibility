@@ -110,6 +110,25 @@ type Config struct {
 	Metrics []Rule `mapstructure:"metrics"`
 	// Logs configures the logs pipeline.
 	Logs LogsConfig `mapstructure:"logs"`
+	// Cold configures the gRPC client to the cold path (ADR 8, cold.go).
+	Cold ColdConfig `mapstructure:"cold"`
+}
+
+// ColdConfig configures the cold-path client (metrics only). Off unless
+// Endpoint is set.
+type ColdConfig struct {
+	// Endpoint is the cold path's gRPC address (host:port of
+	// plausibility-cold-grpc). Empty: no cold path (the default).
+	Endpoint string `mapstructure:"endpoint"`
+	// BatchInterval is the micro-batch length in stream time (default 1 s).
+	BatchInterval time.Duration `mapstructure:"batch_interval"`
+	// Timeout bounds each call (default 5 s).
+	Timeout time.Duration `mapstructure:"timeout"`
+	// RingBatches bounds the micro-batches kept while the cold path is
+	// unreachable; the oldest is dropped and counted beyond it (default 64).
+	RingBatches int `mapstructure:"ring_batches"`
+	// Source names this hot path to the cold path (default the hostname).
+	Source string `mapstructure:"source"`
 }
 
 func createDefaultConfig() *Config {
@@ -142,6 +161,9 @@ func (c *Config) Validate() error {
 	}
 	if _, err := verdictMask(c.VerdictAttributes); err != nil {
 		return err
+	}
+	if c.Cold.BatchInterval < 0 || c.Cold.Timeout < 0 || c.Cold.RingBatches < 0 {
+		return errors.New("cold: batch_interval, timeout and ring_batches must be >= 0")
 	}
 	if _, err := c.metricsTable(); err != nil {
 		return err
@@ -210,17 +232,27 @@ func classOf(rule int, k core.Kind) uint32 {
 }
 
 func (c *Config) metricsTable() (*core.Table, error) {
+	spec, err := c.metricsSpec()
+	if err != nil {
+		return nil, err
+	}
+	return core.NewTable(spec)
+}
+
+// metricsSpec is the metrics table as a spec (also the host table sent to
+// the cold path, cold.go).
+func (c *Config) metricsSpec() (core.TableSpec, error) {
 	spec := core.DefaultTableSpec(1)
 	if c.ThresholdTableFile != "" {
 		line, err := os.ReadFile(c.ThresholdTableFile)
 		if err != nil {
-			return nil, err
+			return spec, err
 		}
 		if i := bytes.IndexByte(line, '\n'); i >= 0 {
 			line = line[:i] // first line: an input.jsonl may be given directly
 		}
 		if spec, err = corpus.ParseConfig(line); err != nil {
-			return nil, fmt.Errorf("threshold_table_file: %w", err)
+			return spec, fmt.Errorf("threshold_table_file: %w", err)
 		}
 	}
 	spec.MaxSeries = c.MaxSeries
@@ -231,7 +263,7 @@ func (c *Config) metricsTable() (*core.Table, error) {
 	}
 
 	if err := apply(&spec.Default.Config, &c.Default); err != nil {
-		return nil, fmt.Errorf("default: %w", err)
+		return spec, fmt.Errorf("default: %w", err)
 	}
 	if spec.Classes == nil {
 		spec.Classes = map[uint32]core.SeriesEntry{}
@@ -244,7 +276,7 @@ func (c *Config) metricsTable() (*core.Table, error) {
 			}
 			if rule > 0 {
 				if err := apply(&e.Config, &c.Metrics[rule-1].Config); err != nil {
-					return nil, fmt.Errorf("metrics[%d]: %w", rule-1, err)
+					return spec, fmt.Errorf("metrics[%d]: %w", rule-1, err)
 				}
 			}
 			if cl := classOf(rule, k); cl != 0 {
@@ -252,7 +284,7 @@ func (c *Config) metricsTable() (*core.Table, error) {
 			}
 		}
 	}
-	return core.NewTable(spec)
+	return spec, nil
 }
 
 func (c *Config) logsTable() (*core.Table, error) {

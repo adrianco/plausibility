@@ -1,6 +1,6 @@
 # Cold path design (M5)
 
-Version 3 · 12 December 2026 · crate `plausibility-memory` (version 1: M5; version 2 adds hazard 10, M6; version 3 adds planned drains and generated absent rules, issue #1, ADR 18)
+Version 4 · 12 December 2026 · crate `plausibility-memory` (version 1: M5; version 2 adds hazard 10, M6; version 3 adds planned drains and generated absent rules, issue #1, ADR 18; version 4 adds the gRPC service and the Go client, ADR 8 amendment)
 
 Non-normative design note for the cold path: what it reads, what it decides, what it publishes, and which ruVector crate does each part. The interface to the hot path is fixed by ADR 8 and by `hot-path.md` section 8 (cold-path flags); nothing here changes hot-path semantics.
 
@@ -144,7 +144,33 @@ Novel log templates are embedded once (token unigrams and bigrams plus character
 
 ## Wiring
 
-`plausibility-cold run` drives the Rust hot path in-process (ADR 8): it reads `input.jsonl` and `truth.jsonl`, runs `plausibility-core`, hands each micro-batch of output records to the cold path, and publishes the cold path's tables back into the filter before the next input record. It writes `output.jsonl` (scored by `plausibility-sim score`), `input-cold.jsonl` (the input with the published tables interleaved, so that any implementation can replay the run), `explanations.jsonl` and `score.json`. Input `config` lines from the simulator (republished tables after pod churn) are merged into the cold path's base table and republished with a higher version. `--cold-down-at S` stops the cold path at stream time S to exercise fail-open.
+`plausibility-cold run` drives the Rust hot path in-process (ADR 8; for the Collector over gRPC see "gRPC service" below): it reads `input.jsonl` and `truth.jsonl`, runs `plausibility-core`, hands each micro-batch of output records to the cold path, and publishes the cold path's tables back into the filter before the next input record. It writes `output.jsonl` (scored by `plausibility-sim score`), `input-cold.jsonl` (the input with the published tables interleaved, so that any implementation can replay the run), `explanations.jsonl` and `score.json`. Input `config` lines from the simulator (republished tables after pod churn) are merged into the cold path's base table and republished with a higher version. `--cold-down-at S` stops the cold path at stream time S to exercise fail-open.
+
+## gRPC service
+
+The Collector processor reaches the cold path over gRPC (ADR 8, amendment of 12 December 2026). The service is `plausibility.cold.v1.ColdPath` in `proto/plausibility/cold/v1/cold.proto`, with one unary call:
+
+- **`Batch(BatchRequest) returns (BatchResponse)`.** A request carries one or more micro-batches, oldest first. A client that could not reach the cold path resends what its ring kept.
+- **A micro-batch** (`MicroBatch`) holds:
+  - `boundary_ns`, the end of the batch in the hot path's stream time;
+  - `records`, the hot path's output records as `output.jsonl` lines;
+  - `classes`, the configuration class of each series first seen in the batch;
+  - `retired`, the series the host retired;
+  - `base_table`, the host's threshold table as a `config` line. It is sent with the first batch and whenever the cold path asks for it (`need_base`, after a restart). Its `threshold_version` is that of the table the hot path has installed, so the cold path publishes newer ones;
+  - optional `context`, `truth.jsonl` lines (topology, deploy events, control actions, attributes), released in stream-time order like the declared topology.
+- **The reply** (`BatchResponse`) carries `table`, the newest table published at the request's boundaries (a `config` line, empty if none), its `version`, and the planned-drain gauges in Prometheus text format (`drain_exposition`, once a drain has been declared).
+
+Records and tables travel in the `formats.md` JSON encodings. Both sides reuse the codecs the conformance suite checks, so floats stay bit-exact and ids stay decimal strings. The cost is JSON encoding on the hot path's side for every record, paid only when the client is on.
+
+**Server.** `plausibility-cold-grpc` (feature `grpc` of `plausibility-memory`; `--listen`, `--truth`, `--epoch-ns`) wraps one `ColdPath` behind a lock (`grpc.rs`, `ColdState::handle`). Each micro-batch goes through the same steps as in `closed_loop.rs`: set the host table, note classes, retire, then `ColdPath::batch` at the boundary. Classes reported before the topology naming their series has been released are kept and applied once it is. `--epoch-ns` shifts the truth file's stream times to the Collector's Unix-time stream, for simulated scenarios played into a Collector.
+
+**Client.** The Go processor's `cold` settings (`endpoint`, off when empty; `batch_interval`, default 1 s; `timeout`, 5 s; `ring_batches`, 64) are in `go/processor/plausibilityprocessor/cold.go`. Under the filter lock it copies every output record into the current micro-batch. A batch closes when the arrival time of a sample, or a tick, crosses a boundary, before that sample is judged, as in `closed_loop.rs`. Closed batches go into a bounded ring; when the ring is full the oldest batch is dropped and counted. A sender goroutine makes the calls, so the hot path never waits on the network. A returned table is validated and installed only if its version is newer (`engine.install`, the core's `Publish`). Self-metrics: `otelcol_processor_plausibility_cold_calls`, `_cold_errors`, `_cold_tables` and `_cold_dropped_batches`. Only the metrics pipeline has a client; log template clustering is not wired.
+
+**Timing.** A table reaches the hot path one micro-batch later than in-process. The batch that closes at boundary b is sent once b has passed, and its table applies from the next request on. Cold flags are valid for 10 s, so this costs nothing in detection.
+
+**End to end** (`scripts/cold-grpc-e2e.sh`, in CI). The script simulates a scenario and starts the Rust server with its truth file. It then replays the OTLP through the Go processor in exact replay mode, with the client on, waiting for each reply before the next request. On `single-zeroed`, seed 1: 116 records carry `ZEROED`, the same as the in-process loop. 68 of 70 730 points carry `UNCHECKED` (in-process: 126). There are 1 800 calls, no errors and no rejected tables. On `single-coordination`: 695 records with `COORDINATION`, the same as in-process. Also tested: `tests/grpc.rs` (a tonic round trip, `need_base`, malformed records) and the processor's `cold_test.go` (fake server; fail-open with nothing listening).
+
+**Limits.** The cold path's table version is 16 bits and it stops publishing at 65 535 (fail-open: `UNCHECKED` once validity lapses). At one table per 5 s that is about 3.8 days of continuous running. A restarted cold path asks for the host table again (`need_base`), and because that table carries the installed version, its tables are accepted at once. One cold path serves one hot path: two clients would interleave their stream times.
 
 ## Fail-open (criterion 17)
 

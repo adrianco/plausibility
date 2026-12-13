@@ -64,6 +64,8 @@ type metricsProcessor struct {
 	inObs   bool
 	out     *outMetrics
 
+	cold *coldClient // nil without cold.endpoint
+
 	stop chan struct{}
 	wg   sync.WaitGroup
 }
@@ -86,6 +88,16 @@ func newMetricsProcessor(cfg *Config, logger *zap.Logger, clock Clock, tel *tele
 		logger: logger,
 		meta:   map[uint64]*metricMeta{},
 	}
+	if cfg.Cold.Endpoint != "" {
+		spec, err := cfg.metricsSpec()
+		if err != nil {
+			return nil, err
+		}
+		if p.cold, err = newColdClient(cfg.Cold, p.eng, spec, logger); err != nil {
+			return nil, err
+		}
+		p.eng.coldStats = &p.cold.stats
+	}
 	if onNewMetrics != nil {
 		onNewMetrics(p)
 	}
@@ -99,6 +111,9 @@ var onNewMetrics func(*metricsProcessor)
 func (p *metricsProcessor) Emit(r *core.Record) {
 	r = p.eng.carry(r)
 	p.eng.count(r)
+	if p.cold != nil {
+		p.cold.record(r)
+	}
 	if p.inObs && r.Kind == core.RecordSample && r.Series == p.curID && !p.matched {
 		p.matched = true
 		p.curMeta.missing = false
@@ -186,6 +201,9 @@ func (p *metricsProcessor) newMeta(id uint64, m pmetric.Metric, dp pmetric.Numbe
 	}
 	mm.retainNs = p.eng.retention(id, mm.class)
 	mm.lastSeen = now
+	if p.cold != nil {
+		p.cold.class(id, mm.class)
+	}
 	return mm
 }
 
@@ -320,6 +338,9 @@ func (p *metricsProcessor) processPoint(m pmetric.Metric, dp pmetric.NumberDataP
 		s.StartNs = int64(dp.StartTimestamp())
 		mm.lastStart = max(mm.lastStart, s.StartNs) // start of the current epoch, for runs and summaries
 	}
+	if p.cold != nil {
+		p.cold.advance(arrival) // close the micro-batch before records at its boundary (as closed_loop.rs)
+	}
 	overflowBefore := p.eng.f.Stats().OverflowSeries
 	p.cur, p.curID, p.curMeta, p.matched, p.inObs = dp, id, mm, false, true
 	ok = p.eng.observe(&s, p)
@@ -352,6 +373,9 @@ func (p *metricsProcessor) retire(id uint64) {
 	p.eng.guarded(func() { p.eng.f.Retire(id, p) })
 	delete(p.meta, id)
 	p.eng.retired++
+	if p.cold != nil {
+		p.cold.retired(id)
+	}
 }
 
 // sweep retires series unseen for their retention period, at most once per
@@ -382,6 +406,9 @@ func (p *metricsProcessor) tick(ctx context.Context) {
 	e.mu.Lock()
 	now := e.now()
 	p.out = newOutMetrics(p.va, p.cfg.StaleMarkers)
+	if p.cold != nil {
+		p.cold.advance(now) // close the micro-batch before records at its boundary
+	}
 	if now != 0 {
 		e.guarded(func() { e.f.Tick(now, p) })
 	}
@@ -401,6 +428,9 @@ func (p *metricsProcessor) tick(ctx context.Context) {
 func (p *metricsProcessor) start(context.Context, component.Host) error {
 	p.stop = make(chan struct{})
 	runTicker(p.cfg.TickInterval, p.stop, &p.wg, func() { p.tick(context.Background()) })
+	if p.cold != nil {
+		p.cold.start()
+	}
 	return nil
 }
 
@@ -410,6 +440,9 @@ func (p *metricsProcessor) shutdown(ctx context.Context) error {
 		close(p.stop)
 		p.wg.Wait()
 		p.stop = nil
+	}
+	if p.cold != nil {
+		p.cold.shutdown()
 	}
 	e := p.eng
 	e.mu.Lock()

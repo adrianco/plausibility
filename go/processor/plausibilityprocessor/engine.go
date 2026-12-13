@@ -213,6 +213,8 @@ type engine struct {
 	goneCap int
 	carried core.Record
 
+	coldStats *coldStats // the cold-path client's counters (metrics only)
+
 	tel *telemetry
 }
 
@@ -459,6 +461,26 @@ func newTelemetry(mp metric.MeterProvider) (*telemetry, error) {
 	if err != nil {
 		return nil, err
 	}
+	coldCalls, err := m.Int64ObservableCounter("otelcol_processor_plausibility_cold_calls",
+		metric.WithDescription("Calls to the cold path (cold.endpoint)"))
+	if err != nil {
+		return nil, err
+	}
+	coldErrors, err := m.Int64ObservableCounter("otelcol_processor_plausibility_cold_errors",
+		metric.WithDescription("Failed calls to the cold path; the hot path continues on its last table"))
+	if err != nil {
+		return nil, err
+	}
+	coldTables, err := m.Int64ObservableCounter("otelcol_processor_plausibility_cold_tables",
+		metric.WithDescription("Threshold tables from the cold path installed"))
+	if err != nil {
+		return nil, err
+	}
+	coldDropped, err := m.Int64ObservableCounter("otelcol_processor_plausibility_cold_dropped_batches",
+		metric.WithDescription("Micro-batches dropped because the cold-path ring was full"))
+	if err != nil {
+		return nil, err
+	}
 	// RegisterCallback (rather than instrument callbacks) so that the metrics
 	// and logs processors, which share instrument names, each report.
 	_, err = m.RegisterCallback(func(_ context.Context, o metric.Observer) error {
@@ -472,9 +494,15 @@ func newTelemetry(mp metric.MeterProvider) (*telemetry, error) {
 			o.ObserveInt64(series, int64(st.SeriesCount), sig)
 			o.ObserveInt64(overflow, int64(st.OverflowSeries), sig)
 			o.ObserveInt64(rejected, int64(st.RejectedTables), sig)
+			if c := e.coldStats; c != nil {
+				o.ObserveInt64(coldCalls, c.calls.Load(), sig)
+				o.ObserveInt64(coldErrors, c.errors.Load(), sig)
+				o.ObserveInt64(coldTables, c.tables.Load(), sig)
+				o.ObserveInt64(coldDropped, c.dropped.Load(), sig)
+			}
 		}
 		return nil
-	}, series, overflow, rejected)
+	}, series, overflow, rejected, coldCalls, coldErrors, coldTables, coldDropped)
 	if err != nil {
 		return nil, err
 	}
