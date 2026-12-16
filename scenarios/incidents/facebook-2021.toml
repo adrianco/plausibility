@@ -17,6 +17,7 @@
 # (docs/spec/incident-scenarios.md).
 name = "facebook-2021"
 description = "Facebook, 4 Oct 2021: the backbone goes down, DNS withdraws its routes, every service is down and every series is missing for the outage; load returns after restoration."
+source_url = "https://engineering.fb.com/2021/10/05/networking-traffic/outage-details/"
 duration_s = 3600
 
 [[injection]]
@@ -63,3 +64,22 @@ zone = "c"
 start_s = 2700
 duration_s = 300
 factor = 1.5
+
+# Narrative notes for the replay page (docs/incidents.html); they do not
+# change the simulation.
+
+[[note]]
+at_s = 0
+text = "Normal operation before 15:39 UTC, 4 October 2021."
+
+[[note]]
+at_s = 900
+text = "A maintenance command takes down the whole backbone; DNS servers withdraw their BGP routes. Every service is down and nothing reaches an observer: every series goes MISSING, the canaries included. The derived ZEROED cannot be detected because no sample arrives."
+
+[[note]]
+at_s = 2700
+text = "Restoration, about six hours later in reality. Load returns (here a 1.5x surge for five minutes). Canaries resume after a silence already reported; since 16 December 2026 that no longer re-flags every path."
+
+[[note]]
+at_s = 3000
+text = "The surge ends. Anything flagged from here on is a false positive."

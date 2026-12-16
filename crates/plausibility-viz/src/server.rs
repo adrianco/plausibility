@@ -351,6 +351,8 @@ async fn session(mut sock: WebSocket, cfg: Arc<Config>, q: WsQuery) {
         source: d.source.clone(),
         description: d.description.clone(),
         layers: run.layers,
+        notes: d.notes.clone(),
+        source_url: d.source_url.clone(),
     });
     if !send(&mut sock, &hello).await || !send(&mut sock, &ServerMsg::Meta(run.meta.clone())).await
     {

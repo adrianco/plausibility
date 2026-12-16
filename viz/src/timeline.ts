@@ -6,6 +6,7 @@
 import { ACTIONS, DECISION_GLYPH, FLAGS, KINDS, RUNGS, confColor, cssVar, flagList, flagPath, fmtNum, fmtTime } from "./flags";
 import { controlDetail, effectMeter, expectedText, modelHazards, observedText, originTag } from "./panels";
 import type { Score } from "./score";
+import type { Note } from "./types";
 import { type Store, targetMatches } from "./store";
 import { type ControlVerdict, type ModelVerdict, num } from "./types";
 
@@ -30,6 +31,8 @@ export class Timeline {
   private lanes: { ctlTop: number; modelTop: number; ctl: Array<[number, number]>; model: Array<[number, number]> } = { ctlTop: -1, modelTop: -1, ctl: [], model: [] };
   /** Index into store.control of the pinned verdict, or -1. */
   selectedControl = -1;
+  /** Narrative notes from the scenario, drawn as numbered markers. */
+  notes: Note[] = [];
   onFollowChange: (f: boolean) => void = () => {};
   onControlSelect: (i: number) => void = () => {};
 
@@ -124,6 +127,14 @@ export class Timeline {
         }
       }
     }
+    // Narrative notes: a dashed line and a number; the text is shown above the page.
+    this.notes.forEach((n, i) => {
+      if (n.t_ns < t0 || n.t_ns > t1) return;
+      const x = X(n.t_ns);
+      g.strokeStyle = muted; g.setLineDash([2, 4]); g.beginPath(); g.moveTo(x, TOP - 14); g.lineTo(x, axisTop); g.stroke(); g.setLineDash([]);
+      g.fillStyle = n.t_ns <= this.store.t ? ink : muted;
+      g.fillText(`✎${i + 1}`, x + 2, axisTop - 2);
+    });
     // Controller actions (operational events; chaos only with truth on).
     for (const a of this.store.actions) {
       if (a.at_ns < t0 || a.at_ns > t1 || (a.controller === "chaos" && !this.truth)) continue;

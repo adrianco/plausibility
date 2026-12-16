@@ -70,3 +70,7 @@ In cloudflare-waf-2019 the autoscaler keeps scaling api out during CPU saturatio
 ## Update, 16 December 2026: canary rule fixed
 
 The candidate rule above is implemented, with two additions found while testing it: the `silent` outcomes of a reported silence are cleared when the canary resumes (they kept the path armed after it), and only a new failure arms or extends a path hold, which a full window (6) of clean deliveries ends. Cold-path false positives, seeds 1 to 5: facebook-2021 6 532 to 53, aws-kinesis-2020 2 093 to 147. Detection is unchanged on all six, and false positives on the other four are unchanged. These six scenarios are tuning scenarios from now on; held-out evaluation needs new ones.
+
+## Replay pages
+
+Each scenario carries `source_url` (the report) and `[[note]]` entries (`at_s`, `text`): narrative notes that follow the report and do not change the simulation (seed 1 input and truth are byte-identical with and without them). `scripts/incidents.sh` simulates every scenario at seed 1, runs the cold path, control and model filters, and exports one self-contained replay per incident to `docs/incidents/<name>.html`; `docs/incidents.html` is the index, published on GitHub Pages. The replay shows the current note above the page and numbered markers on the timeline. A run directory holding `scenario.toml` supplies the description, notes and source link to `plausibility-viz export --run`, and the page then shows no local paths.

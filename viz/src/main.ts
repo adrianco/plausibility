@@ -35,6 +35,7 @@ const ui = {
   series: $<HTMLSelectElement>("series"),
   follow: $<HTMLButtonElement>("follow"),
   status: $<HTMLParagraphElement>("status"),
+  narrative: $<HTMLParagraphElement>("narrative"),
   exportLink: $<HTMLAnchorElement>("export"),
 };
 
@@ -46,6 +47,7 @@ let csc: ControlScore | null = null;
 let msc: ModelScore | null = null;
 let scoreAt = 0;
 let drawn = -1;
+let shownNote = -2;
 const params = new URLSearchParams(location.search);
 
 function select(i: number, byUser: boolean): void {
@@ -85,6 +87,13 @@ function onMsg(m: ServerMsg): void {
     ui.seek.max = String(m.duration_ns / 1e9);
     ui.speed.value = closestSpeed(m.speed);
     ui.status.textContent = `${m.mode}: ${m.scenario} seed ${m.seed} · ${m.computed ? "verdicts computed by plausibility-core in-process" : "verdicts from recorded output"} · layers: ${["hot", m.layers?.cold ? "cold" : "", m.layers?.control ? "control" : "", m.layers?.model ? "model" : ""].filter(Boolean).join(" + ")} · ${m.source}${m.description ? " — " + m.description : ""}`;
+    if (m.source_url && /^https?:\/\//.test(m.source_url)) {
+      const a = document.createElement("a");
+      a.href = m.source_url; a.textContent = "incident report"; a.target = "_blank"; a.rel = "noopener";
+      ui.status.append(" · ", a);
+    }
+    timeline.notes = m.notes ?? [];
+    shownNote = -2;
     document.title = `plausibility · ${m.scenario}`;
   }
   if (m.type === "meta" || (m.type === "batch" && m.ns?.length)) {
@@ -198,7 +207,23 @@ function applyStartParams(): void {
 let panelsVersion = -1;
 let scoreVersion = -1;
 /** Timeline and clock: every animation frame that has new data. */
+/** Show the latest narrative note at or before the clock. */
+function narrate(): void {
+  const notes = timeline.notes;
+  let i = -1;
+  while (i + 1 < notes.length && notes[i + 1].t_ns <= store.t) i++;
+  if (i === shownNote) return;
+  shownNote = i;
+  ui.narrative.hidden = notes.length === 0;
+  ui.narrative.replaceChildren();
+  const n = i >= 0 ? notes[i] : null;
+  const when = document.createElement("span");
+  when.className = "when";
+  when.textContent = n ? `✎${i + 1}/${notes.length} · ${fmtTime(n.t_ns)}` : `✎ ${notes.length} notes`;
+  ui.narrative.append(when, n ? n.text : "Press play; notes on what happened in the real incident appear here as the replay reaches them.");
+}
 function frame(): void {
+  narrate();
   if (!seeking && store.hello) {
     ui.seek.value = String(store.t / 1e9);
     ui.time.textContent = `${fmtTime(store.t)} / ${fmtTime(store.hello.duration_ns)}`;

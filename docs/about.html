@@ -27,6 +27,11 @@ ul { padding-left:1.2rem; }
 One filter and one hazard at a time: every case from the ten sensor-metric hazards, plus a stuck metric after a relabel and a planned drain, replayed from traces of the real Rust hot and cold path, with the internal state of ruVector at every step.
 </a>
 
+<a class="demo" href="incidents.html">
+<strong>Real incidents, replayed →</strong><br>
+Six public outages where telemetry was lost, late, out of order or misleading (Facebook 2021, AWS Kinesis 2020, Datadog 2023, Slack 2021, Cloudflare 2019 and 2017), rebuilt in the simulator and run through every layer of the filter, with the story of the real incident on the timeline.
+</a>
+
 <a class="demo" href="zone-failure-demo.html">
 <strong>Zone-failure retry storm demo →</strong><br>
 A simulated three-zone payment system loses a zone and triggers a retry storm. Watch the filter flag zeroed and too-rapid signals, shed load down the spike ladder while reporting what it suppressed, and score itself against ground truth. Self-contained; runs offline in the browser.

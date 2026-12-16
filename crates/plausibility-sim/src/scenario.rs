@@ -104,6 +104,13 @@ pub struct Scenario {
     pub name: String,
     #[serde(default)]
     pub description: String,
+    /// The public report a scenario was written from (incident scenarios).
+    #[serde(default)]
+    pub source_url: String,
+    /// Narrative notes shown on the replay timeline; they do not change the
+    /// simulation.
+    #[serde(default, rename = "note")]
+    pub notes: Vec<NoteSpec>,
     pub duration_s: f64,
     #[serde(default)]
     pub seed: Option<u64>,
@@ -145,6 +152,14 @@ fn d_zone_interval() -> f64 {
 }
 fn d_restart_gap() -> f64 {
     8.0
+}
+
+/// A narrative note at a stream time (`[[note]]`).
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoteSpec {
+    pub at_s: f64,
+    pub text: String,
 }
 
 /// Benign behaviour a plausibility filter must not flag, or must flag

@@ -177,7 +177,7 @@ Milestones 1 to 8 are done to the acceptance criteria with the caveats above. Re
 
 | Path | Contents |
 | --- | --- |
-| `docs/` | Design, PRFAQ, acceptance criteria, ADRs, specs, this file, the published site: basic simulation (`index.html`, traces in `basic/traces/`), `zone-failure-demo.html`, `about.html` |
+| `docs/` | Design, PRFAQ, acceptance criteria, ADRs, specs, this file, the published site: basic simulation (`index.html`, traces in `basic/traces/`), `zone-failure-demo.html`, incident replays (`incidents.html`, `incidents/`, built by `scripts/incidents.sh`), `about.html` |
 | `crates/plausibility-basic` | Basic simulation (ADR 17): cases, runner, trace writer; `--check` in CI |
 | `crates/plausibility-core` | Rust hot path (no dependencies, `no_std`), loom tests, Kani harnesses, benches |
 | `crates/plausibility-corpus` | JSONL formats, comparison by bit pattern |
