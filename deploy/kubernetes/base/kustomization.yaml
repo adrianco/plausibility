@@ -1,0 +1,17 @@
+# Plausibility on Kubernetes: the collector gateway and the cold path.
+#   kubectl apply -k deploy/kubernetes/base
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: plausibility
+resources:
+  - ../cold
+  - collector.yaml
+configMapGenerator:
+  - name: plausibility-collector-config
+    files:
+      - config.yaml=collector-config.yaml
+images:
+  - name: ghcr.io/adrianco/plausibility-collector
+    newTag: main
+  - name: ghcr.io/adrianco/plausibility-cold
+    newTag: main

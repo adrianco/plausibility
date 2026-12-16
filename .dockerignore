@@ -1,0 +1,12 @@
+.git
+target
+out
+**/node_modules
+viz/dist
+spec/lean/.lake
+go/bin
+go/collector/_build
+docs/incidents
+docs/basic
+docs/*.html
+*.log

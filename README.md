@@ -6,6 +6,30 @@ Status: in development. See [docs/STATUS.md](docs/STATUS.md) for progress and ha
 
 **[Live demo: basic simulation](https://adrianco.github.io/plausibility/)**: one filter, each hazard on its own, replayed from traces of the real Rust hot and cold path with ruVector's internal state at every step. Also: **[zone-failure retry storm](https://adrianco.github.io/plausibility/zone-failure-demo.html)** (simulated data, runs in the browser)
 
+Also: **[real incidents, replayed](https://adrianco.github.io/plausibility/incidents.html)**: six public outages (Facebook 2021, AWS Kinesis 2020, Datadog 2023, Slack 2021, Cloudflare 2019 and 2017) rebuilt in the simulator and run through every layer of the filter.
+
+## Install on Kubernetes (OpenTelemetry Collector)
+
+Plausibility runs as an OpenTelemetry Collector gateway. Applications and collector agents send it OTLP; it attaches a verdict to every metric point and log record and passes the data on. A cold-path service beside it learns baselines and context and sends threshold tables back.
+
+```sh
+# From a release: manifests pinned to that version
+kubectl apply -f https://github.com/adrianco/plausibility/releases/latest/download/install.yaml
+# Or from main
+kubectl apply -k 'github.com/adrianco/plausibility/deploy/kubernetes/base?ref=main'
+```
+
+Then point your telemetry at it, with `OTEL_EXPORTER_OTLP_ENDPOINT=http://plausibility-collector.plausibility:4317` in your applications or an `otlp` exporter in your agents. Read the verdicts as Prometheus labels on port 8889: `plausibility_confidence` (0 to 255), `plausibility_flags` (hazard bits) and `plausibility_action`.
+
+The release package contains:
+
+- the images `ghcr.io/adrianco/plausibility-collector` (a Collector distribution with the plausibility processor) and `ghcr.io/adrianco/plausibility-cold`, for amd64 and arm64
+- `install.yaml`
+- values for the OpenTelemetry Helm chart
+- `otelcol-plausibility` and `plausibility-cold-grpc` binaries for running without Kubernetes
+
+**[Installation guide](deploy/kubernetes/README.md)**: what gets installed, the Helm chart and Operator, sending judged data on to your backend, configuration, topology for the cold path, scaling out, and testing on kind.
+
 ## Documents
 
 - [Status and handoff](docs/STATUS.md)
@@ -46,7 +70,7 @@ Kani proves the code cannot crash, Lean proves the spec means what it says, and 
 | `go/` | Go hot path and OpenTelemetry Collector processor (with the cold-path gRPC client) |
 | `spec/lean` | Lean 4 executable model and proofs |
 | `proto/` | Cold-path gRPC protocol |
-| `deploy/` | Prometheus and Grafana check, generated alert rules |
+| `deploy/` | Kubernetes manifests, images and Helm values (`deploy/kubernetes`); Prometheus and Grafana check, generated alert rules |
 | `viz/` | Web visualisation |
 | `corpus/`, `scenarios/` | Golden corpus and simulator scenarios |
 | `docs/` | Design, specs, ADRs, status, and the published site |
