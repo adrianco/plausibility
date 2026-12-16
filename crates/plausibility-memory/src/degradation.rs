@@ -672,12 +672,25 @@ impl ColdPath {
                 let _ = e;
             }
             self.h10.canary_events.extend(ev);
+            for c in self.h10.canaries.values_mut() {
+                // A hold armed by a silence already reported ends when the
+                // canary resumes; any hold ends after a full window of clean
+                // deliveries (the path has recovered).
+                let resumed = std::mem::take(&mut c.resumed_after_silence);
+                if (resumed || c.clean_streak >= cfg.canary_window)
+                    && let Some(u) = self.h10.path_until.get_mut(&c.path)
+                {
+                    *u = (*u).min(now - 1);
+                }
+            }
             for c in self.h10.canaries.values() {
                 let hold = cfg.hold_intervals * c.interval_ns;
                 if c.last_failure_ns != i64::MIN && now - c.last_failure_ns <= hold {
                     *out.entry(c.series).or_default() |= flags::DEGRADATION;
                 }
-                if c.recent_failures() >= cfg.canary_path_failures {
+                // Only a new failure arms or extends the path hold; clean
+                // deliveries while old failures are still in the window do not.
+                if c.newest_failed() && c.recent_failures() >= cfg.canary_path_failures {
                     let u = self
                         .h10
                         .path_until
