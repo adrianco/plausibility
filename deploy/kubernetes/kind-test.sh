@@ -41,7 +41,9 @@ kubectl -n "$ns" rollout status "$deploy" --timeout=180s
 kubectl -n "$ns" port-forward "$svc" 14317:4317 18889:8889 >"$work/pf.log" 2>&1 &
 pf=$!
 cleanup() {
+  status=$?
   kill $pf 2>/dev/null || true
+  [ $status = 0 ] || { echo "port-forward log:"; cat "$work/pf.log"; }
   if [ "${KEEP:-0}" != 1 ]; then
     if [ "$mode" = helm ]; then helm -n "$ns" uninstall plausibility >/dev/null || true; kubectl delete -k deploy/kubernetes/overlays/local-cold --wait=false >/dev/null || true
     else kubectl delete -k deploy/kubernetes/overlays/local --wait=false >/dev/null || true; fi

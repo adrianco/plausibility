@@ -44,6 +44,14 @@ config:
     jaeger: null
     zipkin: null
     prometheus: null
+    # The chart binds the pod IP; bind all interfaces as base/ does, so that
+    # `kubectl port-forward` (which connects to localhost in the pod) works.
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+        http:
+          endpoint: 0.0.0.0:4318
   processors:
     plausibility:
       max_series: 100000
@@ -61,7 +69,7 @@ config:
         batch_interval: 1s
   exporters:
     prometheus:
-      endpoint: ${env:MY_POD_IP}:8889
+      endpoint: 0.0.0.0:8889
   service:
     pipelines:
       traces: null
