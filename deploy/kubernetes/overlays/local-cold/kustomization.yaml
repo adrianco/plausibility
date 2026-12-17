@@ -1,0 +1,8 @@
+# The cold path alone with a locally built image (deploy/kubernetes/kind-test.sh helm).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../cold
+images:
+  - name: ghcr.io/adrianco/plausibility-cold
+    newTag: local

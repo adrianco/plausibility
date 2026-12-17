@@ -34,6 +34,8 @@ pub fn messages(run: Arc<Run>, mode: &str) -> Vec<ServerMsg> {
             source: d.source.clone(),
             description: d.description.clone(),
             layers: run.layers,
+            notes: d.notes.clone(),
+            source_url: d.source_url.clone(),
         }),
         ServerMsg::Meta(run.meta.clone()),
     ];

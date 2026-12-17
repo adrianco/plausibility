@@ -1,7 +1,7 @@
 //! A run to visualise: input stream, ground truth and (optionally) a
 //! recorded filter output, plus the derived series index and truth schedule.
 
-use crate::protocol::{ControllerMeta, EdgeMeta, Layers, Meta, SeriesMeta, TruthEvent};
+use crate::protocol::{ControllerMeta, EdgeMeta, Layers, Meta, Note, SeriesMeta, TruthEvent};
 use plausibility_corpus::{
     ControlVerdict, InputRecord, ModelVerdict, OutputRecord, TruthRecord, read_file, read_records,
 };
@@ -105,7 +105,27 @@ pub struct RunData {
     /// Control verdicts, model records and canary failures, in time order
     /// (each empty when not recorded).
     pub layers: LayerFiles,
+    /// Narrative notes and the report the scenario was written from.
+    pub notes: Vec<Note>,
+    pub source_url: String,
 }
+
+fn notes_of(sc: &Scenario) -> Vec<Note> {
+    let mut v: Vec<Note> = sc
+        .notes
+        .iter()
+        .map(|n| Note {
+            t_ns: (n.at_s * 1e9) as i64,
+            text: n.text.clone(),
+        })
+        .collect();
+    v.sort_by_key(|n| n.t_ns);
+    v
+}
+
+/// A run directory may hold the scenario it was simulated from, which
+/// supplies the description, narrative notes and source report.
+pub const SCENARIO_NAME: &str = "scenario.toml";
 
 fn duration(truth: &[TruthRecord], input: &[InputRecord]) -> i64 {
     for r in truth {
@@ -168,8 +188,18 @@ impl RunData {
                 files.push(n);
             }
         }
-        let source = format!("{} ({})", dir.display(), files.join(", "));
+        let mut source = format!("{} ({})", dir.display(), files.join(", "));
+        let sc = dir.join(SCENARIO_NAME);
+        let sc = if sc.is_file() {
+            Some(Scenario::load(&sc)?)
+        } else {
+            None
+        };
         let (mut scenario, seed) = meta_of(&truth);
+        if sc.is_some() {
+            // Published pages should not show local paths.
+            source = format!("{scenario} seed {seed}, recorded {}", files.join(", "));
+        }
         if scenario.is_empty() {
             scenario = dir
                 .file_name()
@@ -179,13 +209,18 @@ impl RunData {
         Ok(RunData {
             duration_ns: duration(&truth, &input),
             scenario,
-            description: String::new(),
+            description: sc
+                .as_ref()
+                .map(|s| s.description.clone())
+                .unwrap_or_default(),
             seed,
             source,
             input,
             truth,
             output,
             layers,
+            notes: sc.as_ref().map(notes_of).unwrap_or_default(),
+            source_url: sc.map(|s| s.source_url).unwrap_or_default(),
         })
     }
 
@@ -213,6 +248,8 @@ impl RunData {
             truth,
             output: None,
             layers: LayerFiles::default(),
+            notes: notes_of(&sc),
+            source_url: sc.source_url.clone(),
         })
     }
 }

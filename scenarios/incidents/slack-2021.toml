@@ -16,6 +16,7 @@
 # (docs/spec/incident-scenarios.md).
 name = "slack-2021"
 description = "Slack, 4 Jan 2021: load returns after the holidays, Transit Gateway packet loss slows backends without CPU cost (CPU falls and misleads the autoscaler), and the dashboard path degrades in every zone."
+source_url = "https://slack.engineering/slacks-outage-on-january-4th-2021/"
 duration_s = 3000
 
 [[fault]]
@@ -69,3 +70,22 @@ select = { name = "*" }
 start_s = 700
 duration_s = 1200
 params = { lag_drift_ms = 3000.0, drop_rate = 0.2 }
+
+# Narrative notes for the replay page (docs/incidents.html); they do not
+# change the simulation.
+
+[[note]]
+at_s = 0
+text = "Normal operation over the holidays, before 4 January 2021."
+
+[[note]]
+at_s = 600
+text = "The first workday after the holidays: load returns, here a 1.6x surge in every zone."
+
+[[note]]
+at_s = 700
+text = "AWS Transit Gateway packet loss. Backends slow down without using CPU, so CPU falls and misleads the autoscaler into scaling down. Slack's dashboarding and alerting depended on the same network, so the telemetry path degrades in every zone."
+
+[[note]]
+at_s = 1900
+text = "Packet loss and the degraded telemetry path end; load stays high until 2400 s. Watch whether flags clear."

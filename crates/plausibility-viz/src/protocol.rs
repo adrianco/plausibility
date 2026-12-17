@@ -297,6 +297,18 @@ pub struct Hello {
     pub source: String,
     pub description: String,
     pub layers: Layers,
+    /// Narrative notes from the scenario (`[[note]]`), in time order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Note>,
+    /// The public report the scenario was written from.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub source_url: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Note {
+    pub t_ns: i64,
+    pub text: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]

@@ -1,0 +1,175 @@
+# Release package.
+#
+# On a push to main: images tagged `main` (what deploy/kubernetes/base pulls).
+# On a tag vX.Y.Z: images tagged X.Y.Z and latest, binaries
+# (otelcol-plausibility, plausibility-cold-grpc), install.yaml (the kustomize
+# manifests with the images pinned to X.Y.Z) and the deploy/kubernetes
+# directory, attached to a *draft* GitHub release for the owner to publish.
+#
+# New GHCR packages are private: make ghcr.io/adrianco/plausibility-collector
+# and ghcr.io/adrianco/plausibility-cold public once, in the package settings.
+name: release
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    # Branch pushes rebuild the `main` images only when their inputs change
+    # (path filters do not apply to tag pushes).
+    paths:
+      - deploy/kubernetes/**
+      - go/**
+      - crates/**
+      - Cargo.lock
+      - .dockerignore
+      - .github/workflows/release.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  REGISTRY: ghcr.io/adrianco
+
+jobs:
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.t.outputs.tag }}
+      release: ${{ steps.t.outputs.release }}
+    steps:
+      - id: t
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "tag=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"; echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=main" >> "$GITHUB_OUTPUT"; echo "release=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  collector-image:
+    needs: meta
+    runs-on: ubuntu-latest
+    permissions: { contents: read, packages: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/kubernetes/Dockerfile.collector
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/plausibility-collector:${{ needs.meta.outputs.tag }}
+            ${{ needs.meta.outputs.release == 'true' && format('{0}/plausibility-collector:latest', env.REGISTRY) || '' }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          cache-from: type=gha,scope=collector
+          cache-to: type=gha,mode=max,scope=collector
+
+  # Rust is built natively per architecture (no QEMU), then merged.
+  cold-image:
+    needs: meta
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: amd64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    permissions: { contents: read, packages: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/kubernetes/Dockerfile.cold
+          platforms: linux/${{ matrix.arch }}
+          push: true
+          provenance: false
+          tags: ${{ env.REGISTRY }}/plausibility-cold:${{ needs.meta.outputs.tag }}-${{ matrix.arch }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          cache-from: type=gha,scope=cold-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=cold-${{ matrix.arch }}
+
+  cold-manifest:
+    needs: [meta, cold-image]
+    runs-on: ubuntu-latest
+    permissions: { contents: read, packages: write }
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
+      - run: |
+          I=$REGISTRY/plausibility-cold; T=${{ needs.meta.outputs.tag }}
+          extra=""; [ "${{ needs.meta.outputs.release }}" = true ] && extra="-t $I:latest"
+          docker buildx imagetools create -t "$I:$T" $extra "$I:$T-amd64" "$I:$T-arm64"
+
+  collector-binaries:
+    needs: meta
+    if: needs.meta.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go/processor/go.mod, cache-dependency-path: go/processor/go.sum }
+      - run: |
+          go install go.opentelemetry.io/collector/cmd/builder@v0.166.0
+          cd go/collector
+          builder --config builder-config.yaml --skip-compilation
+          mkdir -p ../../dist
+          for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
+            os=${t%/*}; arch=${t#*/}; ext=""; [ $os = windows ] && ext=.exe
+            (cd _build && CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags="-s -w" -o "otelcol-plausibility$ext" .)
+            tar -czf "../../dist/otelcol-plausibility_${{ needs.meta.outputs.tag }}_${os}_${arch}.tar.gz" -C _build "otelcol-plausibility$ext" -C ../../deploy/kubernetes/base collector-config.yaml
+            rm -f "_build/otelcol-plausibility$ext"
+          done
+      - uses: actions/upload-artifact@v4
+        with: { name: collector-binaries, path: dist/* }
+
+  cold-binaries:
+    needs: meta
+    if: needs.meta.outputs.release == 'true'
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, target: linux_amd64 }
+          - { runner: ubuntu-24.04-arm, target: linux_arm64 }
+          - { runner: macos-14, target: darwin_arm64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: |
+          cargo build --release --locked -p plausibility-memory --features grpc --bin plausibility-cold-grpc
+          mkdir -p dist
+          tar -czf "dist/plausibility-cold-grpc_${{ needs.meta.outputs.tag }}_${{ matrix.target }}.tar.gz" -C target/release plausibility-cold-grpc
+      - uses: actions/upload-artifact@v4
+        with: { name: "cold-${{ matrix.target }}", path: dist/* }
+
+  release:
+    needs: [meta, collector-image, cold-manifest, collector-binaries, cold-binaries]
+    if: needs.meta.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - name: Manifests pinned to this version
+        run: |
+          T=${{ needs.meta.outputs.tag }}
+          sed -i "s/newTag: main/newTag: $T/" deploy/kubernetes/base/kustomization.yaml deploy/kubernetes/cold/kustomization.yaml
+          sed -i "s/^  tag: main/  tag: \"$T\"/" deploy/kubernetes/helm/values.yaml
+          kubectl kustomize deploy/kubernetes/base > dist/install.yaml
+          kubectl kustomize deploy/kubernetes/cold > dist/install-cold.yaml
+          cp deploy/kubernetes/helm/values.yaml dist/helm-values.yaml
+          tar -czf "dist/plausibility-kubernetes_$T.tar.gz" deploy/kubernetes
+          (cd dist && sha256sum * > SHA256SUMS)
+      - name: Draft release
+        env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        run: gh release create "$GITHUB_REF_NAME" dist/* --draft --generate-notes --title "plausibility $GITHUB_REF_NAME"

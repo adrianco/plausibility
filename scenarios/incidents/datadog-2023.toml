@@ -18,6 +18,7 @@
 # (docs/spec/incident-scenarios.md).
 name = "datadog-2023"
 description = "Datadog, 8 Mar 2023: the monitoring provider's intake goes offline in every region; telemetry from healthy services degrades, arrives two minutes late, then backfills out of order."
+source_url = "https://www.datadoghq.com/blog/2023-03-08-multiregion-infrastructure-connectivity-issue/"
 duration_s = 2700
 
 [[injection]]
@@ -40,3 +41,26 @@ select = { name = "*" }
 start_s = 1800
 duration_s = 300
 params = { mode = "hold", every = 5 }
+
+# Narrative notes for the replay page (docs/incidents.html); they do not
+# change the simulation.
+
+[[note]]
+at_s = 0
+text = "Normal operation. The monitored services stay healthy throughout; the failure is in the monitoring provider, which is every series' telemetry path."
+
+[[note]]
+at_s = 600
+text = "8 March 2023, shortly after 06:00 UTC: an automatic systemd update restarts systemd-networkd and removes Cilium's routes; nodes in five regions go offline. Intake degrades: lag and drops grow. Watch the canaries."
+
+[[note]]
+at_s = 1200
+text = "Intake recovers with real-time data prioritised; here everything arrives two minutes late. The hot path flags DELAYED; MISSING is expected because two minutes exceeds staleness."
+
+[[note]]
+at_s = 1800
+text = "Backfill: held-back samples land behind fresher ones. The hot path flags OUT_OF_ORDER. In reality the backfill took about two days."
+
+[[note]]
+at_s = 2100
+text = "Delivery is normal again. Baselines relearned during the delay should not keep flagging."

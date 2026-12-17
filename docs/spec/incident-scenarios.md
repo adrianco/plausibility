@@ -66,3 +66,11 @@ Two of the six scenarios exposed a real weakness that the scenarios written from
 In cloudflare-waf-2019 the autoscaler keeps scaling api out during CPU saturation that more instances cannot fix, then scales in when the capacity returns. Holding those scale-outs and finding the scale-ins' effect mismatched is arguably right for the incident (the cause was a regular expression, not load), but truth does not label them, so they count as false positives. The control filter also flagged all 15 derived `zeroed` injections in facebook-2021 as low-confidence inputs to the controllers that read them.
 
 **What this says about realism.** On incident-derived scenarios the filters detected what the narratives predicted, and the false-positive rate of the cold path ranged from 5e-5 to 1.9e-2, against 1e-5 to 1e-4 on the scenarios written from the checks. Those rates are dominated by one rule (canary loss) on two scenarios.
+
+## Update, 16 December 2026: canary rule fixed
+
+The candidate rule above is implemented, with two additions found while testing it: the `silent` outcomes of a reported silence are cleared when the canary resumes (they kept the path armed after it), and only a new failure arms or extends a path hold, which a full window (6) of clean deliveries ends. Cold-path false positives, seeds 1 to 5: facebook-2021 6 532 to 53, aws-kinesis-2020 2 093 to 147. Detection is unchanged on all six, and false positives on the other four are unchanged. These six scenarios are tuning scenarios from now on; held-out evaluation needs new ones.
+
+## Replay pages
+
+Each scenario carries `source_url` (the report) and `[[note]]` entries (`at_s`, `text`): narrative notes that follow the report and do not change the simulation (seed 1 input and truth are byte-identical with and without them). `scripts/incidents.sh` simulates every scenario at seed 1, runs the cold path, control and model filters, and exports one self-contained replay per incident to `docs/incidents/<name>.html`; `docs/incidents.html` is the index, published on GitHub Pages. The replay shows the current note above the page and numbered markers on the timeline. A run directory holding `scenario.toml` supplies the description, notes and source link to `plausibility-viz export --run`, and the page then shows no local paths.

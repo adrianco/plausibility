@@ -1,0 +1,12 @@
+# plausibility-cold-grpc: the cold path as a gRPC service (ADR 8).
+#   docker build -f deploy/kubernetes/Dockerfile.cold -t plausibility-cold .
+# Built natively per architecture (the release workflow uses an arm64 runner).
+FROM rust:1-bookworm AS build
+WORKDIR /src
+COPY . .
+RUN cargo build --release --locked -p plausibility-memory --features grpc --bin plausibility-cold-grpc
+
+FROM gcr.io/distroless/cc-debian12:nonroot
+COPY --from=build /src/target/release/plausibility-cold-grpc /plausibility-cold-grpc
+EXPOSE 4319
+ENTRYPOINT ["/plausibility-cold-grpc", "--listen", "0.0.0.0:4319"]

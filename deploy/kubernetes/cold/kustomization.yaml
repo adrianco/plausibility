@@ -1,0 +1,16 @@
+# The cold path alone (for example beside a collector installed with the
+# OpenTelemetry Helm chart, deploy/kubernetes/helm):
+#   kubectl apply -k deploy/kubernetes/cold
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: plausibility
+resources:
+  - namespace.yaml
+  - cold.yaml
+configMapGenerator:
+  - name: plausibility-topology
+    files:
+      - topology.jsonl
+images:
+  - name: ghcr.io/adrianco/plausibility-cold
+    newTag: main

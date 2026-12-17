@@ -1,0 +1,75 @@
+# Values for the OpenTelemetry Collector Helm chart
+# (https://github.com/open-telemetry/opentelemetry-helm-charts), running the
+# plausibility-collector image as a gateway. Install the cold path beside it
+# with `kubectl apply -k deploy/kubernetes/cold`.
+#
+#   helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts
+#   helm install plausibility open-telemetry/opentelemetry-collector \
+#     -n plausibility --create-namespace -f deploy/kubernetes/helm/values.yaml
+#
+# The chart's default configuration includes receivers this distribution does
+# not contain (jaeger, zipkin, prometheus); they are removed below with null.
+mode: deployment
+# The hot path keeps state per series: one replica, or a load-balancing tier
+# in front (deploy/kubernetes/README.md, "Scaling out").
+replicaCount: 1
+
+image:
+  repository: ghcr.io/adrianco/plausibility-collector
+  tag: main
+command:
+  name: otelcol-plausibility
+
+extraEnvs:
+  - name: PLAUSIBILITY_COLD_ENDPOINT
+    value: plausibility-cold:4319
+
+resources:
+  limits:
+    memory: 2Gi
+
+ports:
+  jaeger-compact: { enabled: false }
+  jaeger-thrift: { enabled: false }
+  jaeger-grpc: { enabled: false }
+  zipkin: { enabled: false }
+  prom:
+    enabled: true
+    containerPort: 8889
+    servicePort: 8889
+    protocol: TCP
+
+config:
+  receivers:
+    jaeger: null
+    zipkin: null
+    prometheus: null
+  processors:
+    plausibility:
+      max_series: 100000
+      tick_interval: 1s
+      retention_factor: 10
+      verdict_attributes: [confidence, flags, action, rung, threshold_version]
+      remove_attributes: [seq, plausibility.seq, plausibility.arrival_unix_nano]
+      stale_markers: true
+      default:
+        expected_interval: 60s
+      logs:
+        emit_missing: false
+      cold:
+        endpoint: ${env:PLAUSIBILITY_COLD_ENDPOINT}
+        batch_interval: 1s
+  exporters:
+    prometheus:
+      endpoint: ${env:MY_POD_IP}:8889
+  service:
+    pipelines:
+      traces: null
+      metrics:
+        receivers: [otlp]
+        processors: [memory_limiter, plausibility, batch]
+        exporters: [prometheus, debug]
+      logs:
+        receivers: [otlp]
+        processors: [memory_limiter, plausibility, batch]
+        exporters: [debug]

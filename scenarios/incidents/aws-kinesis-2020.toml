@@ -14,6 +14,7 @@
 # (docs/spec/incident-scenarios.md).
 name = "aws-kinesis-2020"
 description = "AWS Kinesis us-east-1, 25 Nov 2020: zone a's telemetry path (CloudWatch on Kinesis) degrades, then delivers metrics a minute late for twenty minutes, while load rises and the autoscaler acts on stale metrics."
+source_url = "https://aws.amazon.com/message/11201/"
 duration_s = 2400
 
 [[injection]]
@@ -36,3 +37,26 @@ zone = "a"
 start_s = 1200
 duration_s = 900
 factor = 1.5
+
+# Narrative notes for the replay page (docs/incidents.html); they do not
+# change the simulation.
+
+[[note]]
+at_s = 0
+text = "Normal operation. In the real event this is us-east-1 on 25 November 2020; here zone a stands in for the region, and its telemetry path for CloudWatch, which ingests metrics through Kinesis."
+
+[[note]]
+at_s = 600
+text = "05:15 PST in the real event: PutMetricData error rates and latencies rise. Zone a's telemetry path degrades: lag grows and samples are dropped. Watch the zone-a canary and the cold path's DEGRADATION flag."
+
+[[note]]
+at_s = 900
+text = "CloudWatch falls behind; alarms go to INSUFFICIENT_DATA. Here every zone-a series is delivered about a minute late. The hot path flags DELAYED; the first gap can raise MISSING."
+
+[[note]]
+at_s = 1200
+text = "Load rises in zone a. In the real event, reactive Auto Scaling acting on CloudWatch metrics was delayed. Watch the control lane: is the autoscaler acting on stale inputs?"
+
+[[note]]
+at_s = 2100
+text = "Delivery returns to normal and the backlog drains (in reality the backfill took hours). The path flag should clear soon after the canary is on time again."

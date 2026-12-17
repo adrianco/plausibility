@@ -1,0 +1,65 @@
+# The collector gateway: OTLP in, verdicts attached, judged data out.
+# The hot path keeps state per series, so every point of a series must reach
+# the same replica. Run one replica, or put a load-balancing tier in front
+# (deploy/kubernetes/README.md, "Scaling out").
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: plausibility-collector
+  labels: { app.kubernetes.io/name: plausibility-collector, app.kubernetes.io/part-of: plausibility }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: plausibility-collector }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: plausibility-collector, app.kubernetes.io/part-of: plausibility }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8889"
+    spec:
+      securityContext: { runAsNonRoot: true, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: collector
+          image: ghcr.io/adrianco/plausibility-collector
+          args: ["--config=/conf/config.yaml"]
+          env:
+            - { name: PLAUSIBILITY_COLD_ENDPOINT, value: "plausibility-cold:4319" }
+            - { name: PLAUSIBILITY_EXPECTED_INTERVAL, value: "60s" }
+            - { name: PLAUSIBILITY_MEMORY_LIMIT_MIB, value: "1500" }
+            - name: GOMEMLIMIT
+              valueFrom: { resourceFieldRef: { resource: limits.memory, divisor: "1" } }
+          ports:
+            - { name: otlp-grpc, containerPort: 4317 }
+            - { name: otlp-http, containerPort: 4318 }
+            - { name: prom, containerPort: 8889 }
+            - { name: telemetry, containerPort: 8888 }
+            - { name: health, containerPort: 13133 }
+          readinessProbe:
+            httpGet: { path: /, port: health }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /, port: health }
+            periodSeconds: 15
+          resources:
+            requests: { cpu: 500m, memory: 512Mi }
+            limits: { memory: 2Gi }
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: { drop: [ALL] } }
+          volumeMounts:
+            - { name: config, mountPath: /conf }
+      volumes:
+        - name: config
+          configMap: { name: plausibility-collector-config }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: plausibility-collector
+  labels: { app.kubernetes.io/name: plausibility-collector, app.kubernetes.io/part-of: plausibility }
+spec:
+  selector: { app.kubernetes.io/name: plausibility-collector }
+  ports:
+    - { name: otlp-grpc, port: 4317, targetPort: otlp-grpc, appProtocol: grpc }
+    - { name: otlp-http, port: 4318, targetPort: otlp-http }
+    - { name: prom, port: 8889, targetPort: prom }
+    - { name: telemetry, port: 8888, targetPort: telemetry }

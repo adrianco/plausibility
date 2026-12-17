@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plausibility: real incidents</title>
+<style>
+:root { color-scheme: light dark; --bg:#f6f5f2; --ink:#0b0b0b; --muted:#5f5e5a; --accent:#2a78d6; --border:#d6d4cc; }
+@media (prefers-color-scheme: dark) { :root { --bg:#141413; --ink:#ecebe6; --muted:#a3a19a; --accent:#6aa5ec; --border:#3a3936; } }
+body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width:48rem; margin:0 auto; padding:3rem 1.25rem; }
+h1 { font-size:2rem; margin:0 0 .25rem; }
+p.lede { color:var(--muted); margin:0 0 1.5rem; }
+a { color:var(--accent); }
+nav a { margin-right:1rem; }
+article { border:1px solid var(--border); border-radius:8px; padding:.75rem 1.25rem; margin:1rem 0; }
+article h2 { font-size:1.2rem; margin:.25rem 0 .5rem; }
+article h2 a { text-decoration:none; }
+.date { color:var(--muted); font-weight:normal; font-size:.95rem; }
+.go { font-weight:600; }
+</style>
+</head>
+<body>
+<main>
+<nav><a href="about.html">About</a><a href="index.html">Basic simulation</a><a href="zone-failure-demo.html">Zone-failure demo</a><a href="https://github.com/adrianco/plausibility">GitHub</a></nav>
+<h1>Real incidents, replayed</h1>
+<p class="lede">Six public incident reports where telemetry was lost, late, out of order, misleading, or alarming and true, rebuilt in the simulator and run through the real plausibility filter: hot path, cold path, control and model layers. Each replay is a self-contained page that runs offline in the browser; notes on the timeline say what happened in the real incident at that point.</p>
+<p>The incidents were chosen from public postmortems, many of them collected in <a href="https://github.com/danluu/post-mortems">Dan Luu's list of post-mortems</a>. Each scenario was written from the report, with what the filter should do recorded <em>before</em> any filter was run on it (<a href="https://github.com/adrianco/plausibility/blob/main/docs/spec/incident-scenarios.md">expectations and full results</a>). Hours are compressed into minutes, and the real services are mapped onto a simulated three-zone system, so treat these as sketches of the telemetry failure, not reconstructions of the outage.</p>
+<p>Two of the six exposed a weakness the scenarios written from the checks had missed (canaries resuming after an outage flagged whole paths). It was fixed on 16 December 2026, so these six are now tuning scenarios; new, held-out incidents will be added after they have been scored.</p>
+<article>
+<h2><a href="incidents/facebook-2021.html">Facebook backbone and BGP outage</a> <span class="date">4 October 2021</span></h2>
+<p><strong>What happened.</strong> A maintenance command took down the whole backbone, DNS withdrew its routes, and the internal tools used to investigate went down with it. <a href="https://engineering.fb.com/2021/10/05/networking-traffic/outage-details/">Incident report</a>.</p>
+<p><strong>Simulated as.</strong> Every series in every zone goes missing for the outage, canaries included; load returns at 1.5x on restoration. 4 notes on the timeline follow the report.</p>
+<p><strong>Result</strong> (seeds 1 to 5). MISSING caught on 5 of 5 seeds. The derived ZEROED can never be detected, because no sample arrives (0 of 15). Before 16 December 2026, canaries resuming after the outage flagged every path (6 532 false-positive samples over 5 seeds); after the fix, 53.</p>
+<p><a class="go" href="incidents/facebook-2021.html">Replay facebook-2021 →</a></p>
+</article>
+<article>
+<h2><a href="incidents/aws-kinesis-2020.html">AWS Kinesis, us-east-1</a> <span class="date">25 November 2020</span></h2>
+<p><strong>What happened.</strong> CloudWatch ingests metrics through Kinesis. When Kinesis failed, most metrics were not processed, alarms went to INSUFFICIENT_DATA, and Auto Scaling acting on those metrics was delayed. <a href="https://aws.amazon.com/message/11201/">Incident report</a>.</p>
+<p><strong>Simulated as.</strong> Zone a&#x27;s telemetry path degrades, then delivers everything a minute late for 20 minutes, while load rises in the zone. 5 notes on the timeline follow the report.</p>
+<p><strong>Result</strong> (seeds 1 to 5). Degradation 5 of 5 (cold path only; the hot path alone sees nothing), delayed 5 of 5. False-positive samples fell from 2 093 to 147 with the 16 December canary fix. The autoscaler did not act under this surge, so acting on stale metrics is still untested.</p>
+<p><a class="go" href="incidents/aws-kinesis-2020.html">Replay aws-kinesis-2020 →</a></p>
+</article>
+<article>
+<h2><a href="incidents/datadog-2023.html">Datadog multi-region connectivity</a> <span class="date">8 March 2023</span></h2>
+<p><strong>What happened.</strong> An automatic systemd update removed Cilium&#x27;s routes and took nodes offline in five regions. The monitored services were fine; their telemetry arrived late, then out of order as the backfill landed. <a href="https://www.datadoghq.com/blog/2023-03-08-multiregion-infrastructure-connectivity-issue/">Incident report</a>.</p>
+<p><strong>Simulated as.</strong> The provider is every series&#x27; path: intake degrades, then delivers two minutes late, then backfills out of order. 5 notes on the timeline follow the report.</p>
+<p><strong>Result</strong> (seeds 1 to 5). Degradation 5 of 5 (cold path), delayed 5 of 5, out of order 5 of 5. 11 false-positive samples over 5 seeds.</p>
+<p><a class="go" href="incidents/datadog-2023.html">Replay datadog-2023 →</a></p>
+</article>
+<article>
+<h2><a href="incidents/slack-2021.html">Slack</a> <span class="date">4 January 2021</span></h2>
+<p><strong>What happened.</strong> Transit Gateway packet loss on the first workday after the holidays. Dashboards and alerting depended on the same network, and falling CPU misled the autoscaler into scaling down. <a href="https://slack.engineering/slacks-outage-on-january-4th-2021/">Incident report</a>.</p>
+<p><strong>Simulated as.</strong> A 1.6x load surge, a slow backend without CPU cost, and every zone&#x27;s telemetry path degrading. 4 notes on the timeline follow the report.</p>
+<p><strong>Result</strong> (seeds 1 to 5). Degradation 5 of 5 (cold path). 16 false-positive samples over 5 seeds. The autoscaler being misled by CPU is not yet exercised.</p>
+<p><a class="go" href="incidents/slack-2021.html">Replay slack-2021 →</a></p>
+</article>
+<article>
+<h2><a href="incidents/cloudflare-waf-2019.html">Cloudflare WAF regex</a> <span class="date">2 July 2019</span></h2>
+<p><strong>What happened.</strong> A rule whose regex backtracked catastrophically was pushed everywhere at once; edge CPU went to nearly 100% and the edge returned 502s for 27 minutes. <a href="https://blog.cloudflare.com/details-of-the-cloudflare-outage-on-july-2-2019/">Incident report</a>.</p>
+<p><strong>Simulated as.</strong> No telemetry fault: real capacity loss in all three zones at once. The test is whether peer-comparison checks call a true global change implausible. 3 notes on the timeline follow the report.</p>
+<p><strong>Result</strong> (seeds 1 to 5). Too-rapid error floods 15 of 15. 79 false-positive samples over 5 seeds (15 from the hot path alone).</p>
+<p><a class="go" href="incidents/cloudflare-waf-2019.html">Replay cloudflare-waf-2019 →</a></p>
+</article>
+<article>
+<h2><a href="incidents/cloudflare-leap-second-2017.html">Cloudflare DNS and the leap second</a> <span class="date">1 January 2017</span></h2>
+<p><strong>What happened.</strong> The leap second moved the clock back one second; a negative duration made RRDNS panic. <a href="https://blog.cloudflare.com/how-and-why-the-leap-second-affected-cloudflare-dns/">Incident report</a>.</p>
+<p><strong>Simulated as.</strong> Every agent&#x27;s clock repeats the same second at once. 3 notes on the timeline follow the report.</p>
+<p><strong>Result</strong> (seeds 1 to 5). Out of order 5 of 5. 23 false-positive samples over 5 seeds, all one log series&#x27; lag (a known case, as in clean-run).</p>
+<p><a class="go" href="incidents/cloudflare-leap-second-2017.html">Replay cloudflare-leap-second-2017 →</a></p>
+</article>
+<p class="lede">Simulated data. Company names refer to the public reports the scenarios were written from; nothing here comes from those companies' systems.</p>
+</main>
+</body>
+</html>

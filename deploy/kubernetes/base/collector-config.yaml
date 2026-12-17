@@ -1,0 +1,85 @@
+# In-cluster configuration for otelcol-plausibility (the plausibility-collector
+# image), run as a gateway: agents and SDKs send OTLP here, the plausibility
+# processor attaches a verdict to every metric point and log record, and the
+# judged data goes on to your backend.
+#
+# Environment (all optional):
+#   PLAUSIBILITY_COLD_ENDPOINT     host:port of plausibility-cold (empty: hot path only)
+#   PLAUSIBILITY_EXPECTED_INTERVAL how often a series is expected to report (default 60s,
+#                                  the OpenTelemetry SDK's export interval); set it to your
+#                                  scrape or export interval
+#   PLAUSIBILITY_MAX_SERIES        cardinality cap (default 100000)
+#   PLAUSIBILITY_MEMORY_LIMIT_MIB  memory_limiter limit (default 1500; keep below the pod limit)
+#   PLAUSIBILITY_DEBUG_VERBOSITY   debug exporter verbosity (default basic)
+#
+# To forward to a backend, add an exporter and list it in the pipelines
+# deploy/kubernetes/README.md, "Sending judged data on").
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: ${env:PLAUSIBILITY_MEMORY_LIMIT_MIB:-1500}
+    spike_limit_mib: 300
+  plausibility:
+    max_series: ${env:PLAUSIBILITY_MAX_SERIES:-100000}
+    tick_interval: 1s
+    retention_factor: 10
+    # Every verdict attribute becomes a Prometheus label: per-point values
+    # (lag_ms, suppressed) are left out.
+    verdict_attributes: [confidence, flags, action, rung, threshold_version]
+    # Per-point inputs (sequence numbers, recorded arrival stamps) would make
+    # every point a new Prometheus series: drop them once judged.
+    remove_attributes: [seq, plausibility.seq, plausibility.arrival_unix_nano]
+    stale_markers: true
+    default:
+      expected_interval: ${env:PLAUSIBILITY_EXPECTED_INTERVAL:-60s}
+    # Per-metric rules (hot-path.md, configuration classes), for example:
+    # metrics:
+    #   - name_regex: ".*cpu.utilization"
+    #     config: { min: 0, max: 1 }
+    #   - name_regex: ".*_total"
+    #     config: { kind: counter, min: 0 }
+    logs:
+      emit_missing: false
+    cold:
+      endpoint: ${env:PLAUSIBILITY_COLD_ENDPOINT:-}
+      batch_interval: 1s
+  batch: {}
+
+exporters:
+  debug:
+    verbosity: ${env:PLAUSIBILITY_DEBUG_VERBOSITY:-basic}
+  # Judged metrics, verdicts as labels, for Prometheus to scrape.
+  prometheus:
+    endpoint: 0.0.0.0:8889
+
+service:
+  extensions: [health_check]
+  telemetry:
+    metrics:
+      readers:
+        - pull:
+            exporter:
+              prometheus:
+                host: 0.0.0.0
+                port: 8888
+  pipelines:
+    metrics:
+      receivers: [otlp]
+      processors: [memory_limiter, plausibility, batch]
+      exporters: [prometheus, debug]
+    logs:
+      receivers: [otlp]
+      processors: [memory_limiter, plausibility, batch]
+      exporters: [debug]

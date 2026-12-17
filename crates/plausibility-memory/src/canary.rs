@@ -73,9 +73,19 @@ pub struct Canary {
     /// Recent outcomes `(arrival time, delivery failed)`, newest last.
     recent: VecDeque<(i64, bool)>,
     pub last_failure_ns: i64,
+    /// A `silent` failure was recorded since the last canary arrived.
+    silent_reported: bool,
+    /// Set when the canary resumes after a reported silence; taken by the
+    /// path check, which then ends a path hold armed by that silence.
+    pub(crate) resumed_after_silence: bool,
+    /// Consecutive clean deliveries, newest last.
+    pub(crate) clean_streak: usize,
 }
 
 impl Canary {
+    /// Silence longer than this many expected intervals is a failure.
+    pub const SILENT_INTERVALS: i64 = 3;
+
     pub fn new(series: Sid, path: String, interval_ns: i64) -> Self {
         Canary {
             series,
@@ -86,6 +96,9 @@ impl Canary {
             last_arrival: i64::MIN,
             recent: VecDeque::new(),
             last_failure_ns: i64::MIN,
+            silent_reported: false,
+            resumed_after_silence: false,
+            clean_streak: 0,
         }
     }
 
@@ -96,7 +109,15 @@ impl Canary {
         }
         if failed {
             self.last_failure_ns = self.last_failure_ns.max(t);
+            self.clean_streak = 0;
+        } else {
+            self.clean_streak += 1;
         }
+    }
+
+    /// Whether the newest outcome was a delivery failure.
+    pub fn newest_failed(&self) -> bool {
+        self.recent.back().is_some_and(|(_, f)| *f)
     }
 
     /// Delivery failures among the last `window` canaries expected.
@@ -126,6 +147,12 @@ impl Canary {
             })
         };
         let n0 = out.len();
+        if seq > self.last_seq && self.silent_reported {
+            // The silence was reported while it lasted; its outcomes say
+            // nothing about the path now that canaries arrive again.
+            self.recent.clear();
+            self.resumed_after_silence = true;
+        }
         if seq == 0 || seq <= self.last_seq {
             fail(CanaryFailure::Order, out);
         } else {
@@ -135,10 +162,20 @@ impl Canary {
             }
             if self.last_seq > 0 {
                 let lost = seq - self.last_seq - 1;
-                for _ in 0..lost.min(window as u64) {
+                let gap = event_ns - self.last_event;
+                // A resume after a silence already reported, or across a gap
+                // longer than the silence threshold, is one disturbance: its
+                // lost numbers count once, not one failure each (otherwise a
+                // single outage flags the whole path again after it ends).
+                let long_gap = gap > Self::SILENT_INTERVALS * self.interval_ns;
+                let n = if lost > 0 && (self.silent_reported || long_gap) {
+                    1
+                } else {
+                    lost.min(window as u64)
+                };
+                for _ in 0..n {
                     fail(CanaryFailure::Lost, out);
                 }
-                let gap = event_ns - self.last_event;
                 let want = self.interval_ns * (seq - self.last_seq) as i64;
                 if (gap - want).abs() > c.interval_tol_ns {
                     fail(CanaryFailure::Interval, out);
@@ -168,6 +205,7 @@ impl Canary {
         if seq > self.last_seq {
             self.last_seq = seq;
             self.last_event = event_ns;
+            self.silent_reported = false;
         }
         self.last_arrival = self.last_arrival.max(arrival_ns);
     }
@@ -179,8 +217,8 @@ impl Canary {
             return;
         }
         let silent_for = now - self.last_arrival;
-        let limit = 3 * self.interval_ns;
-        if silent_for > limit && now - self.last_failure_ns >= self.interval_ns {
+        let limit = Self::SILENT_INTERVALS * self.interval_ns;
+        if silent_for > limit && now.saturating_sub(self.last_failure_ns) >= self.interval_ns {
             out.push(CanaryEvent {
                 series: self.series,
                 path: self.path.clone(),
@@ -189,6 +227,7 @@ impl Canary {
                 failure: CanaryFailure::Silent,
             });
             self.outcome(now, true, window);
+            self.silent_reported = true;
         }
     }
 }
@@ -237,5 +276,79 @@ mod tests {
         assert_eq!(k.recent_failures(), 4);
         k.tick(100 * S, 6, &mut ev);
         assert_eq!(ev.last().unwrap().failure, CanaryFailure::Silent);
+    }
+
+    fn run(
+        k: &mut Canary,
+        c: &CanaryContract,
+        seqs: impl Iterator<Item = u64>,
+        ev: &mut Vec<CanaryEvent>,
+    ) {
+        for seq in seqs {
+            let t = seq as i64 * 5 * S;
+            k.tick(t, 6, ev);
+            k.check(
+                c,
+                t,
+                t + 100_000_000,
+                seq,
+                40.0 + ((seq - 1) % 10) as f64,
+                6,
+                ev,
+            );
+        }
+    }
+
+    #[test]
+    fn resume_after_reported_silence_counts_once() {
+        let c = CanaryContract::default();
+        let mut k = Canary::new(1, "agent.a".into(), 5 * S);
+        let mut ev = Vec::new();
+        run(&mut k, &c, 1..=10, &mut ev);
+        // Silent from seq 11 to 40: ticks report it, then the canary resumes.
+        for i in 11..=40 {
+            k.tick(i * 5 * S, 6, &mut ev);
+        }
+        assert!(ev.iter().any(|e| e.failure == CanaryFailure::Silent));
+        ev.clear();
+        run(&mut k, &c, 41..=60, &mut ev);
+        let lost = ev
+            .iter()
+            .filter(|e| e.failure == CanaryFailure::Lost)
+            .count();
+        assert_eq!(lost, 1, "{ev:?}");
+        // One failed outcome, then clean ones: the path recovers.
+        assert_eq!(k.recent_failures(), 0);
+    }
+
+    #[test]
+    fn long_gap_without_ticks_counts_once() {
+        let c = CanaryContract::default();
+        let mut k = Canary::new(1, "agent.a".into(), 5 * S);
+        let mut ev = Vec::new();
+        k.check(&c, 5 * S, 5 * S + 100_000_000, 1, 40.0, 6, &mut ev);
+        k.check(&c, 100 * S, 100 * S + 100_000_000, 20, 49.0, 6, &mut ev);
+        let lost = ev
+            .iter()
+            .filter(|e| e.failure == CanaryFailure::Lost)
+            .count();
+        assert_eq!(lost, 1, "{ev:?}");
+        assert_eq!(k.recent_failures(), 1);
+    }
+
+    #[test]
+    fn short_losses_still_count_each() {
+        let c = CanaryContract::default();
+        let mut k = Canary::new(1, "agent.a".into(), 5 * S);
+        let mut ev = Vec::new();
+        run(&mut k, &c, 1..=5, &mut ev);
+        // Two canaries dropped (a 15 s gap, at the silence threshold): each counts.
+        run(&mut k, &c, 8..=8, &mut ev);
+        let lost = ev
+            .iter()
+            .filter(|e| e.failure == CanaryFailure::Lost)
+            .count();
+        assert_eq!(lost, 2, "{ev:?}");
+        assert_eq!(k.recent_failures(), 2);
     }
 }

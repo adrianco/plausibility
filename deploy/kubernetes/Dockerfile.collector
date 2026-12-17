@@ -1,0 +1,19 @@
+# otelcol-plausibility: the OpenTelemetry Collector distribution with the
+# plausibility processor (go/collector/builder-config.yaml).
+#   docker build -f deploy/kubernetes/Dockerfile.collector -t plausibility-collector .
+# The Go build cross-compiles from the build platform, so multi-arch builds are fast.
+FROM --platform=$BUILDPLATFORM golang:1.26 AS build
+ARG TARGETOS TARGETARCH
+# Must match the go.opentelemetry.io/collector versions in go/processor/go.mod.
+RUN go install go.opentelemetry.io/collector/cmd/builder@v0.166.0
+WORKDIR /src
+COPY go/ go/
+WORKDIR /src/go/collector
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH builder --config builder-config.yaml
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=build /src/go/collector/_build/otelcol-plausibility /otelcol-plausibility
+COPY deploy/kubernetes/base/collector-config.yaml /etc/otelcol-plausibility/config.yaml
+EXPOSE 4317 4318 8888 8889 13133
+ENTRYPOINT ["/otelcol-plausibility"]
+CMD ["--config=/etc/otelcol-plausibility/config.yaml"]

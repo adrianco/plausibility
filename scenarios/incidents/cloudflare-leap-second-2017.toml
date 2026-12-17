@@ -12,6 +12,7 @@
 # (docs/spec/incident-scenarios.md).
 name = "cloudflare-leap-second-2017"
 description = "Cloudflare, 1 Jan 2017: the leap second sets every clock back one second at once; timestamps taken across it are out of order."
+source_url = "https://blog.cloudflare.com/how-and-why-the-leap-second-affected-cloudflare-dns/"
 duration_s = 1800
 
 [[injection]]
@@ -20,3 +21,18 @@ select = { name = "*" }
 start_s = 900
 duration_s = 2
 params = { mode = "clock_skew", skew_s = 1.0, every = 1 }
+
+# Narrative notes for the replay page (docs/incidents.html); they do not
+# change the simulation.
+
+[[note]]
+at_s = 0
+text = "Normal operation before midnight UTC, 31 December 2016."
+
+[[note]]
+at_s = 900
+text = "00:00 UTC, 1 January 2017: the leap second sets every clock back one second at once. RRDNS computed a negative duration and panicked. Here every timestamp taken across that second is out of order; the hot path should flag OUT_OF_ORDER and nothing else."
+
+[[note]]
+at_s = 902
+text = "Clocks are consistent again. A good filter flags the second and then goes quiet."

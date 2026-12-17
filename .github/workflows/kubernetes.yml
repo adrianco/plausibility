@@ -1,0 +1,62 @@
+# Kubernetes end to end: build both images, deploy them to a kind cluster
+# with the kustomize manifests and with the OpenTelemetry Helm chart, play
+# simulator traffic over OTLP, and check the verdict labels and the cold path
+# (deploy/kubernetes/kind-test.sh).
+name: kubernetes
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - deploy/kubernetes/**
+      - go/**
+      - crates/plausibility-core/**
+      - crates/plausibility-memory/**
+      - crates/plausibility-corpus/**
+      - crates/plausibility-sim/**
+      - Cargo.lock
+      - .dockerignore
+      - .github/workflows/kubernetes.yml
+  pull_request:
+    paths:
+      - deploy/kubernetes/**
+      - go/**
+      - crates/plausibility-core/**
+      - crates/plausibility-memory/**
+      - crates/plausibility-corpus/**
+      - crates/plausibility-sim/**
+      - Cargo.lock
+      - .dockerignore
+      - .github/workflows/kubernetes.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  kind:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [kustomize, helm]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: plausibility
+      - uses: azure/setup-helm@v4
+      - name: End to end on kind (${{ matrix.mode }})
+        env:
+          KIND_CLUSTER: plausibility
+        run: deploy/kubernetes/kind-test.sh ${{ matrix.mode }}
+      - name: Diagnostics
+        if: failure()
+        run: |
+          kubectl -n plausibility get all || true
+          kubectl -n plausibility describe pods || true
+          kubectl -n plausibility logs -l app.kubernetes.io/part-of=plausibility --tail=200 || true
+          kubectl -n plausibility logs -l app.kubernetes.io/instance=plausibility --tail=200 || true

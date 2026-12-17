@@ -1,0 +1,10 @@
+# Images built locally and loaded into the cluster (deploy/kubernetes/kind-test.sh).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+images:
+  - name: ghcr.io/adrianco/plausibility-collector
+    newTag: local
+  - name: ghcr.io/adrianco/plausibility-cold
+    newTag: local

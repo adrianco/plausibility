@@ -56,7 +56,12 @@ export interface Health {
 export interface Hello {
   type: "hello"; protocol: number; mode: string; scenario: string; seed: number; start_ns: number; duration_ns: number;
   speed: number; computed: boolean; source: string; description: string; layers?: Layers;
+  /** Narrative notes from the scenario, in time order (absent when none). */
+  notes?: Note[];
+  /** The public report the scenario was written from. */
+  source_url?: string;
 }
+export interface Note { t_ns: number; text: string }
 export interface Meta { type: "meta"; series: SeriesMeta[]; edges: EdgeMeta[]; controllers: ControllerMeta[] }
 export interface StateMsg { type: "state"; playing: boolean; speed: number; t: number; done: boolean }
 export interface Reset { type: "reset"; t: number }

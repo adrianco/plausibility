@@ -16,6 +16,7 @@
 # (docs/spec/incident-scenarios.md).
 name = "cloudflare-waf-2019"
 description = "Cloudflare WAF regex, 2 Jul 2019: a globally pushed rule exhausts edge CPU in every zone at once for 27 minutes. True but alarming telemetry, changing everywhere together."
+source_url = "https://blog.cloudflare.com/details-of-the-cloudflare-outage-on-july-2-2019/"
 duration_s = 3000
 
 [[fault]]
@@ -41,3 +42,18 @@ component = "api"
 start_s = 900
 duration_s = 1620
 factor = 0.2
+
+# Narrative notes for the replay page (docs/incidents.html); they do not
+# change the simulation.
+
+[[note]]
+at_s = 0
+text = "Normal operation. This scenario has no telemetry fault at all: the question is whether the filter mistakes a real, global, simultaneous change for a sensor failure."
+
+[[note]]
+at_s = 900
+text = "13:42 UTC, 2 July 2019: a WAF rule with a catastrophically backtracking regex is pushed to every location at once. Edge CPU goes to nearly 100% in every zone and the edge returns 502s. The telemetry is alarming and true; checks that compare zones with each other must not call it implausible."
+
+[[note]]
+at_s = 2520
+text = "The rule is disabled globally after 27 minutes and capacity returns. Any flag raised during the outage is a false positive."

@@ -44,6 +44,9 @@ select, input, button { font: inherit; color: inherit; background: var(--surface
 button { cursor: pointer; }
 button:focus-visible, select:focus-visible, input:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .status { margin: 4px 0 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.status a { color: inherit; }
+.narrative { margin: 6px 0 0; padding: 6px 10px; font-size: 14px; border-left: 3px solid var(--ink); background: var(--surface); border-radius: 4px; }
+.narrative .when { color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 8px; }
 main { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
 .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; min-width: 0; }
 .panel.wide { grid-column: 1 / -1; }
