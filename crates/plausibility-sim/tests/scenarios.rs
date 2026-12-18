@@ -176,7 +176,11 @@ fn incident_scenarios_are_well_formed() {
         .filter(|p| p.extension().is_some_and(|x| x == "toml"))
         .collect();
     files.sort();
-    assert_eq!(files.len(), 6, "expected 6 incident scenarios");
+    assert_eq!(
+        files.len(),
+        10,
+        "expected 10 incident scenarios (6 tuning, 4 held out)"
+    );
     for f in files {
         let text = std::fs::read_to_string(&f).unwrap();
         assert!(
