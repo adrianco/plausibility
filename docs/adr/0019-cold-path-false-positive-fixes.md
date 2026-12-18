@@ -1,6 +1,6 @@
 # 19. Cold-path false positives: confirmation times, recovery steps, path steps
 
-Status: accepted · 12 December 2026 · STATUS.md next step 2
+Status: accepted · 12 December 2026 · STATUS.md next step 2 · amended 16 and 17 December 2026 (canary resume, log-series lag floor, shorter path hold)
 
 ## Context
 
@@ -33,6 +33,10 @@ No hot-path semantics change.
 - **Lost:** without the metadata check (`--checks` without `metadata`), the value coordination check now detects 5/15 rather than 10/15 injections in `canary-version-mismatch`. Those five were found in the first seconds of a zone-wide rescale, when latency (1 s interval) had been rescaled and the colocated CPU (10 s interval, also rescaled) had not yet reported: the same onset transient that caused the zone-failure false positives. With the default checks, metadata detects all 15, as before. `single-coordination` without metadata stays at 15/20.
 - A degradation that drives a series from a disagreement with its peers back through agreement would be relearned at the crossing; no scenario does this.
 - A path degradation whose lag ramps fast enough that several series read it as steps has more of its lag alarms relearned. `pipeline-degradation` is unchanged (5/5, 12 to 14 s); its canaries detect it in any case.
+
+## Amendment, 16 December 2026: a canary's gap is reported once
+
+Found by the incident scenarios: a canary returning from a long outage reported every sequence number it missed as a separate loss, which re-armed its path hold and flagged every series on the path for 8 more intervals after the data was back. Now a resume after a silence already reported, or after a gap longer than 3 intervals, counts its lost numbers as one outcome; the resume clears the silence's outcomes and ends the path hold the silence armed; and only a new failure (the newest outcome) arms or extends a path hold. Also fixed: `silent` never fired for a canary that had not failed before (`now - i64::MIN` wrapped in release builds). Cold-path false-positive samples, seeds 1 to 5: facebook-2021 6 532 to 53, aws-kinesis-2020 2 093 to 147; the other incidents and nine golden scenarios (seeds 1 to 10) unchanged, detection unchanged. Rules in docs/spec/cold-path.md (canaries).
 
 ## Amendment, 17 December 2026: log-series lag floor
 

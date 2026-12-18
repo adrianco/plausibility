@@ -12,7 +12,7 @@ agents ──────┘          (hot path: every point)
                     (cold path, one replica)
 ```
 
-Status: in development. The images are built by [`release.yml`](../../.github/workflows/release.yml) and tested on kind by [`kubernetes.yml`](../../.github/workflows/kubernetes.yml) on every change.
+Status: released as v0.1.0, tested end to end on kind (not yet on a production cluster). The images are built by [`release.yml`](../../.github/workflows/release.yml) and tested on kind by [`kubernetes.yml`](../../.github/workflows/kubernetes.yml) on every change.
 
 ## What is installed
 

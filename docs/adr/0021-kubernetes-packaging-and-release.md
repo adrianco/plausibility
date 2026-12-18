@@ -1,6 +1,6 @@
 # 21. Kubernetes packaging and release
 
-Status: accepted · 16 December 2026 · implemented (`deploy/kubernetes`, `.github/workflows/release.yml`, `.github/workflows/kubernetes.yml`); end-to-end test runs in CI on kind, not yet on a production cluster
+Status: accepted · 16 December 2026 · implemented (`deploy/kubernetes`, `.github/workflows/release.yml`, `.github/workflows/kubernetes.yml`); end-to-end test runs in CI on kind, not yet on a production cluster · v0.1.0 built 17 December 2026
 
 ## Context
 
@@ -17,3 +17,8 @@ The processor and the cold-path service existed as code, an `ocb` builder config
 ## Consequences
 
 Install is one `kubectl apply`. The in-cluster default `expected_interval` is 60 s (the SDK's export interval), not the simulator's per-metric rules, so sites must set it to their interval for `MISSING` and `INFREQUENT` to be meaningful. The cold path's topology checks (hazards 2, 4, 9) need a declared topology (`cold/topology.jsonl`); without one only the data-alone checks run. New GHCR packages are private until the owner makes them public. Publishing the first release ends the standing approval to push without per-PR confirmation (ADR 16 amendment).
+
+## Amendment, 17 December 2026: first release build
+
+v0.1.0 needed four workflow fixes before it built: archive paths relative to the workspace, cargo fetching git dependencies with the git CLI (libgit2 failed on a submodule), `macos-15` for the darwin binaries (the `macos-14` image was retired), and the release job downloading only its own artifacts (`docker/build-push-action` also uploads `.dockerbuild` records, which `download-artifact` cannot extract). The tag was moved while the release was an unpublished draft; once published, a fix needs a new version.
+

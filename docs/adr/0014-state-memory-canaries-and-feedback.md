@@ -1,6 +1,6 @@
 # 14. State memory, canaries and operator feedback
 
-Status: accepted · 10 December 2026
+Status: accepted · 10 December 2026 · amended 16 December 2026 (canary rules, see ADR 19)
 
 ## Context
 
@@ -33,3 +33,7 @@ Built as decided, in `plausibility-memory` (docs/spec/cold-path.md, "Hazard 10")
 - **Canary paths.** Delivery failures (lost, lag, interval, order, silence) count against the canary's path; a wrong value flags only the canary.
 - **State memory** was built (HNSW in `ruvector-core`, recency weighting from `ruvector-temporal-coherence`) and adds no detection beyond canaries and drift while adding false positives (slow-leak 68 to 1 064 over 5 seeds). It is off by default. This answers DESIGN.md's open question for now: simple baselines are not exhausted.
 - **Feedback** moves a series' CUSUM decision interval within `[h/2, 2h]` from a bounded count of confirmations and dismissals; `ruvector-sona` and the causal graph record them but do not yet set the penalty.
+
+## Amendment, 16 December 2026
+
+Canary gap and path-hold rules changed after the incident scenarios: a gap is reported once, and a path hold is armed only by a new failure and ends after 3 clean deliveries. See ADR 19 (amendments of 16 and 17 December 2026) and docs/spec/cold-path.md.

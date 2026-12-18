@@ -1,6 +1,6 @@
 # 12. Simulator design
 
-Status: accepted · 10 December 2026
+Status: accepted · 10 December 2026 · amended 16 December 2026 (incident scenarios: source and narrative notes)
 
 ## Context
 
@@ -24,3 +24,8 @@ The simulator produces testing, benchmarking and demo data, and the golden corpu
 ## Consequences
 
 Golden corpus files are stable across machines and toolchain versions. The scorer's grace period and selector rules are part of the specification of detection, and changes to them are ADRs.
+
+## Amendment, 16 December 2026: incident scenarios carry their source and a narrative
+
+Scenarios rebuilt from public incident reports (`scenarios/incidents/`, outside the golden manifest) gain two optional fields: `source_url`, the report they were written from, and `[[note]]` entries (`at_s`, `text`) that tie simulated time to what happened in the real incident. The simulator ignores both; `plausibility-viz` shows the notes as the replay reaches them and links the report (ADR 11). Ten such scenarios exist: six used for tuning and four written and scored as a held-out set before any change (docs/spec/incident-scenarios.md).
+
