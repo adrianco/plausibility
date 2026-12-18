@@ -118,7 +118,7 @@ button.b:disabled{opacity:.35;cursor:default;transform:none}
       <img data-f="600" src="explainer/frames/t600.jpg" alt="Replay page at 10:00, before the outage">
       <img data-f="1000" src="explainer/frames/t1000.jpg" alt="Replay page at 16:40, during the outage">
       <img data-f="1000m" src="explainer/frames/t1000-model.jpg" style="width:800px;height:553px" alt="Model filter panel at 16:40, captured on a wider screen so every column fits">
-      <img data-f="2760" src="explainer/frames/t2760.jpg" alt="Replay page at 46:00, just after the network returns">
+      <img data-f="2760n" src="explainer/frames/t2760n.jpg" alt="Replay page at 46:00 with ground truth switched off">
       <img data-f="2840" src="explainer/frames/t2840.jpg" alt="Replay page at 47:20, after the operator restores traffic">
       <div class="ring" id="ring"></div>
       <div class="spot off" id="spot"></div>
@@ -246,14 +246,14 @@ button.b:disabled{opacity:.35;cursor:default;transform:none}
 <section class="cap">
   <span class="n">12 / 18</span>
   <h2>45:00 — the network returns</h2>
-  <p>The <b>Signal timeline</b> shows one series in detail, here zone c's payment throughput. From top to bottom:</p>
+  <p>The <b>Signal timeline</b> shows one series in detail, here the api request counter in zone a, which reports every second. From top to bottom:</p>
   <ul>
     <li><b>values</b> as dots, coloured by confidence;</li>
     <li><b>confidence</b> as a line;</li>
     <li>one row per <b>flag</b>, ticked when it fires;</li>
     <li><b>control</b> and <b>model</b> lanes for decisions involving this series.</li>
   </ul>
-  <p>The shaded band is ground truth: the outage, no data at all. When samples return, the first one is grey: confidence 63, flagged MISSING (it ends a gap) and DEGRADATION. For a series that reports every second the next is 191, and full trust (255) is back <b>within two seconds</b>. This series reports less often, so its confidence line stays low for one interval before stepping back up.</p>
+  <p>Left of the dotted line is 45:00 and earlier: half an hour with no data at all. (We switched <b>Ground truth</b> off for this picture. With it on, the whole silent period is shaded to mark the injected outage.)</p><p>Watch the confidence line where samples return. The first sample is reddish, at confidence 63, flagged MISSING because it ends a gap. The next is 191, and full trust (255) is back <b>within two seconds</b>: the little staircase.</p>
   <div class="vs">
     <div class="wo"><b>Without plausibility</b>The first samples after a long silence look like any others. Restarted counters, the retry surge and the backlog all arrive together, and an autoscaler or alert takes them at face value.</div>
     <div class="wi"><b>With plausibility</b>Controllers can see that the first readings are provisional, and can wait a sample or two.</div>
@@ -268,6 +268,7 @@ button.b:disabled{opacity:.35;cursor:default;transform:none}
     <li>The <dfn data-g="hot">hot path</dfn> checks every sample as it passes, in about 0.1 microseconds: is it late, missing, out of order, impossible, too fast? It draws a solid tick.</li>
     <li>The <dfn data-g="cold">cold path</dfn> runs in the background. It learns each series' normal behaviour and the relationships between series, then publishes updated thresholds to the hot path. Its flags are teal and marked °.</li>
   </ul>
+  <p>In this picture: the solid orange tick on the <code>MISSING</code> row came from the hot path, as soon as the first sample ended the gap. The two thin teal ticks on the <code>DEGRADATION°</code> row came from the cold path, which noticed that this zone's canary path had only just come back.</p>
   <p>The hot path is written three times, in Rust, Go and the proof language Lean, and the three are tested to give identical verdicts on the same input.</p>
   <p class="why">Splitting the work keeps the per-sample cost tiny, so the filter never becomes the bottleneck, while still catching slow drifts that only show up over minutes.</p>
 </section>
@@ -384,7 +385,7 @@ button.b:disabled{opacity:.35;cursor:default;transform:none}
 </aside>
 
 <script>
-// Rectangles are CSS pixels on a 1500 px wide page. Frames t600/t2760/t2840 share a layout;
+// Rectangles are CSS pixels on a 1500 px wide page. Frames t600/t2840 share a layout (t2760n, ground truth off, sits ~37 px lower from the timeline down);
 // t1000 has a two-line story bar, so its upper panels sit 20 px lower.
 const R = {
   page:[0,0,1500,2915], controls:[10,2,1480,26], run:[12,30,1466,36], story:[12,68,1476,36],
@@ -407,15 +408,15 @@ const STEPS = [
   {f:1000, cam:[30,180,920,420], spot:'ctrls2', ring:'sre2'},
   {f:1000, cam:'ctl2'},
   {f:'1000m', cam:[0,0,800,553], spot:[6,6,788,541]},
-  {f:2760, cam:'tl', ring:[805,1285,70,245]},
-  {f:2760, cam:[16,1300,1000,250], spot:'tl', ring:[26,1386,100,140]},
+  {f:'2760n', cam:[16,1095,1468,545], ring:[768,1395,52,175]},
+  {f:'2760n', cam:[16,1385,1000,200], ring:[760,1425,64,140]},
   {f:2840, cam:[16,120,1468,500], spot:'topo', ring:'op'},
   {f:2840, cam:'score'},
   {f:2840, cam:'ladder'},
   {f:2840, cam:'health'},
   {f:2840, cam:'page', spot:null},
 ];
-const CLOCK = {'1000m':'16:40 <span>· network down</span>',600:'10:00 <span>· healthy</span>',1000:'16:40 <span>· network down</span>',2760:'46:00 <span>· network back</span>',2840:'47:20 <span>· traffic restored</span>'};
+const CLOCK = {'2760n':'46:00 <span>· network back</span>','1000m':'16:40 <span>· network down</span>',600:'10:00 <span>· healthy</span>',1000:'16:40 <span>· network down</span>',2760:'46:00 <span>· network back</span>',2840:'47:20 <span>· traffic restored</span>'};
 const $ = s=>document.querySelector(s);
 const stage=$('#stage'), cam=$('#cam'), spot=$('#spot'), ring=$('#ring'), clock=$('#clock');
 const caps=[...document.querySelectorAll('.cap')], imgs=[...cam.querySelectorAll('img')];
