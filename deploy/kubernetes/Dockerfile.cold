@@ -4,6 +4,9 @@
 FROM rust:1-bookworm AS build
 WORKDIR /src
 COPY . .
+# ruVector's git dependencies have submodules; the git CLI with retries is
+# more robust than cargo's built-in client on CI networks.
+ENV CARGO_NET_GIT_FETCH_WITH_CLI=true CARGO_NET_RETRY=10
 RUN cargo build --release --locked -p plausibility-memory --features grpc --bin plausibility-cold-grpc
 
 FROM gcr.io/distroless/cc-debian12:nonroot

@@ -121,11 +121,11 @@ jobs:
           go install go.opentelemetry.io/collector/cmd/builder@v0.166.0
           cd go/collector
           builder --config builder-config.yaml --skip-compilation
-          mkdir -p ../../dist
+          mkdir -p "$GITHUB_WORKSPACE/dist"
           for t in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64; do
             os=${t%/*}; arch=${t#*/}; ext=""; [ $os = windows ] && ext=.exe
             (cd _build && CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags="-s -w" -o "otelcol-plausibility$ext" .)
-            tar -czf "../../dist/otelcol-plausibility_${{ needs.meta.outputs.tag }}_${os}_${arch}.tar.gz" -C _build "otelcol-plausibility$ext" -C ../../deploy/kubernetes/base collector-config.yaml
+            tar -czf "$GITHUB_WORKSPACE/dist/otelcol-plausibility_${{ needs.meta.outputs.tag }}_${os}_${arch}.tar.gz" -C "$GITHUB_WORKSPACE/go/collector/_build" "otelcol-plausibility$ext" -C "$GITHUB_WORKSPACE/deploy/kubernetes/base" collector-config.yaml
             rm -f "_build/otelcol-plausibility$ext"
           done
       - uses: actions/upload-artifact@v4
@@ -144,7 +144,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - run: |
+      - env: { CARGO_NET_GIT_FETCH_WITH_CLI: "true", CARGO_NET_RETRY: "10" }
+        run: |
           cargo build --release --locked -p plausibility-memory --features grpc --bin plausibility-cold-grpc
           mkdir -p dist
           tar -czf "dist/plausibility-cold-grpc_${{ needs.meta.outputs.tag }}_${{ matrix.target }}.tar.gz" -C target/release plausibility-cold-grpc
