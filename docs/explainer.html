@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plausibility: reading the replay page</title>
+<style>
+:root { color-scheme: light dark; --bg:#f6f5f2; --ink:#0b0b0b; --muted:#5f5e5a; --accent:#2a78d6; --border:#d6d4cc; --mark:#d6336c; --surface:#fff; --without:#b4231b; --with:#1f7a3a; }
+@media (prefers-color-scheme: dark) { :root { --bg:#141413; --ink:#ecebe6; --muted:#a3a19a; --accent:#6aa5ec; --border:#3a3936; --surface:#1d1d1b; --without:#f07167; --with:#6fcf8f; } }
+body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width:60rem; margin:0 auto; padding:2.5rem 1.25rem 4rem; }
+nav a { margin-right:1rem; }
+h1 { font-size:2rem; margin:.75rem 0 .25rem; }
+h2 { margin-top:2.75rem; font-size:1.45rem; }
+h3 { margin-bottom:.25rem; }
+p.lede { color:var(--muted); margin-top:0; }
+a { color:var(--accent); }
+figure { margin:1rem 0 1.5rem; }
+figure img { width:100%; height:auto; border:1px solid var(--border); border-radius:8px; background:#fff; }
+figcaption { color:var(--muted); font-size:.9rem; margin-top:.35rem; }
+.n { display:inline-block; min-width:1.6rem; height:1.6rem; line-height:1.6rem; text-align:center; border-radius:.8rem; background:var(--mark); color:#fff; font-weight:700; font-size:.95rem; margin-right:.4rem; padding:0 .3rem; }
+.why { border-left:3px solid var(--accent); padding:.1rem 0 .1rem .9rem; margin:.5rem 0 1rem; }
+table.cmp { width:100%; border-collapse:collapse; margin:1rem 0; font-size:.95rem; }
+table.cmp th, table.cmp td { border:1px solid var(--border); padding:.55rem .7rem; vertical-align:top; text-align:left; }
+table.cmp th { background:var(--surface); }
+td.without { border-left:4px solid var(--without); }
+td.with { border-left:4px solid var(--with); }
+.tag { font-weight:700; }
+.tag.without { color:var(--without); }
+.tag.with { color:var(--with); }
+.cols { display:grid; grid-template-columns:repeat(auto-fit, minmax(17rem, 1fr)); gap:1.25rem; }
+.note { color:var(--muted); font-size:.92rem; }
+code { font-size:.9em; }
+</style>
+</head>
+<body>
+<main>
+<nav><a href="incidents.html">Real incidents</a><a href="about.html">About</a><a href="https://github.com/adrianco/plausibility">GitHub</a></nav>
+<h1>Reading the replay page</h1>
+<p class="lede">A guided tour of one incident replay, the <a href="incidents/facebook-2021.html?t=2840&amp;paused=1">Facebook backbone outage of 4 October 2021</a>, section by section. It starts with what the plausibility filter changes, then explains every panel on the page.</p>
+
+<p>The replay is a simulated three-zone payment service (customer → api → fraud → payment), with an agent and a canary in each zone sending telemetry through a gateway. At 15:00 into the run the whole network goes down, as Facebook's backbone did. Every service is down and nothing reaches the observer. At 45:00 the network returns and load comes back at 1.5 times normal. Four automated and human controllers watch the telemetry and act on it: an autoscaler, an AI SRE agent, an operator and a deployer. The screenshots are from 47:20, just after an operator restored traffic, apart from the timeline, which is from 46:00.</p>
+
+<h2>Without plausibility, and with it</h2>
+<p>Without the filter, the telemetry is just numbers. Nothing says whether a value is current, whether a silence means zero, or whether an action is based on data that makes sense. The filter attaches a verdict to every sample: a confidence from 0 to 255, flags naming the hazards found, and an action. Every controller can then see what it is acting on. Here is the same run, moment by moment.</p>
+
+<table class="cmp">
+<thead><tr><th style="width:16%">Moment</th><th><span class="tag without">Without plausibility</span></th><th><span class="tag with">With plausibility</span></th></tr></thead>
+<tbody>
+<tr><td><b>15:00</b><br>the network goes down</td>
+<td class="without">The last values just stop. By default a Prometheus graph or query keeps showing each series' last value for 5 minutes, so dashboards stay flat and normal-looking for 5 minutes. An <code>absent()</code> alert cannot fire until that lookback runs out, and then only after its own <code>for</code> period.</td>
+<td class="with">Every one of the 94 series is flagged <code>MISSING</code> (confidence 127) between 2 and 30 s after its last sample, median 12.5 s. Each series' own expected interval sets its deadline. In the Collector, a staleness marker ends the series in Prometheus at once, so <code>absent()</code> alerts fire without waiting for the lookback.</td></tr>
+<tr><td><b>15:48</b><br>the AI SRE agent acts</td>
+<td class="without">The agent has seen error ratios of 99.9% in every zone, so it shifts traffic away from <em>all three zones at once</em> (weight 0). There is nowhere left to send it. The action goes through, and traffic stays shifted away from every zone until someone notices. In this run the operator restores it at 47:11, more than two minutes after the network is back.</td>
+<td class="with">The control filter <b>holds</b> all three actions as <code>unsafe_action</code>: the agent “reads low-confidence signals: api.errors_total in a at confidence 127”. The model filter adds why: “newest api.errors_total in a is 48 s old, time constant 30 s”. The action waits for a human, with a signed receipt saying why.</td></tr>
+<tr><td><b>45:00</b><br>the network returns</td>
+<td class="without">The first samples after half an hour of silence (six hours in the real incident) look like any others. Restarted counters, a load surge and the backlog all arrive at once, and an autoscaler or alert rule takes them at face value.</td>
+<td class="with">The first sample back is flagged <code>MISSING</code> and <code>DEGRADATION</code> at confidence 63, the next at 191, and full confidence (255) returns within two seconds, once the series behaves normally again. Controllers can wait out those two seconds.</td></tr>
+<tr><td><b>47:11</b><br>the operator restores traffic</td>
+<td class="without">Allowed, as everything is.</td>
+<td class="with"><b>Allowed</b>: the inputs are fresh and at full confidence, so the filter stays out of the way. A filter that held everything would be ignored.</td></tr>
+</tbody>
+</table>
+
+<p><b>What it costs.</b> Of 39 700 clean samples in this run, 9 were flagged (0.02%). There is one thing it cannot do: while the zones are down no sample arrives, so it cannot report the throughput as <em>zeroed</em> (0 of 3). It reports the silence as <code>MISSING</code> instead, which is the honest verdict. Before a fix on 16 December 2026, the canaries resuming after the outage flagged every path again for over a minute (6 532 false-positive samples over five seeds). Now it is 53. The <a href="incidents.html">incidents page</a> has the full results.</p>
+<p class="note">The simulator records what each controller tried to do, and the filters judge each attempt. Holding an action does not change what the simulated world does next. “Without” is what would have gone through unchecked.</p>
+
+<h2>The page at a glance</h2>
+<figure><img src="explainer/overview.png" alt="The whole replay page with ten numbered sections outlined" loading="lazy">
+<figcaption>The whole replay page at 47:20. The numbers match the sections below.</figcaption></figure>
+
+<h2><span class="n">1</span><span class="n">2</span><span class="n">3</span>Controls, run details and the story</h2>
+<figure><img src="explainer/header.png" alt="Header: play controls, time slider, status line and narrative note" loading="lazy"></figure>
+<p><b>1. Controls.</b> Play or pause, the replay speed (30 times real time by default), a time slider to jump anywhere in the hour, the <b>Ground truth</b> switch, and the theme. With ground truth on, the page also shows what was really injected, so you can judge the filter. With it off, you see only what an operator would see.</p>
+<p><b>2. Run details.</b> The scenario, the seed, and which layers are present. Here that is all four: hot path, cold path, control filter and model filter, each recorded from the real Rust code. A link goes to the public incident report.</p>
+<p><b>3. The story.</b> As playback reaches each point, a note says what happened in the real incident at that moment. Numbered ✎ markers on the timeline show where the notes are.</p>
+<div class="why">Why: the simulation compresses six hours into an hour. The notes tie what is on screen back to the real event, so you can tell a telemetry failure from a real outage.</div>
+
+<h2><span class="n">4</span>Topology</h2>
+<figure><img src="explainer/topology.png" alt="Topology: controllers at the top, three zones of services, agents, canaries, gateway" loading="lazy"></figure>
+<p>The system and its telemetry paths. Along the top are the <b>controllers</b> and what each did last: the operator has just allowed <code>restore_traffic</code>, and the dashed purple arrows show which services that action touched. Each zone is a row: customer → api → fraud → payment, with the <b>agent</b> that collects the zone's telemetry and a <b>canary</b>, a synthetic series with a known value. Blue lines carry telemetry to the gateway (<code>otelgw</code>) and then to the filter.</p>
+<p>Each node shows <code>conf</code>, the lowest confidence among the signals it produces. Colour runs from red (0) through grey to blue (255). Hatching marks a zone that is offline, and a fault banner (ground truth) names what the simulator is doing to it: here a load surge in every zone after restoration. Flag badges such as <code>DELAY</code> or <code>DEGR°</code> appear under a node when its signals are flagged. A ° means the flag came from the cold path. Click any node to show its worst signal in the timeline.</p>
+<div class="why">Why: a hazard is usually about a path, not one number. If every node behind one agent turns grey together, suspect the agent, not the services. The canary is the control: its value is known in advance, so if it looks wrong, the path is wrong.</div>
+
+<h2><span class="n">5</span>Signal timeline</h2>
+<figure><img src="explainer/timeline.png" alt="Timeline of payment.throughput_rps in zone c around restoration" loading="lazy">
+<figcaption>Taken at 46:00 to show the restoration; it follows the live clock by default.</figcaption></figure>
+<p>One series in detail. Pick it from the menu, or click a node in the topology. From top to bottom:</p>
+<ul>
+<li><b>Values</b> as dots, coloured by confidence.</li>
+<li><b>Confidence</b> as a line.</li>
+<li><b>One row per flag.</b> A solid tick is from the hot path, which judges every sample in about 0.1 µs. A thin tick in teal is from the cold path, which learns baselines and relationships in the background.</li>
+<li><b>Control and model lanes</b> for the controller decisions that involve this series.</li>
+</ul>
+<p>With ground truth on, a shaded band marks an injected fault. Here the band is the outage, labelled <code>missing</code> and <code>zeroed (derived)</code>: no data at all until 45:00. Then the first sample comes back grey, at reduced confidence, with a <code>MISSING</code> tick, because it ends a reported gap. Confidence steps up to full as normal samples follow. The ✎3 marker is the note about restoration.</p>
+<div class="why">Why: this is where you check a single verdict. Did a flag fire inside the injected window (a detection) or outside it (a false positive)? How long did confidence take to recover? Scroll to zoom and drag to pan.</div>
+
+<h2><span class="n">6</span><span class="n">7</span><span class="n">8</span>Spike ladder, scoreboard and filter health</h2>
+<div class="cols">
+<figure><img src="explainer/ladder.png" alt="Spike ladder panel: every series on the pass rung" loading="lazy"><figcaption>6. Spike ladder</figcaption></figure>
+<figure><img src="explainer/scoreboard.png" alt="Scoreboard: missing detected, zeroed missed, control decisions" loading="lazy"><figcaption>7. Scoreboard</figcaption></figure>
+<figure><img src="explainer/health.png" alt="Filter health: series, records by action, cold path status" loading="lazy"><figcaption>8. Filter health</figcaption></figure>
+</div>
+<p><b>6. Spike ladder.</b> How the filter sheds load under bursts, per series, busiest first. Normally every sample passes. When a series floods, it moves down the ladder: <b>dedup</b> folds repeated values into runs, <b>summarise</b> folds them into summaries with quantiles, and <b>sample</b> keeps one in N. Every sample is still counted, and every flag is kept. Here all 94 series are on <b>pass</b>: an outage is silence, not a flood. For a run where the ladder works hard, see the <a href="zone-failure-demo.html">retry-storm demo</a>.</p>
+<div class="why">Why: a filter in front of every controller must never become the bottleneck, and must never hide a hazard by dropping samples. The ladder shows it degrading gracefully and openly.</div>
+<p><b>7. Scoreboard.</b> The filter graded against ground truth as the run plays. A hazard counts as detected when a flagged record appears on an affected series within the injection, plus a grace period of three expected intervals. Here <code>missing</code> is 1 of 1 from the hot path, and the derived <code>zeroed</code> is 0 of 3, because nothing arrives to judge. False positives are 9 of 39 700 clean samples. The control filter section counts allow, hold and deny decisions, and how many clean actions it held by mistake (0 of 3).</p>
+<div class="why">Why: you shouldn't have to take the filter's word for it. The scoreboard shows misses as well as hits, so you can see where it falls short.</div>
+<p><b>8. Filter health.</b> The filter's own vital signs: series tracked, samples in and records out, samples folded into aggregates, and whether the cold path is up and how recently it published a threshold table. It also shows how many verdicts the control and model filters gave, and records by action. Here 176 samples were <code>annotate</code>d (passed with a flag) and 94 <code>missing</code> records were emitted, one per series.</p>
+<div class="why">Why: if the filter is unhealthy, its verdicts are too. This panel shows that it is keeping up, and that the cold path is alive and current.</div>
+
+<h2><span class="n">9</span>Control filter</h2>
+<figure><img src="explainer/control.png" alt="Control filter: ai_sre shift_traffic held three times, operator restore_traffic allowed three times" loading="lazy"></figure>
+<p>Every action a controller tries, judged <b>allow</b>, <b>hold</b> (wait for a human) or <b>deny</b>, with the hazards behind the decision. Each controller has a contract that says what it may do and what its inputs must be. The decision checks the action against that contract and against the confidence of the signals it reads. Here the AI SRE agent's <code>shift_traffic</code> for every zone at 15:48 is held (<code>unsafe_action</code>). The operator's <code>restore_traffic</code> at 47:11 is allowed. Click a row for the reasons and the signed gate receipt, which is chained by hash so that decisions can be audited.</p>
+<div class="why">Why: the sensor filter tells you the data is doubtful. The control filter stops anyone from acting on doubtful data, whether that is an autoscaler, an AI agent or a person. This is the STPA idea of an unsafe control action, checked at the moment the action is attempted.</div>
+
+<h2><span class="n">10</span>Model filter</h2>
+<figure><img src="explainer/model.png" alt="Model filter: verdicts per controller and model_missing_inputs findings" loading="lazy"></figure>
+<p>Each controller acts on a <em>model</em> of the system. For example, the autoscaler assumes more replicas mean less CPU per replica. The model filter checks that each model's inputs are fresh and present, and that each action's effect matches what the model expected. Here almost every check during the outage reports <code>model_missing_inputs</code> or <code>model_updates_delayed</code>: the controllers' models had nothing current to work with. No effects were judged, because no controller action completed during the outage.</p>
+<div class="why">Why: a controller can act sensibly on its inputs and still be wrong, because the world has changed under it. These are STPA's model hazards: missing updates, delayed updates, and a model that no longer matches reality.</div>
+
+<h2>Try it</h2>
+<p>Open the <a href="incidents/facebook-2021.html">Facebook replay</a> and press play, or start from any of the other <a href="incidents.html">incident replays</a>. Each one is a single file that runs offline in your browser. Useful URL parameters: <code>?t=2700</code> starts at 45:00, <code>&amp;paused=1</code> starts paused, and <code>&amp;speed=60</code> sets the speed.</p>
+<p class="note">Simulated data. Company names refer to the public reports the scenarios were written from; nothing here comes from those companies' systems.</p>
+</main>
+</body>
+</html>
