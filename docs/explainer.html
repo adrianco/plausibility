@@ -56,8 +56,8 @@ main{min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 420px;gap:16p
 .vs div{border-radius:12px;padding:10px 12px;font-size:14px;line-height:1.45;color:#d8def0}
 .vs .wo{background:#ff7b7212;border:1px solid #ff7b7255}
 .vs .wi{background:#6ee7c812;border:1px solid #6ee7c855}
-.vs b{display:block;font-size:11px;letter-spacing:.14em;text-transform:uppercase;margin-bottom:2px}
-.vs .wo b{color:var(--red)}.vs .wi b{color:var(--mint)}
+.vs div>b:first-child{display:block;font-size:11px;letter-spacing:.14em;text-transform:uppercase;margin-bottom:2px}
+.vs .wo>b:first-child{color:var(--red)}.vs .wi>b:first-child{color:var(--mint)}
 dfn{font-style:normal;color:#fff;border-bottom:1px dashed #7aa2ffaa;cursor:help}
 dfn:hover{border-bottom-color:var(--mint)}
 table.sum{width:100%;border-collapse:collapse;font-size:13px;margin:8px 0 12px}
@@ -423,7 +423,11 @@ caps.forEach((_,k)=>{const d=document.createElement('button');d.className='dot';
 const rect = v => v==null ? null : (typeof v==='string' ? R[v] : v);
 function place(el,r){ el.style.left=r[0]+'px'; el.style.top=r[1]+'px'; el.style.width=r[2]+'px'; el.style.height=r[3]+'px'; }
 function frame(){
-  const s=STEPS[i], r=rect(s.cam), W=stage.clientWidth, H=stage.clientHeight;
+  const s=STEPS[i], W=stage.clientWidth, H=stage.clientHeight;
+  // Frame the camera rect and the whole highlight, so the box is never clipped.
+  let r=rect(s.cam); const sp='spot' in s ? rect(s.spot) : null;
+  if(sp){const x=Math.min(r[0],sp[0]), y=Math.min(r[1],sp[1]);
+    r=[x,y,Math.max(r[0]+r[2],sp[0]+sp[2])-x,Math.max(r[1]+r[3],sp[1]+sp[3])-y];}
   const p=Math.max(18,(s.camPad||.05)*Math.max(r[2],r[3]));
   const z=Math.min(W/(r[2]+2*p),H/(r[3]+2*p),2.6);
   const tx=W/2-(r[0]+r[2]/2)*z, ty=H/2-(r[1]+r[3]/2)*z;
