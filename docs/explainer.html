@@ -86,7 +86,9 @@ button.b:disabled{opacity:.35;cursor:default;transform:none}
 @media(max-width:980px){
   body{overflow:auto}
   .app{height:auto;min-height:100vh;display:block;padding:0 12px}
-  main{grid-template-columns:minmax(0,1fr);grid-template-rows:56vh auto}
+  main{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 48vh}
+  /* Narration above the picture; long steps scroll inside their box. */
+  .narr{order:-1;max-height:42vh;overflow-y:auto}
   .btns{width:100%;flex-wrap:wrap;justify-content:flex-end}
   .dots{width:100%;justify-content:center;margin:0 0 6px}
   .cap{position:relative;inset:auto;display:none;transform:none}
@@ -447,7 +449,7 @@ function go(k){
   const rg=rect(s.ring); ring.classList.toggle('on',!!rg); if(rg) place(ring,[rg[0]-6,rg[1]-6,rg[2]+12,rg[3]+12]);
   clock.innerHTML=CLOCK[s.f];
   $('#back').disabled=i===0; $('#next').textContent=i===caps.length-1?'Start over ↺':'Next →';
-  caps[i].scrollTop=0; frame();
+  caps[i].scrollTop=0; $('#narr').scrollTop=0; frame();
   history.replaceState(null,'','#'+(i+1));
 }
 $('#next').onclick=()=>go(i===caps.length-1?0:i+1);
