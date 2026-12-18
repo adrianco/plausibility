@@ -108,6 +108,14 @@ pub struct H10Config {
     /// path change moves every series' lag at once.
     pub path_step_min: usize,
     pub path_step_window_ns: i64,
+    /// Floor on the lag baseline's sigma for log series, in ms: one agent
+    /// flush period (the simulator's agent flushes every 200 ms). A log
+    /// line's lag includes where it fell in the flush window and how many
+    /// lines queued with it, so a burst of lines moves lag by up to about a
+    /// flush period with nothing wrong on the path (zone-failure: 45 to
+    /// 164 ms during a timeout flood); a degraded path moves it by seconds.
+    /// At 100 ms such a burst still accumulated as drift.
+    pub log_lag_min_sigma_ms: f64,
     /// State memory window and learning period.
     pub state_window_ns: i64,
     pub state_learn_ns: i64,
@@ -134,6 +142,7 @@ impl Default for H10Config {
             deploy_settle_ns: 30 * SEC,
             path_step_min: 3,
             path_step_window_ns: 60 * SEC,
+            log_lag_min_sigma_ms: 200.0,
             state_window_ns: 60 * SEC,
             state_learn_ns: 900 * SEC,
             state_half_life_ns: 3600 * SEC,
@@ -423,6 +432,7 @@ impl ColdPath {
             .map_or(1, |s| s.info.interval_ns.max(1));
         let params: [DriftParams; 4] = [0, 1, 2, 3].map(|m| self.h10.params(m, e));
         let settle = self.h10.cfg.deploy_settle_ns;
+        let log_lag_sigma = self.h10.cfg.log_lag_min_sigma_ms;
         let window = self.h10.cfg.window;
         let hold_k = self.h10.cfg.hold_intervals;
         let Some(s) = self.series.get_mut(&id) else {
@@ -456,7 +466,11 @@ impl ColdPath {
         let pubd = &mut self.h10.baselines;
         // A baseline learns only from samples the hot path did not flag.
         let learnable = hot == 0;
-        // Lag.
+        // Lag. Log series have a wider noise floor (`log_lag_min_sigma_ms`).
+        if is_log {
+            let m = &mut h10.trk[LAG].spec.min_sigma;
+            *m = m.max(log_lag_sigma);
+        }
         let lag_ms = (arrival_ns - event_ns) as f64 / 1e6;
         if learnable || h10.trk[LAG].det.is_some() {
             if let Some(a) =
