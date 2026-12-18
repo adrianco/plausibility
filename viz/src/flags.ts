@@ -160,6 +160,14 @@ export function fmtNum(n: number): string {
   return n.toPrecision(3);
 }
 
+/** Duration in µs, without unit: 0.040, 0.123, 9.42, 122. */
+export function fmtUs(ns: number): string {
+  const us = ns / 1e3;
+  if (us >= 100) return us.toFixed(0);
+  if (us >= 1) return us.toPrecision(3);
+  return us.toFixed(3);
+}
+
 export function fmtNs(ns: number): string {
   if (ns < 1e3) return `${ns.toFixed(0)} ns`;
   if (ns < 1e6) return `${(ns / 1e3).toFixed(ns < 1e4 ? 1 : 0)} µs`;

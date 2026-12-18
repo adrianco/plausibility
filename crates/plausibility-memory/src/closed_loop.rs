@@ -6,6 +6,7 @@
 //! which is swapped into the filter before the next input record.
 
 use crate::cold::{ColdConfig, ColdPath};
+use plausibility_corpus::latency::{LatencyHist, LatencyWindow, WINDOW_NS, clock_resolution_ns};
 use plausibility_corpus::{InputRecord, OutputRecord, TruthRecord};
 use plausibility_difftest::{Runner, conv};
 use serde::Serialize;
@@ -51,6 +52,13 @@ pub struct ClosedLoop {
     now: i64,
     started: bool,
     pub stats: LoopStats,
+    /// Hot-path `observe()` timings, one window per `WINDOW_NS` of stream
+    /// time (written as `latency.jsonl`).
+    pub latency: Vec<LatencyWindow>,
+    /// The whole run's timings.
+    pub latency_total: LatencyHist,
+    lat_cur: LatencyHist,
+    lat_cur_t: i64,
 }
 
 /// Sink for what the loop produces.
@@ -73,9 +81,16 @@ impl LoopSink for (Vec<OutputRecord>, Vec<InputRecord>) {
 
 impl ClosedLoop {
     pub fn new(truth: &[TruthRecord], capacity: usize, opts: LoopOptions) -> Self {
+        let mut runner = Runner::new(capacity);
+        runner.timing = true;
+        let res = clock_resolution_ns();
+        let hist = LatencyHist {
+            res_ns: res,
+            ..LatencyHist::default()
+        };
         ClosedLoop {
             cold: ColdPath::new(opts.cold.clone(), truth),
-            runner: Runner::new(capacity),
+            runner,
             opts,
             ring: VecDeque::new(),
             current: Vec::new(),
@@ -83,6 +98,10 @@ impl ClosedLoop {
             now: i64::MIN,
             started: false,
             stats: LoopStats::default(),
+            latency: Vec::new(),
+            latency_total: hist.clone(),
+            lat_cur: hist,
+            lat_cur_t: i64::MIN,
         }
     }
 
@@ -166,6 +185,7 @@ impl ClosedLoop {
                 self.cold.note_class(s.series.0, s.class);
                 sink.input(r);
                 self.hot(r, sink)?;
+                self.time_sample(s.arrival_ns);
             }
             InputRecord::Retire { series } => {
                 self.cold.retire_at(series.0, self.now);
@@ -178,6 +198,27 @@ impl ClosedLoop {
             }
         }
         Ok(())
+    }
+
+    fn time_sample(&mut self, t: i64) {
+        let ns = self.runner.last_observe_ns;
+        let w = t.div_euclid(WINDOW_NS) * WINDOW_NS;
+        if w != self.lat_cur_t {
+            self.close_latency_window();
+            self.lat_cur_t = w;
+        }
+        self.lat_cur.add(ns);
+        self.latency_total.add(ns);
+    }
+
+    fn close_latency_window(&mut self) {
+        if self.lat_cur.count > 0 {
+            self.latency.push(self.lat_cur.window(self.lat_cur_t));
+        }
+        self.lat_cur = LatencyHist {
+            res_ns: self.lat_cur.res_ns,
+            ..LatencyHist::default()
+        };
     }
 
     /// The hot-path filter (after the first table).
@@ -209,6 +250,7 @@ impl ClosedLoop {
             let _ = self.cold.batch(&records, now);
         }
         self.cold.finish(now);
+        self.close_latency_window();
     }
 }
 

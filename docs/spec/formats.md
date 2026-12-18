@@ -85,6 +85,14 @@ Written by `plausibility-model` (`run`, `assess`): one line per controller call 
 
 Targets are `component.zone` or `zone.<zone>` as in `control.jsonl`, and `controller.<id>` for findings about a controller's plan (too rapid, infrequent). Model scenario injections use the hazard names above (`wrong_bottleneck` is scored as `model_mismatch`, `stale_runbook` as `model_missing_updates`) and carry `params.target`. A plan revision reaches the filters as a deployer `configure` action on `controller.<id>` with `params.revision` (the new prompt, runbook or configuration version). `model-score.json` beside `model.jsonl` reports, per model hazard, injections, detected and time to detect, and the flagged and total verdicts on targets with no injection active.
 
+## Hot-path overhead (`latency.jsonl`)
+
+Written by `plausibility-cold run` beside `output.jsonl`: the wall-clock duration of every hot-path `observe()` call that produced it, as one histogram per 10 s of stream time that had samples. Buckets are eighth-octaves (bucket `i` holds durations `d` ns with `floor(8 log2 d) = i`, 0 ns counted as 1 ns), so quantiles read from them are within about 4.5 %; `count`, `sum_ns`, `min_ns` and `max_ns` are exact. `res_ns` is the clock's smallest step (41 ns on Apple silicon): readings below it are 0. The viewer adds up the windows up to its clock for the filter-health overhead (min, mean, p50, p99, p99.9, max). The type is `LatencyWindow` in `crates/plausibility-corpus/src/latency.rs`; `cold-stats.json` carries the whole run's summary as `hot_observe`.
+
+```json
+{"t_ns":20000000000,"count":391,"sum_ns":15069,"min_ns":0,"max_ns":209,"buckets":[[0,97],[42,61],[43,178],[51,46],[55,7],[59,1],[61,1]],"res_ns":41}
+```
+
 ## Score report (`score.json`)
 
 ```json

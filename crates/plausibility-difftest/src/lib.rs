@@ -155,6 +155,10 @@ pub struct Runner {
     /// Records emitted since the last `take`.
     pub out: Vec<pc::Record>,
     pub samples: u64,
+    /// Time each sample's `observe()` call (wall clock) into `last_observe_ns`.
+    pub timing: bool,
+    /// Duration of the latest timed `observe()` call, in ns.
+    pub last_observe_ns: u64,
 }
 
 impl Runner {
@@ -164,6 +168,8 @@ impl Runner {
             filter: None,
             out: Vec::new(),
             samples: 0,
+            timing: false,
+            last_observe_ns: 0,
         }
     }
 
@@ -190,7 +196,14 @@ impl Runner {
             InputRecord::Sample(s) => {
                 self.samples += 1;
                 let f = self.filter.as_mut().ok_or("sample before config")?;
-                f.observe(&sample(s), &mut self.out)
+                let cs = sample(s);
+                if self.timing {
+                    let t0 = std::time::Instant::now();
+                    f.observe(&cs, &mut self.out);
+                    self.last_observe_ns = t0.elapsed().as_nanos() as u64;
+                } else {
+                    f.observe(&cs, &mut self.out)
+                }
             }
             InputRecord::Tick { now_ns } => {
                 let n = *now_ns;

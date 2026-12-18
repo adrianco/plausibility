@@ -1,6 +1,6 @@
 # 11. Visualisation: local web view, then Prometheus and Grafana
 
-Status: accepted · 10 December 2026
+Status: accepted · 10 December 2026 · amended 17 December 2026 (filter overhead, confidence bar)
 
 ## Context
 
@@ -14,3 +14,8 @@ DESIGN.md calls for a purpose-built demo view (topology, timeline, spike ladder,
 ## Consequences
 
 Fast iteration with no external services during development, and a realistic validation that verdicts survive a standard pipeline. The view has two data sources (WebSocket and file) behind one event interface.
+
+## Amendment, 17 December 2026: filter overhead and the confidence bar
+
+- **Filter overhead in replays.** `plausibility-cold run` times every hot-path `observe()` call while it computes a run's verdicts and writes `latency.jsonl` (docs/spec/formats.md). A replay or exported page that has the file shows the overhead so far (min, mean, p50, p99, p99.9, max in µs, and a histogram) in filter health, instead of "not measured". Live mode measures the same way, in-process. Readings below the clock's step (41 ns on Apple silicon) are shown as below it, not as zero.
+- **Confidence as a bar.** The timeline's confidence lane is a bar coloured on the red–grey–blue confidence scale, one block per run of equal confidence, with the value written on it where the block is wide enough. It replaces a thin step line that was hard to read.

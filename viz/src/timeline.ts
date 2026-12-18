@@ -103,7 +103,7 @@ export class Timeline {
     const flagH = nFlags * FLAG_ROW;
     const st = this.store;
     const ctlH = st.hasControl() ? CTL_H : 0, modelH = st.hasControl() || st.hasModel() ? MODEL_H : 0;
-    const axisH = 18, confH = 34, gap = 8;
+    const axisH = 18, confH = 24, gap = 8;
     const valH = Math.max(60, chh - TOP - axisH - confH - flagH - ctlH - modelH - 3 * gap);
     const valTop = TOP, confTop = valTop + valH + gap, flagTop = confTop + confH + gap;
     const ctlTop = flagTop + flagH + (ctlH ? 4 : 0), modelTop = ctlTop + ctlH;
@@ -198,7 +198,9 @@ export class Timeline {
     const stride = Math.max(1, Math.floor((i1 - i0) / (pw * 3)));
     for (let i = i0; i < i1; i += stride) g.fillRect(X(s.inT[i]) - 0.75, Y(s.inV[i]) - 0.75, 1.5, 1.5);
     // Records.
-    let prevConf: [number, number] | null = null;
+    // Confidence lane: one bar per record from its start to the next
+    // record's, coloured by confidence, runs of equal confidence merged.
+    const confSegs: [number, number][] = [];
     for (let i = r0; i < recs.length; i++) {
       const r = recs[i];
       if (r[3] < t0 - 60e9) continue;
@@ -217,12 +219,7 @@ export class Timeline {
         }
         case 3: g.fillText("✕ missing", xa - 3, valTop + valH - 4); g.fillRect(xa - 1, valTop + valH - 16, 2, 16); break;
       }
-      // Confidence lane (step).
-      const cy = confTop + confH - (r[5] / 255) * confH;
-      g.strokeStyle = ink; g.lineWidth = 1.5;
-      if (prevConf) { g.beginPath(); g.moveTo(prevConf[0], prevConf[1]); g.lineTo(xa, prevConf[1]); g.lineTo(xa, cy); g.stroke(); }
-      prevConf = [xb, cy];
-      g.fillStyle = col; g.fillRect(xa, cy - 1.5, xb - xa, 3);
+      confSegs.push([xa, r[5]]);
       // Flag strip: hot-path flags solid, cold-path flags in the cold colour, half height.
       const cold = s.recCold[i] ?? 0;
       for (let b = 0; b < FLAGS.length; b++) {
@@ -240,9 +237,37 @@ export class Timeline {
       g.fillRect(x - 0.5, valTop, 1, valH);
       g.fillText(`✕ canary ${c.failure}`, x + 2, valTop + 24);
     }
-    if (prevConf) { g.strokeStyle = ink; g.beginPath(); g.moveTo(prevConf[0], prevConf[1]); g.lineTo(Math.min(X(this.store.t), LEFT + pw), prevConf[1]); g.stroke(); }
+    this.drawConfBar(g, confSegs, Math.min(X(this.store.t), LEFT + pw), confTop, confH);
     g.restore();
     this.hover(X, t0, t1, pw);
+  }
+
+  /**
+   * Confidence as a colour-coded bar: each run of equal confidence is a
+   * block in the confidence colour from its first record to the next run,
+   * labelled with its value where the block is wide enough.
+   */
+  private drawConfBar(g: CanvasRenderingContext2D, segs: [number, number][], xEnd: number, top: number, h: number): void {
+    const runs: [number, number, number][] = [];
+    for (const [x, c] of segs) {
+      const last = runs[runs.length - 1];
+      if (last && last[2] === c) continue;
+      if (last) last[1] = x;
+      runs.push([x, xEnd, c]);
+    }
+    if (runs.length) runs[runs.length - 1][1] = Math.max(runs[runs.length - 1][0] + 2, xEnd);
+    g.save();
+    g.font = "600 11px system-ui, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+    for (const [xa, xb, c] of runs) {
+      const w = Math.max(1, xb - xa);
+      g.fillStyle = confColor(c); g.fillRect(xa, top + 2, w, h - 4);
+      const label = String(c);
+      if (w >= g.measureText(label).width + 8) {
+        g.lineWidth = 3; g.strokeStyle = "rgba(0,0,0,.55)"; g.strokeText(label, xa + w / 2, top + h / 2 + 0.5);
+        g.fillStyle = "#fff"; g.fillText(label, xa + w / 2, top + h / 2 + 0.5);
+      }
+    }
+    g.restore();
   }
 
   /**

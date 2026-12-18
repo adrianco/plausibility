@@ -45,7 +45,14 @@ export interface Batch {
   /** Protocol 2: cold-flag changes, canary failures, control verdicts, model verdicts. */
   c?: ColdTuple[]; cn?: CanaryEvent[]; cv?: ControlVerdict[]; mv?: ModelVerdict[];
 }
-export interface Latency { buckets: number[]; count: number; p50_ns: number; p99_ns: number; max_ns: number; note: string }
+export interface Latency {
+  /** Calls per octave [2^i, 2^(i+1)) ns. */
+  buckets: number[]; count: number; min_ns: number; mean_ns: number; p50_ns: number; p99_ns: number; p999_ns: number; max_ns: number;
+  /** Clock step: readings below it are 0. */
+  res_ns: number;
+  /** "live" (measured here) or "recorded" (measured when the verdicts were computed). */
+  origin: string; note: string;
+}
 export interface Health {
   type: "health"; t: number; samples_in: number; records_out: number; series: number;
   by_action: number[]; by_kind: number[]; suppressed: number; latency: Latency | null;

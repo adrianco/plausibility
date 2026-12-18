@@ -13,6 +13,7 @@ use crate::protocol::{
 use crate::run::{Run, unknown_series};
 use plausibility_core as pc;
 use plausibility_corpus::InputRecord;
+use plausibility_corpus::latency::{LatencyHist, clock_resolution_ns};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -59,9 +60,8 @@ pub struct Engine {
     by_action: [u64; 6],
     by_kind: [u64; 4],
     suppressed: u64,
-    lat: [u64; LAT_BUCKETS],
-    lat_count: u64,
-    lat_max: u64,
+    /// Live `observe()` timings.
+    lat: LatencyHist,
 }
 
 impl Engine {
@@ -88,9 +88,10 @@ impl Engine {
             by_action: [0; 6],
             by_kind: [0; 4],
             suppressed: 0,
-            lat: [0; LAT_BUCKETS],
-            lat_count: 0,
-            lat_max: 0,
+            lat: LatencyHist {
+                res_ns: clock_resolution_ns(),
+                ..LatencyHist::default()
+            },
         }
     }
 
@@ -217,11 +218,7 @@ impl Engine {
                         let cs = convert::sample(s);
                         let t0 = Instant::now();
                         f.observe(&cs, &mut self.scratch);
-                        let ns = t0.elapsed().as_nanos() as u64;
-                        let bucket = (63 - ns.max(1).leading_zeros()) as usize;
-                        self.lat[bucket.min(LAT_BUCKETS - 1)] += 1;
-                        self.lat_count += 1;
-                        self.lat_max = self.lat_max.max(ns);
+                        self.lat.add(t0.elapsed().as_nanos() as u64);
                         self.drain_scratch(b);
                     }
                 }
@@ -353,31 +350,50 @@ impl Engine {
         self.advance(i64::MAX, b);
     }
 
-    fn percentile(&self, q: f64) -> u64 {
-        if self.lat_count == 0 {
-            return 0;
-        }
-        let target = ((self.lat_count as f64) * q).ceil().max(1.0) as u64;
-        let mut acc = 0;
-        for (i, &c) in self.lat.iter().enumerate() {
-            acc += c;
-            if acc >= target {
-                // Geometric midpoint of [2^i, 2^(i+1)).
-                return ((1u64 << i) as f64 * std::f64::consts::SQRT_2) as u64;
+    /// Overhead summary: live timings, or the recorded windows up to the clock.
+    fn latency(&self) -> Option<Latency> {
+        let (h, origin, note) = if self.run.computed() {
+            (
+                self.lat.clone(),
+                "live",
+                "measured here per observe() call, wall clock, includes timer overhead",
+            )
+        } else if !self.run.data.latency.is_empty() {
+            let mut h = LatencyHist::default();
+            for w in self
+                .run
+                .data
+                .latency
+                .iter()
+                .take_while(|w| w.t_ns <= self.clock)
+            {
+                h.merge(w);
             }
-        }
-        self.lat_max
+            (
+                h,
+                "recorded",
+                "measured per observe() call while this run's verdicts were computed (plausibility-cold run, release build), wall clock, includes timer overhead",
+            )
+        } else {
+            return None;
+        };
+        Some(Latency {
+            buckets: h.octaves(LAT_BUCKETS),
+            count: h.count,
+            min_ns: h.min_ns,
+            mean_ns: h.mean_ns(),
+            p50_ns: h.quantile_ns(0.5).round() as u64,
+            p99_ns: h.quantile_ns(0.99).round() as u64,
+            p999_ns: h.quantile_ns(0.999).round() as u64,
+            max_ns: h.max_ns,
+            res_ns: h.res_ns,
+            origin: origin.into(),
+            note: note.into(),
+        })
     }
 
     pub fn health(&self, sim_rate: f64) -> Health {
-        let latency = self.run.computed().then(|| Latency {
-            buckets: self.lat.to_vec(),
-            count: self.lat_count,
-            p50_ns: self.percentile(0.5),
-            p99_ns: self.percentile(0.99),
-            max_ns: self.lat_max,
-            note: "per observe() call, wall clock, log2 buckets; includes timer overhead".into(),
-        });
+        let latency = self.latency();
         let stats = self.filter.as_ref().map(|f| f.stats());
         Health {
             t: self.clock,

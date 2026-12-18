@@ -2,6 +2,7 @@
 //! recorded filter output, plus the derived series index and truth schedule.
 
 use crate::protocol::{ControllerMeta, EdgeMeta, Layers, Meta, Note, SeriesMeta, TruthEvent};
+use plausibility_corpus::latency::LatencyWindow;
 use plausibility_corpus::{
     ControlVerdict, InputRecord, ModelVerdict, OutputRecord, TruthRecord, read_file, read_records,
 };
@@ -108,7 +109,13 @@ pub struct RunData {
     /// Narrative notes and the report the scenario was written from.
     pub notes: Vec<Note>,
     pub source_url: String,
+    /// Hot-path `observe()` timings measured when `output.jsonl` was
+    /// produced (`latency.jsonl`), in time order; empty when not recorded.
+    pub latency: Vec<LatencyWindow>,
 }
+
+/// Timings recorded with `output.jsonl` by `plausibility-cold run`.
+pub const LATENCY_NAME: &str = "latency.jsonl";
 
 fn notes_of(sc: &Scenario) -> Vec<Note> {
     let mut v: Vec<Note> = sc
@@ -178,6 +185,13 @@ impl RunData {
                 }
             }
         }
+        let mut latency: Vec<LatencyWindow> = Vec::new();
+        if files.contains(&"output.jsonl") && dir.join(LATENCY_NAME).is_file() {
+            latency = read_file(dir.join(LATENCY_NAME))
+                .map_err(|e| format!("{}/{LATENCY_NAME}: {e}", dir.display()))?;
+            latency.sort_by_key(|w| w.t_ns);
+            files.push(LATENCY_NAME);
+        }
         let layers = load_layers(dir)?;
         for (n, present) in [
             (CONTROL_NAME, !layers.control.is_empty()),
@@ -221,6 +235,7 @@ impl RunData {
             layers,
             notes: sc.as_ref().map(notes_of).unwrap_or_default(),
             source_url: sc.map(|s| s.source_url).unwrap_or_default(),
+            latency,
         })
     }
 
@@ -250,6 +265,7 @@ impl RunData {
             layers: LayerFiles::default(),
             notes: notes_of(&sc),
             source_url: sc.source_url.clone(),
+            latency: Vec::new(),
         })
     }
 }

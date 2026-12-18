@@ -20,7 +20,8 @@ USAGE:
         by planned drains), DIR/drains.jsonl (drain windows), DIR/drain-metrics.prom
         (the drain gauges at the end of the run), DIR/canaries.jsonl (canary
         failures), DIR/baselines.jsonl (admitted baselines with their witness
-        receipts) and DIR/cold-stats.json.
+        receipts), DIR/latency.jsonl (hot-path observe() timings per 10 s of
+        stream time) and DIR/cold-stats.json.
   plausibility-cold assess --scenarios DIR --names a,b,... [--seeds 1-5] [OPTIONS]
         Simulate each scenario and seed in memory, run the hot path alone and
         with the cold path, and print detection and false positives (JSON
@@ -114,7 +115,12 @@ fn cmd_run(args: &[String]) -> Result<(), String> {
     write_jsonl(&out.join("canaries.jsonl"), &lp.cold.h10.canary_events)?;
     write_jsonl(&out.join("baselines.jsonl"), &lp.cold.h10.baselines)?;
     write_jsonl(&out.join("drift.jsonl"), &lp.cold.h10.drift_events)?;
-    let stats = serde_json::json!({"loop": lp.stats, "cold": lp.cold.stats, "hazard10": lp.cold.h10.stats,
+    write_jsonl(&out.join("latency.jsonl"), &lp.latency)?;
+    let lt = &lp.latency_total;
+    let hot_observe = serde_json::json!({"samples": lt.count, "min_ns": lt.min_ns, "mean_ns": lt.mean_ns(),
+        "p50_ns": lt.quantile_ns(0.5), "p99_ns": lt.quantile_ns(0.99), "max_ns": lt.max_ns,
+        "clock_resolution_ns": lt.res_ns});
+    let stats = serde_json::json!({"loop": lp.stats, "hot_observe": hot_observe, "cold": lp.cold.stats, "hazard10": lp.cold.h10.stats,
         "drains": lp.cold.drain_stats(),
         "witness_root": lp.cold.h10.witness_root()});
     std::fs::write(

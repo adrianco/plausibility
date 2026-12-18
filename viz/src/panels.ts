@@ -1,7 +1,7 @@
 // Spike ladder, scoreboard, filter health, control and model panels (HTML and inline SVG).
 
 import {
-  ACTIONS, CONTROL_HAZARDS, DECISION_GLYPH, FLAGS, MODEL_HAZARDS, RUNGS, RUNG_GLYPH, flagPath, fmtNs, fmtNum, fmtTime, hazardPath,
+  ACTIONS, CONTROL_HAZARDS, DECISION_GLYPH, FLAGS, MODEL_HAZARDS, RUNGS, RUNG_GLYPH, flagPath, fmtNs, fmtNum, fmtUs, fmtTime, hazardPath,
   modelFlagList,
 } from "./flags";
 import type { ControlScore, ModelScore, Score } from "./score";
@@ -147,7 +147,7 @@ export class HealthPanel {
     const hello = this.store.hello;
     if (!h) { this.root.innerHTML = `<p class="muted">Waiting for health…</p>`; return; }
     const lat = h.latency;
-    let hist = `<p class="muted">Latency not measured: verdicts replayed from ${esc(hello?.source ?? "a recorded output")}. Use live mode (or replay with compute) to measure observe().</p>`;
+    let hist = `<h3>Filter overhead</h3><p class="muted">Not measured: verdicts replayed from ${esc(hello?.source ?? "a recorded output")} without timings. Use live mode, or regenerate the run with plausibility-cold run, which records latency.jsonl.</p>`;
     if (lat && lat.count) {
       const lo = 3, hi = 20; // 8 ns .. 1 ms
       const b = lat.buckets.slice(lo, hi + 1);
@@ -155,12 +155,16 @@ export class HealthPanel {
       b[b.length - 1] += lat.buckets.slice(hi + 1).reduce((a, x) => a + x, 0);
       const max = Math.max(1, ...b);
       const bw = 300 / b.length;
-      hist = `<svg viewBox="0 0 320 110" class="hist" role="img" aria-label="observe latency histogram, log2 buckets">
+      const us = (ns: number) => (lat.res_ns && ns < lat.res_ns ? `&lt;&nbsp;${fmtUs(lat.res_ns)}` : fmtUs(ns));
+      const cell = (k: string, ns: number) => `<td><span class="k">${k}</span><b>${us(ns)}</b></td>`;
+      hist = `<h3>Filter overhead <span class="muted">hot path, per sample, µs</span></h3>
+      <table class="overhead"><tr>${cell("min", lat.min_ns)}${cell("mean", lat.mean_ns)}${cell("p50", lat.p50_ns)}${cell("p99", lat.p99_ns)}${cell("p99.9", lat.p999_ns)}${cell("max", lat.max_ns)}</tr></table>
+      <svg viewBox="0 0 320 110" class="hist" role="img" aria-label="observe latency histogram, log2 buckets">
         ${b.map((c, i) => { const hgt = (c / max) * 80; return `<rect x="${10 + i * bw}" y="${88 - hgt}" width="${bw - 2}" height="${Math.max(c ? 1 : 0, hgt)}" rx="2" class="bar"><title>${fmtNs(2 ** (lo + i))}–${fmtNs(2 ** (lo + i + 1))}: ${c}</title></rect>`; }).join("")}
         <line x1="10" y1="88.5" x2="310" y2="88.5" class="axis"/>
         ${[0, 4, 7, 10, 14, 17].filter((i) => i < b.length).map((i) => `<text x="${10 + i * bw}" y="102" class="tick">${fmtNs(2 ** (lo + i))}</text>`).join("")}
       </svg>
-      <p class="legend">observe() latency: p50 ≈ ${fmtNs(lat.p50_ns)}, p99 ≈ ${fmtNs(lat.p99_ns)}, max ${fmtNs(lat.max_ns)} over ${fmtNum(lat.count)} calls (${esc(lat.note)}).</p>`;
+      <p class="legend">${fmtNum(lat.count)} observe() calls ${lat.origin === "recorded" ? "so far, " : ""}${esc(lat.note)}. At the mean, observe() alone could check about ${fmtNum(Math.round(1e3 / Math.max(lat.mean_ns, 1)))} million samples a second on one core. Clock step ${fmtNs(lat.res_ns)}; percentiles within about 5 %.</p>`;
     }
     const total = Math.max(1, h.by_action.reduce((a, x) => a + x, 0));
     const actions = ACTIONS.map((a, i) => `<div class="hbar"><span class="lbl">${a}</span><span class="track"><span class="fill a${i}" style="width:${(h.by_action[i] / total) * 100}%"></span></span><span class="val">${fmtNum(h.by_action[i])}</span></div>`).join("");

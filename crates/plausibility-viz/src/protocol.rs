@@ -225,16 +225,26 @@ impl Batch {
     }
 }
 
-/// Observe-latency histogram: `buckets[i]` counts calls taking
-/// `[2^i, 2^(i+1))` ns (bucket 0 also holds 0 ns).
+/// Observe-latency summary: `buckets[i]` counts calls taking
+/// `[2^i, 2^(i+1))` ns (bucket 0 also holds 0 ns). Quantiles come from
+/// eighth-octave buckets (within about 4.5 %); count, min, mean and max are
+/// exact, to the clock's resolution `res_ns`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Latency {
     pub buckets: Vec<u64>,
     pub count: u64,
+    pub min_ns: u64,
+    pub mean_ns: f64,
     pub p50_ns: u64,
     pub p99_ns: u64,
+    pub p999_ns: u64,
     pub max_ns: u64,
-    /// Clock resolution note for the reader.
+    /// Smallest step of the clock: readings below it show as 0.
+    pub res_ns: u64,
+    /// `live` (measured here, now) or `recorded` (measured when the run's
+    /// verdicts were computed).
+    pub origin: String,
+    /// How it was measured, for the reader.
     pub note: String,
 }
 
@@ -249,7 +259,8 @@ pub struct Health {
     /// Indexed by record kind: sample, run, summary, missing.
     pub by_kind: [u64; 4],
     pub suppressed: u64,
-    /// `None` in replay of a recorded output (latency was not measured here).
+    /// Live: measured here. Replay of a recorded output: the timings
+    /// recorded with it (`latency.jsonl`) up to the clock, or `None`.
     pub latency: Option<Latency>,
     /// Time since the cold path last published a table; `None` when the run
     /// has no cold path.

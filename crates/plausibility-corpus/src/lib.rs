@@ -15,6 +15,7 @@ pub mod control;
 pub mod encoding;
 pub mod input;
 pub mod io;
+pub mod latency;
 pub mod model;
 pub mod output;
 pub mod truth;

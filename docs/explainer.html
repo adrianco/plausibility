@@ -249,11 +249,11 @@ button.b:disabled{opacity:.35;cursor:default;transform:none}
   <p>The <b>Signal timeline</b> shows one series in detail, here the api request counter in zone a, which reports every second. From top to bottom:</p>
   <ul>
     <li><b>values</b> as dots, coloured by confidence;</li>
-    <li><b>confidence</b> as a line;</li>
+    <li><b>confidence</b> as a bar, coloured red → grey → blue, with the number written on it;</li>
     <li>one row per <b>flag</b>, ticked when it fires;</li>
     <li><b>control</b> and <b>model</b> lanes for decisions involving this series.</li>
   </ul>
-  <p>Left of the dotted line is 45:00 and earlier: half an hour with no data at all. (We switched <b>Ground truth</b> off for this picture. With it on, the whole silent period is shaded to mark the injected outage.)</p><p>Watch the confidence line where samples return. The first sample is reddish, at confidence 63, flagged MISSING because it ends a gap. The next is 191, and full trust (255) is back <b>within two seconds</b>: the little staircase.</p>
+  <p>Left of the dotted line is 45:00 and earlier: half an hour with no data at all. (We switched <b>Ground truth</b> off for this picture. With it on, the whole silent period is shaded to mark the injected outage.)</p><p>Watch the confidence bar where samples return. The first sample is red, at confidence 63, flagged MISSING because it ends a gap. The next is grey-blue at 191, and full trust (255, blue) is back <b>within two seconds</b>.</p>
   <div class="vs">
     <div class="wo"><b>Without plausibility</b>The first samples after a long silence look like any others. Restarted counters, the retry surge and the backlog all arrive together, and an autoscaler or alert takes them at face value.</div>
     <div class="wi"><b>With plausibility</b>Controllers can see that the first readings are provisional, and can wait a sample or two.</div>
@@ -314,6 +314,7 @@ button.b:disabled{opacity:.35;cursor:default;transform:none}
   <h2>Filter health: who watches the watcher?</h2>
   <p>The filter's own vital signs: series tracked (94), samples in and records out (40.9k → 41.0k, including one MISSING record per series), whether the cold path is up, and how recently it published a <dfn data-g="table">threshold table</dfn> (1.06 s ago, 585 so far).</p>
   <p>It also shows how many decisions the control and model filters made, and how records were handled: 40.7k passed untouched, 176 passed with a flag attached, 94 MISSING records emitted.</p>
+  <p><b>Filter overhead</b> is the time the hot path took to judge each sample, measured on every call while this run's verdicts were computed: a mean of <b>0.045 µs</b> (45 billionths of a second), 0.173 µs at the 99th percentile, 7.67 µs at worst, over 41,300 samples. At that rate one CPU core could check over 20 million samples a second. The minimum shows as “&lt; 0.041” because the laptop's clock ticks every 41 ns and many calls finish inside one tick.</p>
   <p class="why">If the filter itself were stale or overloaded, its verdicts would be too. Ask of it what it asks of every other signal.</p>
 </section>
 
@@ -385,16 +386,16 @@ button.b:disabled{opacity:.35;cursor:default;transform:none}
 </aside>
 
 <script>
-// Rectangles are CSS pixels on a 1500 px wide page. Frames t600/t2840 share a layout (t2760n, ground truth off, sits ~37 px lower from the timeline down);
+// Rectangles are CSS pixels on a 1500 px wide page. Frames t600, t2760n (ground truth off) and t2840 share a layout;
 // t1000 has a two-line story bar, so its upper panels sit 20 px lower.
 const R = {
   page:[0,0,1500,2915], controls:[10,2,1480,26], run:[12,30,1466,36], story:[12,68,1476,36],
   topo:[16,120,1468,925], ctrls:[60,178,1170,64], zoneA:[49,276,1204,216], apiA:[284,305,183,92],
   canA:[1058,423,132,66], gw:[1262,455,190,320], sre:[332,184,202,54], op:[579,184,202,54],
-  tl:[16,1060,1468,545], ladder:[16,1612,482,620], score:[510,1612,481,620],
-  health:[1002,1612,482,620], ctl:[16,2245,975,330], model:[1002,2245,482,582],
+  tl:[16,1060,1468,545], ladder:[16,1612,482,677], score:[510,1612,481,677],
+  health:[1002,1612,482,677], ctl:[16,2299,975,330], model:[1002,2299,482,585],
   story2:[12,68,1476,56], topo2:[16,140,1468,925], ctrls2:[60,198,1170,64], sre2:[332,204,202,54],
-  canA2:[1058,443,132,66], ctl2:[16,2263,975,230], model2:[1002,2263,482,575]
+  canA2:[1058,443,132,66], ctl2:[16,2333,975,232], model2:[1002,2333,482,575]
 };
 const STEPS = [
   {f:600,  cam:'page', spot:null},
@@ -408,8 +409,8 @@ const STEPS = [
   {f:1000, cam:[30,180,920,420], spot:'ctrls2', ring:'sre2'},
   {f:1000, cam:'ctl2'},
   {f:'1000m', cam:[0,0,800,553], spot:[6,6,788,541]},
-  {f:'2760n', cam:[16,1095,1468,545], ring:[768,1395,52,175]},
-  {f:'2760n', cam:[16,1385,1000,200], ring:[760,1425,64,140]},
+  {f:'2760n', cam:'tl', ring:[768,1358,52,175]},
+  {f:'2760n', cam:[16,1348,1000,200], ring:[760,1388,64,140]},
   {f:2840, cam:[16,120,1468,500], spot:'topo', ring:'op'},
   {f:2840, cam:'score'},
   {f:2840, cam:'ladder'},
