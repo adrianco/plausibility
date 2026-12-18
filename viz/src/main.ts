@@ -99,7 +99,9 @@ function onMsg(m: ServerMsg): void {
   if (m.type === "meta" || (m.type === "batch" && m.ns?.length)) {
     fillSeriesSelect();
     if (timeline.selected < 0) {
-      const pick = store.series.find((s) => s.meta.name === "api.requests_total" && s.meta.zone === "a") ?? store.series[0];
+      // Default to the business metric: payment throughput, zone a.
+      const pick = store.series.find((s) => s.meta.name === "payment.throughput_rps" && s.meta.zone === "a")
+        ?? store.series.find((s) => s.meta.name === "payment.throughput_rps") ?? store.series[0];
       if (pick) select(pick.meta.idx, false);
     }
   }

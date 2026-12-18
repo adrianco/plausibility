@@ -246,17 +246,17 @@ button.b:disabled{opacity:.35;cursor:default;transform:none}
 <section class="cap">
   <span class="n">12 / 18</span>
   <h2>45:00 — the network returns</h2>
-  <p>The <b>Signal timeline</b> shows one series in detail, here the api request counter in zone a, which reports every second. From top to bottom:</p>
+  <p>The <b>Signal timeline</b> shows one series in detail. By default it is <b>payment throughput</b> in zone a, the business metric: payments completed per second, reported every 5 seconds. From top to bottom:</p>
   <ul>
     <li><b>values</b> as dots, coloured by confidence;</li>
     <li><b>confidence</b> as a bar, coloured red → grey → blue, with the number written on it;</li>
     <li>one row per <b>flag</b>, ticked when it fires;</li>
     <li><b>control</b> and <b>model</b> lanes for decisions involving this series.</li>
   </ul>
-  <p>Left of the dotted line is 45:00 and earlier: half an hour with no data at all. (We switched <b>Ground truth</b> off for this picture. With it on, the whole silent period is shaded to mark the injected outage.)</p><p>Watch the confidence bar where samples return. The first sample is red, at confidence 63, flagged MISSING because it ends a gap. The next is grey-blue at 191, and full trust (255, blue) is back <b>within two seconds</b>.</p>
+  <p>Left of the dotted line is 45:00 and earlier: half an hour with no data at all. (We switched <b>Ground truth</b> off for this picture. With it on, the whole silent period is shaded to mark the injected outage.)</p><p>Look where samples return. The first value is a spike, about 579 payments a second against a normal 300, as the backlog of retried payments arrives all at once. The filter marks it red: confidence 63, flagged MISSING (it ends a gap) and DEGRADATION (its path has only just come back). The next sample, five seconds later, looks normal and is fully trusted again (255, blue).</p>
   <div class="vs">
     <div class="wo"><b>Without plausibility</b>The first samples after a long silence look like any others. Restarted counters, the retry surge and the backlog all arrive together, and an autoscaler or alert takes them at face value.</div>
-    <div class="wi"><b>With plausibility</b>Controllers can see that the first readings are provisional, and can wait a sample or two.</div>
+    <div class="wi"><b>With plausibility</b>The spike arrives labelled as provisional, so an autoscaler can wait one sample instead of scaling up for load that is already draining.</div>
   </div>
 </section>
 
@@ -268,7 +268,7 @@ button.b:disabled{opacity:.35;cursor:default;transform:none}
     <li>The <dfn data-g="hot">hot path</dfn> checks every sample as it passes, in about 0.1 microseconds: is it late, missing, out of order, impossible, too fast? It draws a solid tick.</li>
     <li>The <dfn data-g="cold">cold path</dfn> runs in the background. It learns each series' normal behaviour and the relationships between series, then publishes updated thresholds to the hot path. Its flags are teal and marked °.</li>
   </ul>
-  <p>In this picture: the solid orange tick on the <code>MISSING</code> row came from the hot path, as soon as the first sample ended the gap. The two thin teal ticks on the <code>DEGRADATION°</code> row came from the cold path, which noticed that this zone's canary path had only just come back.</p>
+  <p>In this picture: the solid orange tick on the <code>MISSING</code> row came from the hot path, as soon as the first sample ended the gap. The thin teal tick on the <code>DEGRADATION°</code> row came from the cold path, which knew that this zone's canary path had only just come back.</p>
   <p>The hot path is written three times, in Rust, Go and the proof language Lean, and the three are tested to give identical verdicts on the same input.</p>
   <p class="why">Splitting the work keeps the per-sample cost tiny, so the filter never becomes the bottleneck, while still catching slow drifts that only show up over minutes.</p>
 </section>
@@ -325,7 +325,7 @@ button.b:disabled{opacity:.35;cursor:default;transform:none}
     <tr><th></th><th>Without</th><th>With plausibility</th></tr>
     <tr><td>Outage noticed</td><td>after ~5 min of flat lines</td><td>2–30 s, every series</td></tr>
     <tr><td>AI agent drains all zones</td><td>goes through</td><td>held, with a signed reason</td></tr>
-    <tr><td>First data after recovery</td><td>taken at face value</td><td>provisional for a sample or two</td></tr>
+    <tr><td>First data after recovery</td><td>taken at face value</td><td>the backlog spike marked provisional</td></tr>
     <tr><td>Operator's restore</td><td>allowed</td><td>allowed</td></tr>
     <tr><td>Cost</td><td>—</td><td>9 false flags in 39.7k samples</td></tr>
   </table>
@@ -409,8 +409,8 @@ const STEPS = [
   {f:1000, cam:[30,180,920,420], spot:'ctrls2', ring:'sre2'},
   {f:1000, cam:'ctl2'},
   {f:'1000m', cam:[0,0,800,553], spot:[6,6,788,541]},
-  {f:'2760n', cam:'tl', ring:[768,1358,52,175]},
-  {f:'2760n', cam:[16,1348,1000,200], ring:[760,1388,64,140]},
+  {f:'2760n', cam:'tl', ring:[790,1145,66,360]},
+  {f:'2760n', cam:[16,1348,1000,200], ring:[786,1385,48,125]},
   {f:2840, cam:[16,120,1468,500], spot:'topo', ring:'op'},
   {f:2840, cam:'score'},
   {f:2840, cam:'ladder'},
