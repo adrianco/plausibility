@@ -159,8 +159,12 @@ jobs:
     permissions: { contents: write }
     steps:
       - uses: actions/checkout@v4
+      # Only our own artifacts: docker/build-push-action also uploads
+      # *.dockerbuild records, which download-artifact cannot extract.
       - uses: actions/download-artifact@v4
-        with: { path: dist, merge-multiple: true }
+        with: { name: collector-binaries, path: dist }
+      - uses: actions/download-artifact@v4
+        with: { pattern: "cold-*", path: dist, merge-multiple: true }
       - name: Manifests pinned to this version
         run: |
           T=${{ needs.meta.outputs.tag }}
