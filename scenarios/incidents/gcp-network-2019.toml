@@ -1,0 +1,60 @@
+# Incident: Google Cloud networking incident, 2 June 2019.
+# Source: https://status.cloud.google.com/incident/cloud-networking/19009
+# Telemetry failure modelled: monitoring congested by the failure it should
+# report. A configuration change meant for a small number of servers in one
+# region was applied to a larger number of servers in several neighbouring
+# regions, which then used less than half of their network capacity for
+# about four hours. The congested network also slowed the tools engineers
+# used to diagnose and fix it.
+# Simplified: zones a and b lose half of the api's capacity; their
+# telemetry paths share the congested network, so they degrade (lag growing,
+# samples dropped) for the same period; zone c is unaffected; hours are
+# compressed into twenty minutes.
+# Written from the incident narrative, before running any filter
+# (docs/spec/incident-scenarios.md, set 2).
+name = "gcp-network-2019"
+description = "Google Cloud, 2 Jun 2019: a misapplied configuration halves network capacity in two regions; real errors, and the monitoring path through the same congested network degrades with them."
+source_url = "https://status.cloud.google.com/incident/cloud-networking/19009"
+duration_s = 3000
+
+[[fault]]
+kind = "capacity_loss"
+zone = "a"
+component = "api"
+start_s = 900
+duration_s = 1200
+factor = 0.5
+
+[[fault]]
+kind = "capacity_loss"
+zone = "b"
+component = "api"
+start_s = 900
+duration_s = 1200
+factor = 0.5
+
+[[injection]]
+hazard = "degradation"
+select = { name = "*", zone = "a" }
+start_s = 900
+duration_s = 1200
+params = { lag_drift_ms = 3000.0, drop_rate = 0.3 }
+
+[[injection]]
+hazard = "degradation"
+select = { name = "*", zone = "b" }
+start_s = 900
+duration_s = 1200
+params = { lag_drift_ms = 3000.0, drop_rate = 0.3 }
+
+[[note]]
+at_s = 0
+text = "Normal operation before 11:45 PDT, 2 June 2019."
+
+[[note]]
+at_s = 900
+text = "A configuration change meant for a few servers in one region is applied across several neighbouring regions (here zones a and b), which lose more than half their network capacity. The errors are real; the telemetry path shares the congested network and degrades with it."
+
+[[note]]
+at_s = 2100
+text = "Capacity is restored (about four hours in reality). Zone c stayed healthy throughout, so cross-zone comparisons had a clean reference."

@@ -1,0 +1,58 @@
+# Incident: AWS us-east-1 service event, 7 December 2021.
+# Source: https://aws.amazon.com/message/12721/
+# Telemetry failure modelled: monitoring impaired by internal network
+# congestion. At 7:30 AM PST an automated activity to scale a service on
+# the main AWS network caused a surge of connection activity that
+# overwhelmed the devices between AWS's internal network and the main
+# network, raising latency and errors between them. The congestion
+# immediately impaired the real-time monitoring data internal operations
+# teams relied on, slowing diagnosis; CloudWatch metrics for customers were
+# delayed. Recovery completed in the afternoon.
+# Simplified: the region is zone a; communication across the congested
+# devices is a slow dependency (backend latency x3, no CPU cost); zone a's
+# telemetry path first degrades, then delivers about 90 s late; hours are
+# compressed into minutes.
+# Written from the incident narrative, before running any filter
+# (docs/spec/incident-scenarios.md, set 2).
+name = "aws-us-east-1-2021"
+description = "AWS us-east-1, 7 Dec 2021: internal network congestion slows services and impairs monitoring; zone a's telemetry degrades and then arrives about 90 s late."
+source_url = "https://aws.amazon.com/message/12721/"
+duration_s = 3000
+
+[[fault]]
+kind = "slow_dependency"
+zone = "a"
+component = "payment"
+start_s = 900
+duration_s = 1500
+factor = 3.0
+
+[[injection]]
+hazard = "degradation"
+select = { name = "*", zone = "a" }
+start_s = 900
+duration_s = 300
+params = { lag_drift_ms = 6000.0, drop_rate = 0.4 }
+
+[[injection]]
+hazard = "delayed"
+select = { name = "*", zone = "a" }
+start_s = 1200
+duration_s = 1200
+params = { delay_s = 90.0 }
+
+[[note]]
+at_s = 0
+text = "Normal operation before 7:30 AM PST, 7 December 2021. Zone a stands in for us-east-1."
+
+[[note]]
+at_s = 900
+text = "Automated scaling of a service on the main AWS network triggers a surge of connections that overwhelms the devices linking the internal network to it. Backends slow (latency, no CPU cost), and the real-time monitoring data internal teams rely on degrades."
+
+[[note]]
+at_s = 1200
+text = "Customer CloudWatch metrics are delayed; here zone a's telemetry arrives about 90 s late. The hot path flags DELAYED; MISSING at the first gap is expected."
+
+[[note]]
+at_s = 2400
+text = "The network recovers and delayed data drains. Flags from here on are false positives."

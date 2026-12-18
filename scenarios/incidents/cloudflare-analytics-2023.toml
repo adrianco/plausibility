@@ -1,0 +1,58 @@
+# Incident: Cloudflare control plane and analytics outage, 2 November 2023.
+# Source: https://blog.cloudflare.com/post-mortem-on-cloudflare-control-plane-and-analytics-outage/
+# Telemetry failure modelled: the analytics and logging pipeline goes away
+# while the services it observes stay up. A power failure at a data centre
+# near Portland that hosted most of the control plane and the analytics
+# systems took them offline; Cloudflare's edge network kept serving
+# customer traffic, but analytics and logs were unavailable until the
+# services were restored, a process that took about two days.
+# Simplified: the observability path of every zone first degrades as power
+# fails, then nothing arrives from any series for fifteen minutes while the
+# services run normally, then delivery resumes with held-back samples
+# arriving behind newer ones; days compressed into minutes.
+# Written from the incident narrative, before running any filter
+# (docs/spec/incident-scenarios.md, set 2).
+name = "cloudflare-analytics-2023"
+description = "Cloudflare, 2 Nov 2023: a data-centre power failure takes the analytics and logging pipeline offline while the edge keeps serving. Every series goes missing from healthy services, then returns out of order."
+source_url = "https://blog.cloudflare.com/post-mortem-on-cloudflare-control-plane-and-analytics-outage/"
+duration_s = 2700
+
+[[injection]]
+hazard = "degradation"
+select = { name = "*" }
+start_s = 780
+duration_s = 120
+params = { lag_drift_ms = 4000.0, drop_rate = 0.3 }
+
+[[injection]]
+hazard = "missing"
+select = { name = "*" }
+start_s = 900
+duration_s = 900
+
+[[injection]]
+hazard = "out_of_order"
+select = { name = "*" }
+start_s = 1800
+duration_s = 240
+params = { mode = "hold", every = 5 }
+
+[[note]]
+at_s = 0
+text = "Normal operation. The services stay healthy for the whole scenario; only the pipeline that observes them fails."
+
+[[note]]
+at_s = 780
+text = "2 November 2023: power to a data centre near Portland that hosts most of Cloudflare's control plane and analytics fails. The observability path degrades."
+
+[[note]]
+at_s = 900
+text = "Analytics and logs are unavailable while the edge keeps serving traffic. Every series goes MISSING, canaries included, but nothing is actually down: a filter must not infer zeroed throughput from silence."
+
+[[note]]
+at_s = 1800
+text = "Services come back (in reality over about two days) and held-back data arrives behind newer samples: OUT_OF_ORDER."
+
+[[note]]
+at_s = 2040
+text = "Delivery is normal. Flags from here on are false positives."

@@ -1,0 +1,56 @@
+# Incident: Fastly global outage, 8 June 2021.
+# Source: https://www.fastly.com/blog/summary-of-june-8-outage
+# Telemetry behaviour modelled: none of it is wrong. A software deployment on
+# 12 May introduced a bug that a customer's valid configuration change
+# triggered on 8 June (09:47 UTC); 85% of the network returned errors. The
+# outage was detected within a minute and 95% of the network was back to
+# normal within 49 minutes. Like cloudflare-waf-2019, the telemetry is
+# alarming, true, and changes everywhere at once.
+# Simplified: the edge is the api component, losing 85% of its capacity in
+# all three zones at once for 49 minutes compressed into 12; recovery is a
+# step, not the staged return the post describes.
+# Written from the incident narrative, before running any filter
+# (docs/spec/incident-scenarios.md, set 2).
+name = "fastly-2021"
+description = "Fastly, 8 Jun 2021: a customer configuration triggers a latent bug and 85% of the edge returns errors in every zone at once. True but alarming telemetry."
+source_url = "https://www.fastly.com/blog/summary-of-june-8-outage"
+duration_s = 2400
+
+[[fault]]
+kind = "capacity_loss"
+zone = "a"
+component = "api"
+start_s = 900
+duration_s = 720
+factor = 0.15
+
+[[fault]]
+kind = "capacity_loss"
+zone = "b"
+component = "api"
+start_s = 900
+duration_s = 720
+factor = 0.15
+
+[[fault]]
+kind = "capacity_loss"
+zone = "c"
+component = "api"
+start_s = 900
+duration_s = 720
+factor = 0.15
+
+# Narrative notes for the replay page (docs/incidents.html); they do not
+# change the simulation.
+
+[[note]]
+at_s = 0
+text = "Normal operation. A bug shipped in a software deployment on 12 May 2021 lies dormant. As with the Cloudflare WAF incident, the telemetry in this scenario is never wrong."
+
+[[note]]
+at_s = 900
+text = "09:47 UTC, 8 June 2021: a customer pushes a valid configuration change that triggers the bug, and 85% of Fastly's network returns errors. Every zone changes at the same moment; a filter that compares zones must not call this implausible."
+
+[[note]]
+at_s = 1620
+text = "Fastly identified the trigger and disabled the configuration; 95% of the network was back within 49 minutes (compressed here). Flags raised during the outage are false positives."
