@@ -3,124 +3,468 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Plausibility: reading the replay page</title>
+<title>Plausibility: a simulated outage, step by step</title>
+<meta name="description" content="A guided, step-by-step tour of one incident replay (the Facebook backbone outage of October 2021) showing what the plausibility filter adds to OpenTelemetry, and what happens without it.">
 <style>
-:root { color-scheme: light dark; --bg:#f6f5f2; --ink:#0b0b0b; --muted:#5f5e5a; --accent:#2a78d6; --border:#d6d4cc; --mark:#d6336c; --surface:#fff; --without:#b4231b; --with:#1f7a3a; }
-@media (prefers-color-scheme: dark) { :root { --bg:#141413; --ink:#ecebe6; --muted:#a3a19a; --accent:#6aa5ec; --border:#3a3936; --surface:#1d1d1b; --without:#f07167; --with:#6fcf8f; } }
-body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; }
-main { max-width:60rem; margin:0 auto; padding:2.5rem 1.25rem 4rem; }
-nav a { margin-right:1rem; }
-h1 { font-size:2rem; margin:.75rem 0 .25rem; }
-h2 { margin-top:2.75rem; font-size:1.45rem; }
-h3 { margin-bottom:.25rem; }
-p.lede { color:var(--muted); margin-top:0; }
-a { color:var(--accent); }
-figure { margin:1rem 0 1.5rem; }
-figure img { width:100%; height:auto; border:1px solid var(--border); border-radius:8px; background:#fff; }
-figcaption { color:var(--muted); font-size:.9rem; margin-top:.35rem; }
-.n { display:inline-block; min-width:1.6rem; height:1.6rem; line-height:1.6rem; text-align:center; border-radius:.8rem; background:var(--mark); color:#fff; font-weight:700; font-size:.95rem; margin-right:.4rem; padding:0 .3rem; }
-.why { border-left:3px solid var(--accent); padding:.1rem 0 .1rem .9rem; margin:.5rem 0 1rem; }
-table.cmp { width:100%; border-collapse:collapse; margin:1rem 0; font-size:.95rem; }
-table.cmp th, table.cmp td { border:1px solid var(--border); padding:.55rem .7rem; vertical-align:top; text-align:left; }
-table.cmp th { background:var(--surface); }
-td.without { border-left:4px solid var(--without); }
-td.with { border-left:4px solid var(--with); }
-.tag { font-weight:700; }
-.tag.without { color:var(--without); }
-.tag.with { color:var(--with); }
-.cols { display:grid; grid-template-columns:repeat(auto-fit, minmax(17rem, 1fr)); gap:1.25rem; }
-.note { color:var(--muted); font-size:.92rem; }
-code { font-size:.9em; }
+:root{--bg:#080b12;--panel:#10172a;--panel2:#161f36;--line:#26314a;--text:#e9eefb;--mute:#8d99b8;
+  --blue:#7aa2ff;--mint:#6ee7c8;--amber:#ffb86b;--red:#ff7b72;color-scheme:dark}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:
+  radial-gradient(900px 500px at 80% -10%,#1b2a52 0,transparent 60%),
+  radial-gradient(700px 500px at 0% 110%,#12304a55 0,transparent 60%),var(--bg);
+  color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden}
+a{color:#a9c1ff}
+.app{height:100vh;height:100dvh;display:grid;grid-template-rows:auto 1fr auto;max-width:1500px;margin:0 auto;padding:0 20px}
+header{padding:14px 0 10px;display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap}
+.kicker{display:inline-block;color:var(--mint);font-size:12px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;
+  border:1px solid #6ee7c855;background:#6ee7c812;border-radius:999px;padding:3px 12px}
+h1{margin:8px 0 0;font-size:clamp(22px,3vw,34px);line-height:1.1;letter-spacing:-.01em;
+  background:linear-gradient(90deg,#fff,#a9c1ff 60%,#8fe9d6);-webkit-background-clip:text;background-clip:text;color:transparent}
+.cta{display:flex;gap:8px;flex-wrap:wrap}
+.ctab{display:inline-flex;align-items:center;white-space:nowrap;text-decoration:none;font:600 13px system-ui;color:var(--text);background:var(--panel2);border:1px solid #7aa2ff88;border-radius:999px;padding:7px 14px;transition:.2s;cursor:pointer}
+.ctab:hover{border-color:var(--blue);transform:translateY(-1px)}
+.ctab.go{background:linear-gradient(180deg,#7df0d4,#4fd9b8);color:#04201a;border-color:var(--mint)}
+main{min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 420px;gap:16px}
+.stage{min-height:0;position:relative;overflow:hidden;border:1px solid var(--line);border-radius:20px;
+  background:radial-gradient(circle at 1px 1px,#2a3658 1px,transparent 1.4px) 0 0/22px 22px,linear-gradient(180deg,#0f1628,#0a0f1d);
+  box-shadow:0 20px 60px #0008,inset 0 1px 0 #ffffff0d}
+.cam{position:absolute;left:0;top:0;width:1500px;height:2915px;transform-origin:0 0;transition:transform 1s cubic-bezier(.6,.05,.25,1);--iz:1}
+.cam img{position:absolute;inset:0;width:1500px;height:2915px;opacity:0;transition:opacity .7s;border-radius:8px}
+.cam img.on{opacity:1}
+.spot{position:absolute;border:calc(3px*var(--iz)) solid var(--mint);border-radius:calc(12px*var(--iz));
+  box-shadow:0 0 0 99999px #060912b0,0 0 calc(24px*var(--iz)) #6ee7c899;transition:all 1s cubic-bezier(.6,.05,.25,1);pointer-events:none}
+.spot.off{border-color:transparent;box-shadow:0 0 0 99999px #06091200}
+.ring{position:absolute;border:calc(3px*var(--iz)) solid var(--amber);border-radius:calc(14px*var(--iz));pointer-events:none;
+  opacity:0;transition:opacity .5s;animation:pulse 1.6s ease-in-out infinite}
+.ring.on{opacity:1}
+@keyframes pulse{50%{box-shadow:0 0 calc(22px*var(--iz)) #ffb86bcc}}
+.clock{position:absolute;left:14px;top:12px;z-index:3;font:700 13px system-ui;letter-spacing:.06em;color:#04201a;background:var(--mint);border-radius:999px;padding:3px 12px;box-shadow:0 6px 20px #0008}
+.clock span{font-weight:500;opacity:.8}
+.narr{min-height:0;position:relative;border:1px solid var(--line);border-radius:20px;background:linear-gradient(180deg,#121a30,#0d1324);box-shadow:0 20px 60px #0008}
+.cap{position:absolute;inset:0;padding:20px 22px;overflow-y:auto;opacity:0;transform:translateY(10px);transition:.45s;pointer-events:none}
+.cap.on{opacity:1;transform:none;pointer-events:auto}
+.cap .n{display:inline-block;font:700 11px system-ui;letter-spacing:.1em;color:#04201a;background:var(--mint);border-radius:999px;padding:1px 9px;margin-bottom:8px}
+.cap h2{margin:0 0 10px;font-size:21px;line-height:1.25;color:#fff}
+.cap p{margin:0 0 10px;color:#c9d3ea;font-size:15px}
+.cap ul{margin:0 0 10px;padding-left:20px;color:#c9d3ea;font-size:15px}
+.cap li{margin-bottom:4px}
+.cap b{color:#fff}
+.cap code{font-size:.88em;background:#1c2742;border-radius:5px;padding:1px 5px;color:#dbe4ff}
+.why{border-left:3px solid var(--blue);padding:2px 0 2px 12px;margin:12px 0;color:#b8c6e6!important}
+.vs{display:grid;gap:8px;margin:12px 0}
+.vs div{border-radius:12px;padding:10px 12px;font-size:14px;line-height:1.45;color:#d8def0}
+.vs .wo{background:#ff7b7212;border:1px solid #ff7b7255}
+.vs .wi{background:#6ee7c812;border:1px solid #6ee7c855}
+.vs b{display:block;font-size:11px;letter-spacing:.14em;text-transform:uppercase;margin-bottom:2px}
+.vs .wo b{color:var(--red)}.vs .wi b{color:var(--mint)}
+dfn{font-style:normal;color:#fff;border-bottom:1px dashed #7aa2ffaa;cursor:help}
+dfn:hover{border-bottom-color:var(--mint)}
+table.sum{width:100%;border-collapse:collapse;font-size:13px;margin:8px 0 12px}
+table.sum td,table.sum th{border-bottom:1px solid var(--line);padding:6px 4px;vertical-align:top;text-align:left;color:#d8def0}
+table.sum th{color:var(--mute);font-weight:600}
+footer{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0 14px;flex-wrap:wrap}
+.hint{color:var(--mute);font-size:13px}
+.btns{display:flex;gap:8px;align-items:center}
+.dots{display:flex;gap:6px;margin-right:10px}
+.dot{width:8px;height:8px;border-radius:50%;background:#2a3658;border:0;padding:0;cursor:pointer;transition:.3s}
+.dot.done{background:var(--blue)}.dot.cur{background:var(--mint);transform:scale(1.4);box-shadow:0 0 10px #6ee7c8aa}
+button.b{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:9px 16px;font:inherit;cursor:pointer;transition:.2s}
+button.b:hover{border-color:var(--blue);transform:translateY(-1px)}
+button.b.pri{background:linear-gradient(180deg,#7df0d4,#4fd9b8);color:#04201a;border-color:var(--mint);font-weight:700;box-shadow:0 6px 20px #6ee7c833}
+button.b:disabled{opacity:.35;cursor:default;transform:none}
+.gloss{position:fixed;top:0;right:0;bottom:0;width:min(440px,100vw);z-index:20;background:#0d1324f5;border-left:1px solid var(--line);
+  box-shadow:-20px 0 60px #000a;transform:translateX(105%);transition:transform .4s;overflow-y:auto;padding:20px 22px;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+.gloss.open{transform:none}
+.gloss h2{margin:0 0 4px;font-size:20px}
+.gloss .x{position:absolute;right:16px;top:14px}
+.gloss dl{margin:12px 0 0}
+.gloss dt{font-weight:700;color:#fff;margin-top:14px;scroll-margin-top:20px}
+.gloss dd{margin:2px 0 0;color:#c9d3ea;font-size:14.5px}
+.gloss dt.hit{color:var(--mint)}
+.gloss dt.hit+dd{color:#fff}
+@media(max-width:980px){
+  body{overflow:auto}
+  .app{height:auto;min-height:100vh;display:block;padding:0 12px}
+  main{grid-template-columns:minmax(0,1fr);grid-template-rows:56vh auto}
+  .btns{width:100%;flex-wrap:wrap;justify-content:flex-end}
+  .dots{width:100%;justify-content:center;margin:0 0 6px}
+  .cap{position:relative;inset:auto;display:none;transform:none}
+  .cap.on{display:block}
+  .hint{display:none}
+  footer{position:sticky;bottom:0;background:linear-gradient(180deg,transparent,var(--bg) 30%);padding-top:16px}
+}
+@media(prefers-reduced-motion:reduce){*{transition-duration:.01ms!important;animation:none!important}}
 </style>
 </head>
 <body>
+<div class="app">
+<header>
+  <div>
+    <span class="kicker">Incident replay, explained</span>
+    <h1>What happens to monitoring when everything goes dark</h1>
+  </div>
+  <div class="cta">
+    <button class="ctab" id="gbtn" type="button">Glossary</button>
+    <a class="ctab" href="incidents.html">All ten incidents</a>
+    <a class="ctab go" href="incidents/facebook-2021.html">Open this replay ▶</a>
+  </div>
+</header>
+
 <main>
-<nav><a href="incidents.html">Real incidents</a><a href="about.html">About</a><a href="https://github.com/adrianco/plausibility">GitHub</a></nav>
-<h1>Reading the replay page</h1>
-<p class="lede">A guided tour of one incident replay, the <a href="incidents/facebook-2021.html?t=2840&amp;paused=1">Facebook backbone outage of 4 October 2021</a>, section by section. It starts with what the plausibility filter changes, then explains every panel on the page.</p>
+  <div class="stage" id="stage" aria-label="Screenshot of the replay page, zoomed to the part being explained">
+    <div class="clock" id="clock"></div>
+    <div class="cam" id="cam">
+      <img data-f="600" src="explainer/frames/t600.jpg" alt="Replay page at 10:00, before the outage">
+      <img data-f="1000" src="explainer/frames/t1000.jpg" alt="Replay page at 16:40, during the outage">
+      <img data-f="2760" src="explainer/frames/t2760.jpg" alt="Replay page at 46:00, just after the network returns">
+      <img data-f="2840" src="explainer/frames/t2840.jpg" alt="Replay page at 47:20, after the operator restores traffic">
+      <div class="ring" id="ring"></div>
+      <div class="spot off" id="spot"></div>
+    </div>
+  </div>
 
-<p>The replay is a simulated three-zone payment service (customer → api → fraud → payment), with an agent and a canary in each zone sending telemetry through a gateway. At 15:00 into the run the whole network goes down, as Facebook's backbone did. Every service is down and nothing reaches the observer. At 45:00 the network returns and load comes back at 1.5 times normal. Four automated and human controllers watch the telemetry and act on it: an autoscaler, an AI SRE agent, an operator and a deployer. The screenshots are from 47:20, just after an operator restored traffic, apart from the timeline, which is from 46:00.</p>
+  <div class="narr" id="narr">
 
-<h2>Without plausibility, and with it</h2>
-<p>Without the filter, the telemetry is just numbers. Nothing says whether a value is current, whether a silence means zero, or whether an action is based on data that makes sense. The filter attaches a verdict to every sample: a confidence from 0 to 255, flags naming the hazards found, and an action. Every controller can then see what it is acting on. Here is the same run, moment by moment.</p>
+<section class="cap">
+  <span class="n">1 / 18</span>
+  <h2>An hour of telemetry from a simulated outage, on one page</h2>
+  <p>On 4 October 2021 a maintenance command took down Facebook's backbone network. For about six hours every service was unreachable, and so was every monitoring signal about those services.</p>
+  <p>This page walks through a <b>simulation</b> of that kind of failure. We built a small, made-up payment system, broke its network the way Facebook's broke, and recorded what its monitoring <dfn data-g="telemetry">telemetry</dfn> looked like. Then we replayed that telemetry through the <b>plausibility filter</b>, the software this project builds.</p>
+  <p>The filter's job: label every measurement with how far you can trust it, and stop automated systems from acting on measurements you can't trust.</p>
+  <p class="why">On the left is the replay page that you can open and play yourself. Each step zooms into one part of it. Use the → key or <b>Next</b>.</p>
+  <p style="font-size:13px;color:var(--mute)">Simulated data. Nothing here comes from Facebook's systems; the scenario follows their <a href="https://engineering.fb.com/2021/10/05/networking-traffic/outage-details/">public post-mortem</a>.</p>
+</section>
 
-<table class="cmp">
-<thead><tr><th style="width:16%">Moment</th><th><span class="tag without">Without plausibility</span></th><th><span class="tag with">With plausibility</span></th></tr></thead>
-<tbody>
-<tr><td><b>15:00</b><br>the network goes down</td>
-<td class="without">The last values just stop. By default a Prometheus graph or query keeps showing each series' last value for 5 minutes, so dashboards stay flat and normal-looking for 5 minutes. An <code>absent()</code> alert cannot fire until that lookback runs out, and then only after its own <code>for</code> period.</td>
-<td class="with">Every one of the 94 series is flagged <code>MISSING</code> (confidence 127) between 2 and 30 s after its last sample, median 12.5 s. Each series' own expected interval sets its deadline. In the Collector, a staleness marker ends the series in Prometheus at once, so <code>absent()</code> alerts fire without waiting for the lookback.</td></tr>
-<tr><td><b>15:48</b><br>the AI SRE agent acts</td>
-<td class="without">The agent has seen error ratios of 99.9% in every zone, so it shifts traffic away from <em>all three zones at once</em> (weight 0). There is nowhere left to send it. The action goes through, and traffic stays shifted away from every zone until someone notices. In this run the operator restores it at 47:11, more than two minutes after the network is back.</td>
-<td class="with">The control filter <b>holds</b> all three actions as <code>unsafe_action</code>: the agent “reads low-confidence signals: api.errors_total in a at confidence 127”. The model filter adds why: “newest api.errors_total in a is 48 s old, time constant 30 s”. The action waits for a human, with a signed receipt saying why.</td></tr>
-<tr><td><b>45:00</b><br>the network returns</td>
-<td class="without">The first samples after half an hour of silence (six hours in the real incident) look like any others. Restarted counters, a load surge and the backlog all arrive at once, and an autoscaler or alert rule takes them at face value.</td>
-<td class="with">The first sample back is flagged <code>MISSING</code> and <code>DEGRADATION</code> at confidence 63, the next at 191, and full confidence (255) returns within two seconds, once the series behaves normally again. Controllers can wait out those two seconds.</td></tr>
-<tr><td><b>47:11</b><br>the operator restores traffic</td>
-<td class="without">Allowed, as everything is.</td>
-<td class="with"><b>Allowed</b>: the inputs are fresh and at full confidence, so the filter stays out of the way. A filter that held everything would be ignored.</td></tr>
-</tbody>
-</table>
+<section class="cap">
+  <span class="n">2 / 18</span>
+  <h2>The pretend system: three copies of a payment service</h2>
+  <p>This is the <b>Topology</b> panel at 10 minutes into the run, while everything is healthy. The system has three <dfn data-g="zone">zones</dfn>, <code>a</code>, <code>b</code> and <code>c</code>, one per row. Think of them as three data centres running the same software.</p>
+  <p>In each zone a request flows left to right: <b>customer → api → fraud → payment</b>. Each service reports its <dfn data-g="metric">metrics</dfn> (requests, errors, latency) to the zone's <b>agent</b>, a collector process. The agents forward everything to a gateway (<b>otelgw</b>, an OpenTelemetry Collector), which passes it on to <b>plausibility</b>.</p>
+  <p>The blue lines are the paths telemetry travels. Blue means the data on that path is fully trusted right now.</p>
+  <p class="why">Real monitoring has the same shape: services, collectors, a gateway, a backend. Every hop is a place where data can be lost, delayed or corrupted without anyone noticing.</p>
+</section>
 
-<p><b>What it costs.</b> Of 39 700 clean samples in this run, 9 were flagged (0.02%). There is one thing it cannot do: while the zones are down no sample arrives, so it cannot report the throughput as <em>zeroed</em> (0 of 3). It reports the silence as <code>MISSING</code> instead, which is the honest verdict. Before a fix on 16 December 2026, the canaries resuming after the outage flagged every path again for over a minute (6 532 false-positive samples over five seeds). Now it is 53. The <a href="incidents.html">incidents page</a> has the full results.</p>
-<p class="note">The simulator records what each controller tried to do, and the filters judge each attempt. Holding an action does not change what the simulated world does next. “Without” is what would have gone through unchecked.</p>
+<section class="cap">
+  <span class="n">3 / 18</span>
+  <h2>Samples, series and verdicts</h2>
+  <p>A <dfn data-g="sample">sample</dfn> is one measurement with a time: <i>“api in zone a has handled 15.6 million requests, at 10:00:05.”</i> A <dfn data-g="series">series</dfn> is the stream of samples for one metric from one place, here one per second. This run has <b>94 series</b>.</p>
+  <p>For every sample the filter produces a <dfn data-g="verdict">verdict</dfn>, which has three parts:</p>
+  <ul>
+    <li>a <dfn data-g="confidence">confidence</dfn> from 0 (don't trust it at all) to 255 (fully trusted);</li>
+    <li><dfn data-g="flag">flags</dfn> that name what looks wrong, such as <code>MISSING</code> or <code>DELAYED</code>;</li>
+    <li>an <dfn data-g="action">action</dfn> that says what was done with the sample, normally just <i>pass</i>.</li>
+  </ul>
+  <p>Each box shows <code>conf</code>, the <i>lowest</i> confidence among that node's series. Colour follows it: blue at 255, grey in the middle, red near 0. Here everything is <b>conf 255</b>.</p>
+  <p class="why">The verdict travels with the data as OpenTelemetry attributes, so every dashboard, alert and automation can see it.</p>
+</section>
 
-<h2>The page at a glance</h2>
-<figure><img src="explainer/overview.png" alt="The whole replay page with ten numbered sections outlined" loading="lazy">
-<figcaption>The whole replay page at 47:20. The numbers match the sections below.</figcaption></figure>
+<section class="cap">
+  <span class="n">4 / 18</span>
+  <h2>The canary: a signal whose answer is known in advance</h2>
+  <p>Each zone also has a <dfn data-g="canary">canary</dfn>. It is a made-up series that sends a value the filter already knows, at times it already knows, through the same agent and gateway as the real data.</p>
+  <p>If the canary arrives late, out of order, with the wrong value, or not at all, the problem is in the <i>path</i>, not in the services. Every series that shares that path becomes suspect.</p>
+  <p class="why">That is how the filter tells “the payment service is broken” apart from “the collector that reports on the payment service is broken”. Those two problems need very different responses.</p>
+</section>
 
-<h2><span class="n">1</span><span class="n">2</span><span class="n">3</span>Controls, run details and the story</h2>
-<figure><img src="explainer/header.png" alt="Header: play controls, time slider, status line and narrative note" loading="lazy"></figure>
-<p><b>1. Controls.</b> Play or pause, the replay speed (30 times real time by default), a time slider to jump anywhere in the hour, the <b>Ground truth</b> switch, and the theme. With ground truth on, the page also shows what was really injected, so you can judge the filter. With it off, you see only what an operator would see.</p>
-<p><b>2. Run details.</b> The scenario, the seed, and which layers are present. Here that is all four: hot path, cold path, control filter and model filter, each recorded from the real Rust code. A link goes to the public incident report.</p>
-<p><b>3. The story.</b> As playback reaches each point, a note says what happened in the real incident at that moment. Numbered ✎ markers on the timeline show where the notes are.</p>
-<div class="why">Why: the simulation compresses six hours into an hour. The notes tie what is on screen back to the real event, so you can tell a telemetry failure from a real outage.</div>
+<section class="cap">
+  <span class="n">5 / 18</span>
+  <h2>Controllers: the things that act on telemetry</h2>
+  <p>Along the top are five <dfn data-g="controller">controllers</dfn>, the people and programs that make changes based on what the metrics say:</p>
+  <ul>
+    <li><b>autoscaler</b> adds or removes capacity;</li>
+    <li><b>ai_sre</b> is an AI operations agent that can shift traffic between zones;</li>
+    <li><b>operator</b> is a human on call;</li>
+    <li><b>deployer</b> rolls out releases;</li>
+    <li><b>chaos</b> injects test faults on purpose.</li>
+  </ul>
+  <p>Each one says what it did last. All of them are idle at 10:00.</p>
+  <p class="why">Bad telemetry only does harm when someone acts on it. In a modern outage that someone is often an automation, acting in seconds, before a human has looked.</p>
+</section>
 
-<h2><span class="n">4</span>Topology</h2>
-<figure><img src="explainer/topology.png" alt="Topology: controllers at the top, three zones of services, agents, canaries, gateway" loading="lazy"></figure>
-<p>The system and its telemetry paths. Along the top are the <b>controllers</b> and what each did last: the operator has just allowed <code>restore_traffic</code>, and the dashed purple arrows show which services that action touched. Each zone is a row: customer → api → fraud → payment, with the <b>agent</b> that collects the zone's telemetry and a <b>canary</b>, a synthetic series with a known value. Blue lines carry telemetry to the gateway (<code>otelgw</code>) and then to the filter.</p>
-<p>Each node shows <code>conf</code>, the lowest confidence among the signals it produces. Colour runs from red (0) through grey to blue (255). Hatching marks a zone that is offline, and a fault banner (ground truth) names what the simulator is doing to it: here a load surge in every zone after restoration. Flag badges such as <code>DELAY</code> or <code>DEGR°</code> appear under a node when its signals are flagged. A ° means the flag came from the cold path. Click any node to show its worst signal in the timeline.</p>
-<div class="why">Why: a hazard is usually about a path, not one number. If every node behind one agent turns grey together, suspect the agent, not the services. The canary is the control: its value is known in advance, so if it looks wrong, the path is wrong.</div>
+<section class="cap">
+  <span class="n">6 / 18</span>
+  <h2>Run details: scenario, seed and layers</h2>
+  <p>The top line names the run: <code>facebook-2021 seed 1</code>, plus the <dfn data-g="layer">layers</dfn> recorded: hot path, cold path, control filter and model filter.</p>
+  <p><b>What is a seed?</b> The simulator uses random numbers for noise, jitter and timing: when each sample is sent, how long the network takes, how values wobble. A <dfn data-g="seed">seed</dfn> is the number that random generator starts from. The same scenario with the same seed gives a byte-for-byte identical run, so anyone can reproduce it. A different seed gives the same outage with different noise.</p>
+  <p>We test each scenario on several seeds (1 to 5, or 1 to 10), so a result can't depend on one lucky roll of the dice. This page shows seed 1.</p>
+  <p>The <b>Ground truth</b> switch shows what the simulator really did (the shaded fault bands and banners). Turn it off and you see only what an operator would see.</p>
+</section>
 
-<h2><span class="n">5</span>Signal timeline</h2>
-<figure><img src="explainer/timeline.png" alt="Timeline of payment.throughput_rps in zone c around restoration" loading="lazy">
-<figcaption>Taken at 46:00 to show the restoration; it follows the live clock by default.</figcaption></figure>
-<p>One series in detail. Pick it from the menu, or click a node in the topology. From top to bottom:</p>
-<ul>
-<li><b>Values</b> as dots, coloured by confidence.</li>
-<li><b>Confidence</b> as a line.</li>
-<li><b>One row per flag.</b> A solid tick is from the hot path, which judges every sample in about 0.1 µs. A thin tick in teal is from the cold path, which learns baselines and relationships in the background.</li>
-<li><b>Control and model lanes</b> for the controller decisions that involve this series.</li>
-</ul>
-<p>With ground truth on, a shaded band marks an injected fault. Here the band is the outage, labelled <code>missing</code> and <code>zeroed (derived)</code>: no data at all until 45:00. Then the first sample comes back grey, at reduced confidence, with a <code>MISSING</code> tick, because it ends a reported gap. Confidence steps up to full as normal samples follow. The ✎3 marker is the note about restoration.</p>
-<div class="why">Why: this is where you check a single verdict. Did a flag fire inside the injected window (a detection) or outside it (a false positive)? How long did confidence take to recover? Scroll to zoom and drag to pan.</div>
+<section class="cap">
+  <span class="n">7 / 18</span>
+  <h2>15:00 — the network goes down</h2>
+  <p>The story bar gives the real-world event behind each part of the replay. A ✎ marker on the timeline shows where each note sits.</p>
+  <p>Six real hours are compressed into one simulated hour. The network is down from <b>15:00 to 45:00</b>. After that, load comes back at 1.5 times normal for five minutes as users retry.</p>
+  <p>Note the second sentence: <i>the derived ZEROED cannot be detected because no sample arrives.</i> Throughput really did drop to zero, but no sample saying so can reach the observer. The filter can only report the silence.</p>
+</section>
 
-<h2><span class="n">6</span><span class="n">7</span><span class="n">8</span>Spike ladder, scoreboard and filter health</h2>
-<div class="cols">
-<figure><img src="explainer/ladder.png" alt="Spike ladder panel: every series on the pass rung" loading="lazy"><figcaption>6. Spike ladder</figcaption></figure>
-<figure><img src="explainer/scoreboard.png" alt="Scoreboard: missing detected, zeroed missed, control decisions" loading="lazy"><figcaption>7. Scoreboard</figcaption></figure>
-<figure><img src="explainer/health.png" alt="Filter health: series, records by action, cold path status" loading="lazy"><figcaption>8. Filter health</figcaption></figure>
-</div>
-<p><b>6. Spike ladder.</b> How the filter sheds load under bursts, per series, busiest first. Normally every sample passes. When a series floods, it moves down the ladder: <b>dedup</b> folds repeated values into runs, <b>summarise</b> folds them into summaries with quantiles, and <b>sample</b> keeps one in N. Every sample is still counted, and every flag is kept. Here all 94 series are on <b>pass</b>: an outage is silence, not a flood. For a run where the ladder works hard, see the <a href="zone-failure-demo.html">retry-storm demo</a>.</p>
-<div class="why">Why: a filter in front of every controller must never become the bottleneck, and must never hide a hazard by dropping samples. The ladder shows it degrading gracefully and openly.</div>
-<p><b>7. Scoreboard.</b> The filter graded against ground truth as the run plays. A hazard counts as detected when a flagged record appears on an affected series within the injection, plus a grace period of three expected intervals. Here <code>missing</code> is 1 of 1 from the hot path, and the derived <code>zeroed</code> is 0 of 3, because nothing arrives to judge. False positives are 9 of 39 700 clean samples. The control filter section counts allow, hold and deny decisions, and how many clean actions it held by mistake (0 of 3).</p>
-<div class="why">Why: you shouldn't have to take the filter's word for it. The scoreboard shows misses as well as hits, so you can see where it falls short.</div>
-<p><b>8. Filter health.</b> The filter's own vital signs: series tracked, samples in and records out, samples folded into aggregates, and whether the cold path is up and how recently it published a threshold table. It also shows how many verdicts the control and model filters gave, and records by action. Here 176 samples were <code>annotate</code>d (passed with a flag) and 94 <code>missing</code> records were emitted, one per series.</p>
-<div class="why">Why: if the filter is unhealthy, its verdicts are too. This panel shows that it is keeping up, and that the cold path is alive and current.</div>
+<section class="cap">
+  <span class="n">8 / 18</span>
+  <h2>During the outage: silence, reported as silence</h2>
+  <p>At 16:40 every zone is hatched (offline), every box is grey or red, and every node carries <code>MISS</code>, the <dfn data-g="missing">MISSING</dfn> flag. The canaries are silent too, which confirms that the whole path is down and not only the services.</p>
+  <div class="vs">
+    <div class="wo"><b>Without plausibility</b>The last values just stop. By default a Prometheus graph keeps showing each series' last value for <b>5 minutes</b> (its lookback window), so dashboards look flat and normal. An <code>absent()</code> alert can't fire until that runs out, plus its own wait period.</div>
+    <div class="wi"><b>With plausibility</b>All 94 series are flagged MISSING between <b>2 and 30 seconds</b> after their last sample (median 12.5 s). Each series' deadline comes from its own normal interval. The Collector also writes a staleness marker, so Prometheus ends the series at once.</div>
+  </div>
+  <p><code>DEGR°</code> is <dfn data-g="degradation">DEGRADATION</dfn>: the canary path has failed. The ° means the <dfn data-g="cold">cold path</dfn> raised it.</p>
+</section>
 
-<h2><span class="n">9</span>Control filter</h2>
-<figure><img src="explainer/control.png" alt="Control filter: ai_sre shift_traffic held three times, operator restore_traffic allowed three times" loading="lazy"></figure>
-<p>Every action a controller tries, judged <b>allow</b>, <b>hold</b> (wait for a human) or <b>deny</b>, with the hazards behind the decision. Each controller has a contract that says what it may do and what its inputs must be. The decision checks the action against that contract and against the confidence of the signals it reads. Here the AI SRE agent's <code>shift_traffic</code> for every zone at 15:48 is held (<code>unsafe_action</code>). The operator's <code>restore_traffic</code> at 47:11 is allowed. Click a row for the reasons and the signed gate receipt, which is chained by hash so that decisions can be audited.</p>
-<div class="why">Why: the sensor filter tells you the data is doubtful. The control filter stops anyone from acting on doubtful data, whether that is an autoscaler, an AI agent or a person. This is the STPA idea of an unsafe control action, checked at the moment the action is attempted.</div>
+<section class="cap">
+  <span class="n">9 / 18</span>
+  <h2>15:48 — the AI agent tries to fix it, and makes it worse</h2>
+  <p>The AI SRE agent sees error ratios of 99.9% in every zone, so it does what its runbook says: shift traffic away from the failing zones. It does that for <b>all three at once</b> (weight 0), which leaves nowhere for traffic to go.</p>
+  <div class="vs">
+    <div class="wo"><b>Without plausibility</b>The action goes through, and traffic stays shifted away from every zone until someone notices. Here the operator puts it back at 47:11, more than two minutes after the network has returned. That is two minutes of outage the network didn't cause.</div>
+    <div class="wi"><b>With plausibility</b>The ai_sre box reads <code>‖ hold shift_traffic</code>. All three actions are <b>held</b>, waiting for a human, because the signals they rely on are stale and low-confidence.</div>
+  </div>
+  <p class="why">The error ratio wasn't wrong when it was measured. It was old: measured just before everything went dark, and still being acted on.</p>
+</section>
 
-<h2><span class="n">10</span>Model filter</h2>
-<figure><img src="explainer/model.png" alt="Model filter: verdicts per controller and model_missing_inputs findings" loading="lazy"></figure>
-<p>Each controller acts on a <em>model</em> of the system. For example, the autoscaler assumes more replicas mean less CPU per replica. The model filter checks that each model's inputs are fresh and present, and that each action's effect matches what the model expected. Here almost every check during the outage reports <code>model_missing_inputs</code> or <code>model_updates_delayed</code>: the controllers' models had nothing current to work with. No effects were judged, because no controller action completed during the outage.</p>
-<div class="why">Why: a controller can act sensibly on its inputs and still be wrong, because the world has changed under it. These are STPA's model hazards: missing updates, delayed updates, and a model that no longer matches reality.</div>
+<section class="cap">
+  <span class="n">10 / 18</span>
+  <h2>The control filter: allow, hold or deny</h2>
+  <p>The <dfn data-g="control">control filter</dfn> judges every action a controller attempts. Each controller has a <dfn data-g="contract">contract</dfn>: which actions it may take, on which targets, and how trustworthy its inputs must be.</p>
+  <ul>
+    <li><b>✓ allow</b>: go ahead;</li>
+    <li><b>‖ hold</b>: wait for a human to confirm;</li>
+    <li><b>✕ deny</b>: never allowed.</li>
+  </ul>
+  <p>Here: three <code>shift_traffic</code> attempts at 15:48, all held as <code>unsafe_action</code>, because the agent “reads low-confidence signals: api.errors_total in a at confidence 127”. Each decision comes with a signed <dfn data-g="receipt">receipt</dfn> saying exactly why.</p>
+  <p class="why">This is the safety-engineering idea of an <dfn data-g="stpa">unsafe control action</dfn>, checked at the moment the action is attempted, whoever attempts it: an autoscaler, an AI agent or a person.</p>
+</section>
 
-<h2>Try it</h2>
-<p>Open the <a href="incidents/facebook-2021.html">Facebook replay</a> and press play, or start from any of the other <a href="incidents.html">incident replays</a>. Each one is a single file that runs offline in your browser. Useful URL parameters: <code>?t=2700</code> starts at 45:00, <code>&amp;paused=1</code> starts paused, and <code>&amp;speed=60</code> sets the speed.</p>
-<p class="note">Simulated data. Company names refer to the public reports the scenarios were written from; nothing here comes from those companies' systems.</p>
+<section class="cap">
+  <span class="n">11 / 18</span>
+  <h2>The model filter: is the controller's picture of the world current?</h2>
+  <p>Every controller acts on a mental <dfn data-g="model">model</dfn> of the system. For example: “more replicas means less CPU each”, or “high errors in a zone means move traffic out of it”. A controller can follow its model perfectly and still be wrong, because the world changed and the model didn't.</p>
+  <p>The <dfn data-g="modelf">model filter</dfn> checks two things: that each model's inputs are fresh and present, and that each action has the effect its model predicted.</p>
+  <p>During the outage almost every check reports <code>model_missing_inputs</code>. For the held traffic shift it adds: “newest api.errors_total in a is <b>48 s old</b>, time constant 30 s”. The data was older than the system's own rate of change.</p>
+</section>
+
+<section class="cap">
+  <span class="n">12 / 18</span>
+  <h2>45:00 — the network returns</h2>
+  <p>The <b>Signal timeline</b> shows one series in detail, here zone c's payment throughput. From top to bottom:</p>
+  <ul>
+    <li><b>values</b> as dots, coloured by confidence;</li>
+    <li><b>confidence</b> as a line;</li>
+    <li>one row per <b>flag</b>, ticked when it fires;</li>
+    <li><b>control</b> and <b>model</b> lanes for decisions involving this series.</li>
+  </ul>
+  <p>The shaded band is ground truth: the outage, no data at all. When samples return, the first one is grey: confidence 63, flagged MISSING (it ends a gap) and DEGRADATION. For a series that reports every second the next is 191, and full trust (255) is back <b>within two seconds</b>. This series reports less often, so its confidence line stays low for one interval before stepping back up.</p>
+  <div class="vs">
+    <div class="wo"><b>Without plausibility</b>The first samples after a long silence look like any others. Restarted counters, the retry surge and the backlog all arrive together, and an autoscaler or alert takes them at face value.</div>
+    <div class="wi"><b>With plausibility</b>Controllers can see that the first readings are provisional, and can wait a sample or two.</div>
+  </div>
+</section>
+
+<section class="cap">
+  <span class="n">13 / 18</span>
+  <h2>Hot path and cold path: the two halves of the filter</h2>
+  <p>The flag rows mark where each flag came from:</p>
+  <ul>
+    <li>The <dfn data-g="hot">hot path</dfn> checks every sample as it passes, in about 0.1 microseconds: is it late, missing, out of order, impossible, too fast? It draws a solid tick.</li>
+    <li>The <dfn data-g="cold">cold path</dfn> runs in the background. It learns each series' normal behaviour and the relationships between series, then publishes updated thresholds to the hot path. Its flags are teal and marked °.</li>
+  </ul>
+  <p>The hot path is written three times, in Rust, Go and the proof language Lean, and the three are tested to give identical verdicts on the same input.</p>
+  <p class="why">Splitting the work keeps the per-sample cost tiny, so the filter never becomes the bottleneck, while still catching slow drifts that only show up over minutes.</p>
+</section>
+
+<section class="cap">
+  <span class="n">14 / 18</span>
+  <h2>47:11 — the operator restores traffic, and that is allowed</h2>
+  <p>The operator undoes the earlier traffic shift with <code>restore_traffic</code> for all three zones. The dashed purple arrows show what the action touches. The control filter <b>allows</b> all three: the inputs are fresh and fully trusted again.</p>
+  <div class="vs">
+    <div class="wo"><b>Without plausibility</b>Allowed, as is everything.</div>
+    <div class="wi"><b>With plausibility</b>Also allowed. The filter only steps in when the data behind an action is doubtful.</div>
+  </div>
+  <p class="why">This matters as much as the hold. A safety check that blocked everything would be switched off within a week.</p>
+</section>
+
+<section class="cap">
+  <span class="n">15 / 18</span>
+  <h2>The scoreboard: grading the filter against ground truth</h2>
+  <p>Because this is a simulation, we know exactly which faults were injected and when. Each one is an <dfn data-g="injection">injection</dfn>. The scoreboard grades the filter as the replay plays:</p>
+  <ul>
+    <li><dfn data-g="detection">Detected</dfn>: a flag of the right kind appeared on an affected series during the injection or within a short <dfn data-g="grace">grace period</dfn>. <code>missing</code>: 1 of 1.</li>
+    <li><code>zeroed</code>: 0 of 3. The throughput did fall to zero, but no sample arrived to say so. The filter reports the silence as MISSING instead, which is the honest answer.</li>
+    <li><dfn data-g="fp">False positives</dfn>: <b>9 of 39,700</b> clean samples were flagged (0.02%).</li>
+  </ul>
+  <p class="why">You shouldn't have to take the filter's word for it. The scoreboard shows misses as well as hits.</p>
+</section>
+
+<section class="cap">
+  <span class="n">16 / 18</span>
+  <h2>Spike ladder: shedding load without hiding anything</h2>
+  <p>When a series suddenly floods, perhaps from a retry storm or a logging bug, the filter steps it down a <dfn data-g="rung">ladder</dfn>, one rung at a time:</p>
+  <ul>
+    <li><b>pass</b>: every sample goes through (normal);</li>
+    <li><b>dedup</b>: repeated identical values are folded into runs;</li>
+    <li><b>summarise</b>: groups of samples become one summary with quantiles;</li>
+    <li><b>sample</b>: one in N is kept.</li>
+  </ul>
+  <p>Every sample is still counted, and every flag is kept. Here all 94 series stay on <i>pass</i>. An outage is silence, not a flood, and the 1.5× surge afterwards is well within capacity.</p>
+</section>
+
+<section class="cap">
+  <span class="n">17 / 18</span>
+  <h2>Filter health: who watches the watcher?</h2>
+  <p>The filter's own vital signs: series tracked (94), samples in and records out (40.9k → 41.0k, including one MISSING record per series), whether the cold path is up, and how recently it published a <dfn data-g="table">threshold table</dfn> (1.06 s ago, 585 so far).</p>
+  <p>It also shows how many decisions the control and model filters made, and how records were handled: 40.7k passed untouched, 176 passed with a flag attached, 94 MISSING records emitted.</p>
+  <p class="why">If the filter itself were stale or overloaded, its verdicts would be too. Ask of it what it asks of every other signal.</p>
+</section>
+
+<section class="cap">
+  <span class="n">18 / 18</span>
+  <h2>Same outage, two outcomes</h2>
+  <table class="sum">
+    <tr><th></th><th>Without</th><th>With plausibility</th></tr>
+    <tr><td>Outage noticed</td><td>after ~5 min of flat lines</td><td>2–30 s, every series</td></tr>
+    <tr><td>AI agent drains all zones</td><td>goes through</td><td>held, with a signed reason</td></tr>
+    <tr><td>First data after recovery</td><td>taken at face value</td><td>provisional for a sample or two</td></tr>
+    <tr><td>Operator's restore</td><td>allowed</td><td>allowed</td></tr>
+    <tr><td>Cost</td><td>—</td><td>9 false flags in 39.7k samples</td></tr>
+  </table>
+  <p>The filter doesn't fix outages. It makes sure the people and programs responding to one know which numbers to believe.</p>
+  <p class="why">A note on the comparison: the simulator records what each controller <i>tried</i> to do, and the filters judge each attempt. A hold does not change what the simulated world does next. “Without” is what would have gone through unchecked.</p>
+  <p><a href="incidents/facebook-2021.html"><b>Play this replay yourself ▶</b></a>. Each replay is a single file that runs offline. Add <code>?t=2700&amp;paused=1</code> to start at the recovery.<br>
+  <a href="incidents.html">Nine more incidents</a> (AWS, Cloudflare, Slack, Datadog, Fastly, GCP…) · <a href="about.html">About the project</a> · <a href="https://github.com/adrianco/plausibility">GitHub</a></p>
+</section>
+
+  </div>
 </main>
+
+<footer>
+  <span class="hint">← → or Space to step · click a dotted term for its meaning · G opens the glossary</span>
+  <div class="btns">
+    <div class="dots" id="dots"></div>
+    <button class="b" id="back" type="button">← Back</button>
+    <button class="b pri" id="next" type="button">Next →</button>
+  </div>
+</footer>
+</div>
+
+<aside class="gloss" id="gloss" aria-label="Glossary">
+  <button class="b x" id="gx" type="button">✕</button>
+  <h2>Glossary</h2>
+  <p style="color:var(--mute);margin:0;font-size:14px">Plain-language meanings of the terms on the replay page.</p>
+  <dl>
+    <dt id="g-telemetry">Telemetry</dt><dd>The measurements systems send about themselves: metrics, logs and traces. OpenTelemetry (OTel) is the open standard for collecting and shipping them.</dd>
+    <dt id="g-metric">Metric</dt><dd>A named measurement such as <code>api.requests_total</code> (a counter that only goes up), <code>api.latency_ms</code> or <code>payment.throughput_rps</code> (gauges that move up and down).</dd>
+    <dt id="g-sample">Sample</dt><dd>One reading of one metric at one moment: a value plus a timestamp.</dd>
+    <dt id="g-series">Series</dt><dd>All the samples of one metric from one source over time, for example api requests in zone a. This run has 94 series, most sampled once a second.</dd>
+    <dt id="g-zone">Zone</dt><dd>An independent copy of the system, like a data centre or cloud availability zone. Traffic can be shifted between zones.</dd>
+    <dt id="g-seed">Seed</dt><dd>The starting number for the simulator's random number generator. It decides noise, jitter and timing. The same seed reproduces a run exactly, byte for byte. Results are checked over several seeds so they don't depend on one random draw.</dd>
+    <dt id="g-verdict">Verdict</dt><dd>What the filter attaches to every sample: a confidence, a set of flags and an action. It is stored as OTel attributes alongside the value.</dd>
+    <dt id="g-confidence">Confidence</dt><dd>0–255: how far this sample can be trusted. 255 is fully trusted; 127 means suspect (e.g. its series has gone missing); 63 means it has just come back after a gap. Shown as colour from red through grey to blue.</dd>
+    <dt id="g-flag">Flag</dt><dd>A named hazard found in a sample: MISSING, ZEROED, OVERFLOW, CORRUPT, OUT_OF_ORDER, TOO_RAPID, INFREQUENT, DELAYED, COORDINATION, DEGRADATION, UNCHECKED, SUMMARISED. Flags are always written as text, never only as colour.</dd>
+    <dt id="g-missing">MISSING</dt><dd>A series has gone quiet past its own deadline, which is set from its normal interval. Also set on the first sample that ends such a gap.</dd>
+    <dt id="g-degradation">DEGRADATION</dt><dd>The path the data travels on is unhealthy, usually because its canary failed. Every series sharing that path is marked down.</dd>
+    <dt id="g-action">Action</dt><dd>What the filter did with a sample: pass, annotate (pass with flags), dedup, summarise, sample, or emit a missing record.</dd>
+    <dt id="g-canary">Canary</dt><dd>A synthetic series with a value and timing known in advance, sent through the same pipeline as real data. If it arrives wrong, late or not at all, the pipeline is at fault, not the service.</dd>
+    <dt id="g-hot">Hot path</dt><dd>The per-sample checks, run inline in the OpenTelemetry Collector in about 0.1 µs each. Written in Rust, Go and Lean, with all three tested to agree.</dd>
+    <dt id="g-cold">Cold path</dt><dd>A background service that learns normal behaviour and relationships between series, detects slow drifts, and publishes threshold tables to the hot path. Its flags are marked °.</dd>
+    <dt id="g-table">Threshold table</dt><dd>The cold path's published limits for each series (expected interval, value range and so on), versioned so every verdict records which table it used.</dd>
+    <dt id="g-layer">Layer</dt><dd>Which parts of the filter were recorded for a replay: hot path, cold path, control filter, model filter.</dd>
+    <dt id="g-controller">Controller</dt><dd>Anything that changes the system based on telemetry: an autoscaler, a deploy pipeline, an AI agent, a human operator.</dd>
+    <dt id="g-control">Control filter</dt><dd>Judges each attempted controller action as allow, hold (needs a human) or deny, against the controller's contract and the confidence of the data it reads.</dd>
+    <dt id="g-contract">Contract</dt><dd>A per-controller policy: what actions it may take, on what targets, how often, and how fresh and trusted its inputs must be.</dd>
+    <dt id="g-receipt">Receipt</dt><dd>A signed record of each control decision and its reasons, so it can be audited later.</dd>
+    <dt id="g-model">Model</dt><dd>The assumptions a controller acts on, for example “errors in a zone mean move traffic away from it”.</dd>
+    <dt id="g-modelf">Model filter</dt><dd>Checks that a controller's model has fresh, present inputs, and that each action has the effect the model predicted.</dd>
+    <dt id="g-stpa">Unsafe control action (STPA)</dt><dd>From STPA (System-Theoretic Process Analysis), a safety-engineering method: hazards come from control actions that are unsafe in context, such as the right action on stale information. Its model hazards are missing updates, delayed updates and a model that no longer matches reality.</dd>
+    <dt id="g-injection">Injection</dt><dd>A fault the simulator deliberately introduces: a lost series, delayed samples, corrupted values, a failed canary path, a zone failure. It is recorded as ground truth.</dd>
+    <dt id="g-detection">Detection</dt><dd>A flag of the right kind on an affected series during an injection or within its grace period.</dd>
+    <dt id="g-grace">Grace period</dt><dd>Three of the series' expected intervals after an injection ends, during which a matching flag still counts as a detection.</dd>
+    <dt id="g-fp">False positive</dt><dd>A flag on a sample that no injection affected. The honest cost of the filter.</dd>
+    <dt id="g-rung">Spike ladder / rung</dt><dd>The load-shedding steps for a flooding series: pass → dedup → summarise → sample. Counts and flags are always kept.</dd>
+  </dl>
+</aside>
+
+<script>
+// Rectangles are CSS pixels on a 1500 px wide page. Frames t600/t2760/t2840 share a layout;
+// t1000 has a two-line story bar, so its upper panels sit 20 px lower.
+const R = {
+  page:[0,0,1500,2915], controls:[10,2,1480,26], run:[12,30,1466,36], story:[12,68,1476,36],
+  topo:[16,120,1468,925], ctrls:[60,178,1170,64], zoneA:[49,276,1204,216], apiA:[284,305,183,92],
+  canA:[1058,423,132,66], gw:[1262,455,190,320], sre:[332,184,202,54], op:[579,184,202,54],
+  tl:[16,1060,1468,545], ladder:[16,1612,482,620], score:[510,1612,481,620],
+  health:[1002,1612,482,620], ctl:[16,2245,975,330], model:[1002,2245,482,582],
+  story2:[12,68,1476,56], topo2:[16,140,1468,925], ctrls2:[60,198,1170,64], sre2:[332,204,202,54],
+  canA2:[1058,443,132,66], ctl2:[16,2263,975,230], model2:[1002,2263,482,575]
+};
+const STEPS = [
+  {f:600,  cam:'page', spot:null},
+  {f:600,  cam:'topo'},
+  {f:600,  cam:'zoneA', ring:'apiA'},
+  {f:600,  cam:'zoneA', ring:'canA', camPad:.2},
+  {f:600,  cam:[40,120,1200,420], spot:'ctrls'},
+  {f:600,  cam:[10,0,1150,400], spot:[10,2,1480,64]},
+  {f:1000, cam:[10,0,1150,420], spot:'story2'},
+  {f:1000, cam:'topo2'},
+  {f:1000, cam:[30,180,920,420], spot:'ctrls2', ring:'sre2'},
+  {f:1000, cam:'ctl2'},
+  {f:1000, cam:'model2'},
+  {f:2760, cam:'tl', ring:[805,1285,70,245]},
+  {f:2760, cam:[16,1300,1000,250], spot:'tl', ring:[26,1386,100,140]},
+  {f:2840, cam:[16,120,1468,500], spot:'topo', ring:'op'},
+  {f:2840, cam:'score'},
+  {f:2840, cam:'ladder'},
+  {f:2840, cam:'health'},
+  {f:2840, cam:'page', spot:null},
+];
+const CLOCK = {600:'10:00 <span>· healthy</span>',1000:'16:40 <span>· network down</span>',2760:'46:00 <span>· network back</span>',2840:'47:20 <span>· traffic restored</span>'};
+const $ = s=>document.querySelector(s);
+const stage=$('#stage'), cam=$('#cam'), spot=$('#spot'), ring=$('#ring'), clock=$('#clock');
+const caps=[...document.querySelectorAll('.cap')], imgs=[...cam.querySelectorAll('img')];
+const dots=$('#dots'); let i=0;
+caps.forEach((_,k)=>{const d=document.createElement('button');d.className='dot';d.setAttribute('aria-label','Step '+(k+1));d.onclick=()=>go(k);dots.appendChild(d);});
+const rect = v => v==null ? null : (typeof v==='string' ? R[v] : v);
+function place(el,r){ el.style.left=r[0]+'px'; el.style.top=r[1]+'px'; el.style.width=r[2]+'px'; el.style.height=r[3]+'px'; }
+function frame(){
+  const s=STEPS[i], r=rect(s.cam), W=stage.clientWidth, H=stage.clientHeight;
+  const p=Math.max(18,(s.camPad||.05)*Math.max(r[2],r[3]));
+  const z=Math.min(W/(r[2]+2*p),H/(r[3]+2*p),2.6);
+  const tx=W/2-(r[0]+r[2]/2)*z, ty=H/2-(r[1]+r[3]/2)*z;
+  cam.style.transform=`translate(${tx}px,${ty}px) scale(${z})`;
+  cam.style.setProperty('--iz',1/z);
+}
+function go(k){
+  i=Math.max(0,Math.min(caps.length-1,k)); const s=STEPS[i];
+  caps.forEach((c,n)=>c.classList.toggle('on',n===i));
+  [...dots.children].forEach((d,n)=>{d.classList.toggle('cur',n===i);d.classList.toggle('done',n<i);});
+  imgs.forEach(im=>im.classList.toggle('on',+im.dataset.f===s.f));
+  const sp = 'spot' in s ? rect(s.spot) : rect(s.cam);
+  spot.classList.toggle('off',!sp); place(spot, sp || R.page);
+  const rg=rect(s.ring); ring.classList.toggle('on',!!rg); if(rg) place(ring,[rg[0]-6,rg[1]-6,rg[2]+12,rg[3]+12]);
+  clock.innerHTML=CLOCK[s.f];
+  $('#back').disabled=i===0; $('#next').textContent=i===caps.length-1?'Start over ↺':'Next →';
+  caps[i].scrollTop=0; frame();
+  history.replaceState(null,'','#'+(i+1));
+}
+$('#next').onclick=()=>go(i===caps.length-1?0:i+1);
+$('#back').onclick=()=>go(i-1);
+const gloss=$('#gloss');
+function openGloss(term){
+  gloss.classList.add('open');
+  gloss.querySelectorAll('dt.hit').forEach(d=>d.classList.remove('hit'));
+  if(term){const dt=document.getElementById('g-'+term); if(dt){dt.classList.add('hit'); gloss.scrollTo({top:dt.offsetTop-20,behavior:'smooth'});}}
+}
+const toggleGloss=()=>gloss.classList.contains('open')?gloss.classList.remove('open'):openGloss();
+$('#gbtn').onclick=toggleGloss;
+$('#gx').onclick=()=>gloss.classList.remove('open');
+document.querySelectorAll('dfn').forEach(d=>{d.tabIndex=0;d.title='Click for the meaning';d.onclick=()=>openGloss(d.dataset.g);
+  d.onkeydown=e=>{if(e.key==='Enter'){e.stopPropagation();openGloss(d.dataset.g);}};});
+addEventListener('keydown',e=>{
+  if(e.key==='ArrowRight'||e.key===' '||e.key==='PageDown'){e.preventDefault();go(i+1);}
+  else if(e.key==='ArrowLeft'||e.key==='PageUp'){e.preventDefault();go(i-1);}
+  else if(e.key==='Home')go(0); else if(e.key==='End')go(caps.length-1);
+  else if(e.key==='g'||e.key==='G')toggleGloss();
+  else if(e.key==='Escape')gloss.classList.remove('open');
+});
+new ResizeObserver(frame).observe(stage);
+go((parseInt(location.hash.slice(1))||1)-1);
+</script>
 </body>
 </html>
