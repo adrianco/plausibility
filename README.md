@@ -6,7 +6,7 @@ Status: in development. See [docs/STATUS.md](docs/STATUS.md) for progress and ha
 
 **[Live demo: basic simulation](https://adrianco.github.io/plausibility/)**: one filter, each hazard on its own, replayed from traces of the real Rust hot and cold path with ruVector's internal state at every step. Also: **[zone-failure retry storm](https://adrianco.github.io/plausibility/zone-failure-demo.html)** (simulated data, runs in the browser)
 
-Also: **[real incidents, replayed](https://adrianco.github.io/plausibility/incidents.html)**: six public outages (Facebook 2021, AWS Kinesis 2020, Datadog 2023, Slack 2021, Cloudflare 2019 and 2017) rebuilt in the simulator and run through every layer of the filter.
+Also: **[real incidents, replayed](https://adrianco.github.io/plausibility/incidents.html)**: ten public outages (Facebook, AWS, Datadog, Slack, Fastly, Google Cloud and Cloudflare) rebuilt in the simulator and run through every layer of the filter.
 
 ## Install on Kubernetes (OpenTelemetry Collector)
 

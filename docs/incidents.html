@@ -24,22 +24,22 @@ article h2 a { text-decoration:none; }
 <main>
 <nav><a href="about.html">About</a><a href="index.html">Basic simulation</a><a href="zone-failure-demo.html">Zone-failure demo</a><a href="https://github.com/adrianco/plausibility">GitHub</a></nav>
 <h1>Real incidents, replayed</h1>
-<p class="lede">Six public incident reports where telemetry was lost, late, out of order, misleading, or alarming and true, rebuilt in the simulator and run through the real plausibility filter: hot path, cold path, control and model layers. Each replay is a self-contained page that runs offline in the browser; notes on the timeline say what happened in the real incident at that point.</p>
+<p class="lede">Ten public incident reports where telemetry was lost, late, out of order, misleading, or alarming and true, rebuilt in the simulator and run through the real plausibility filter: hot path, cold path, control and model layers. Each replay is a self-contained page that runs offline in the browser; notes on the timeline say what happened in the real incident at that point.</p>
 <p>The incidents were chosen from public postmortems, many of them collected in <a href="https://github.com/danluu/post-mortems">Dan Luu's list of post-mortems</a>. Each scenario was written from the report, with what the filter should do recorded <em>before</em> any filter was run on it (<a href="https://github.com/adrianco/plausibility/blob/main/docs/spec/incident-scenarios.md">expectations and full results</a>). Hours are compressed into minutes, and the real services are mapped onto a simulated three-zone system, so treat these as sketches of the telemetry failure, not reconstructions of the outage.</p>
 <p><b>New to the replay page?</b> <a href="explainer.html">Reading the replay page</a> walks through the Facebook replay section by section, and shows what the filter changes compared with the raw telemetry.</p>
-<p>Two of the six exposed a weakness the scenarios written from the checks had missed (canaries resuming after an outage flagged whole paths). It was fixed on 16 December 2026, so these six are now tuning scenarios; new, held-out incidents will be added after they have been scored.</p>
+<p>Two of the six exposed a weakness the scenarios written from the checks had missed (canaries resuming after an outage flagged whole paths). It was fixed on 16 December 2026, so these six are now tuning scenarios. Four more incidents (below) were written afterwards and scored as a held-out set before any further change.</p>
 <article>
 <h2><a href="incidents/facebook-2021.html">Facebook backbone and BGP outage</a> <span class="date">4 October 2021</span></h2>
 <p><strong>What happened.</strong> A maintenance command took down the whole backbone, DNS withdrew its routes, and the internal tools used to investigate went down with it. <a href="https://engineering.fb.com/2021/10/05/networking-traffic/outage-details/">Incident report</a>.</p>
 <p><strong>Simulated as.</strong> Every series in every zone goes missing for the outage, canaries included; load returns at 1.5x on restoration. 4 notes on the timeline follow the report.</p>
-<p><strong>Result</strong> (seeds 1 to 5). MISSING caught on 5 of 5 seeds. The derived ZEROED can never be detected, because no sample arrives (0 of 15). Before 16 December 2026, canaries resuming after the outage flagged every path (6 532 false-positive samples over 5 seeds); after the fix, 53.</p>
+<p><strong>Result</strong> (seeds 1 to 5). MISSING caught on 5 of 5 seeds. The derived ZEROED can never be detected, because no sample arrives (0 of 15). Before 16 December 2026, canaries resuming after the outage flagged every path (6 532 false-positive samples over 5 seeds); now 45.</p>
 <p><a class="go" href="incidents/facebook-2021.html">Replay facebook-2021 →</a></p>
 </article>
 <article>
 <h2><a href="incidents/aws-kinesis-2020.html">AWS Kinesis, us-east-1</a> <span class="date">25 November 2020</span></h2>
 <p><strong>What happened.</strong> CloudWatch ingests metrics through Kinesis. When Kinesis failed, most metrics were not processed, alarms went to INSUFFICIENT_DATA, and Auto Scaling acting on those metrics was delayed. <a href="https://aws.amazon.com/message/11201/">Incident report</a>.</p>
 <p><strong>Simulated as.</strong> Zone a&#x27;s telemetry path degrades, then delivers everything a minute late for 20 minutes, while load rises in the zone. 5 notes on the timeline follow the report.</p>
-<p><strong>Result</strong> (seeds 1 to 5). Degradation 5 of 5 (cold path only; the hot path alone sees nothing), delayed 5 of 5. False-positive samples fell from 2 093 to 147 with the 16 December canary fix. The autoscaler did not act under this surge, so acting on stale metrics is still untested.</p>
+<p><strong>Result</strong> (seeds 1 to 5). Degradation 5 of 5 (cold path only; the hot path alone sees nothing), delayed 5 of 5. False-positive samples fell from 2 093 to 15 with the canary fixes of 16 and 17 December. The autoscaler did not act under this surge, so acting on stale metrics is still untested.</p>
 <p><a class="go" href="incidents/aws-kinesis-2020.html">Replay aws-kinesis-2020 →</a></p>
 </article>
 <article>
@@ -60,15 +60,45 @@ article h2 a { text-decoration:none; }
 <h2><a href="incidents/cloudflare-waf-2019.html">Cloudflare WAF regex</a> <span class="date">2 July 2019</span></h2>
 <p><strong>What happened.</strong> A rule whose regex backtracked catastrophically was pushed everywhere at once; edge CPU went to nearly 100% and the edge returned 502s for 27 minutes. <a href="https://blog.cloudflare.com/details-of-the-cloudflare-outage-on-july-2-2019/">Incident report</a>.</p>
 <p><strong>Simulated as.</strong> No telemetry fault: real capacity loss in all three zones at once. The test is whether peer-comparison checks call a true global change implausible. 3 notes on the timeline follow the report.</p>
-<p><strong>Result</strong> (seeds 1 to 5). Too-rapid error floods 15 of 15. 79 false-positive samples over 5 seeds (15 from the hot path alone).</p>
+<p><strong>Result</strong> (seeds 1 to 5). Too-rapid error floods 15 of 15. 16 false-positive samples over 5 seeds (15 of them from the hot path alone; 79 before the log-series lag fix of 17 December).</p>
 <p><a class="go" href="incidents/cloudflare-waf-2019.html">Replay cloudflare-waf-2019 →</a></p>
 </article>
 <article>
 <h2><a href="incidents/cloudflare-leap-second-2017.html">Cloudflare DNS and the leap second</a> <span class="date">1 January 2017</span></h2>
 <p><strong>What happened.</strong> The leap second moved the clock back one second; a negative duration made RRDNS panic. <a href="https://blog.cloudflare.com/how-and-why-the-leap-second-affected-cloudflare-dns/">Incident report</a>.</p>
 <p><strong>Simulated as.</strong> Every agent&#x27;s clock repeats the same second at once. 3 notes on the timeline follow the report.</p>
-<p><strong>Result</strong> (seeds 1 to 5). Out of order 5 of 5. 23 false-positive samples over 5 seeds, all one log series&#x27; lag (a known case, as in clean-run).</p>
+<p><strong>Result</strong> (seeds 1 to 5). Out of order 5 of 5. 16 false-positive samples over 5 seeds.</p>
 <p><a class="go" href="incidents/cloudflare-leap-second-2017.html">Replay cloudflare-leap-second-2017 →</a></p>
+</article>
+<h2 style="margin-top:2.5rem">Held-out set, 17 December 2026</h2>
+<p>Written from the reports after the canary fix, with expectations committed before any filter ran on them. Every detectable injection was detected.</p>
+<article>
+<h2><a href="incidents/fastly-2021.html">Fastly global outage</a> <span class="date">8 June 2021</span></h2>
+<p><strong>What happened.</strong> A customer&#x27;s valid configuration change triggered a latent bug; 85% of Fastly&#x27;s network returned errors until it was disabled 49 minutes later. <a href="https://www.fastly.com/blog/summary-of-june-8-outage">Incident report</a>.</p>
+<p><strong>Simulated as.</strong> Real capacity loss in all three zones at once; no telemetry fault. 3 notes on the timeline follow the report.</p>
+<p><strong>Result</strong> (seeds 1 to 5). Held out: too-rapid error floods 27 of 27; 246 cold-path false-positive samples over 5 seeds, almost all one error-log series&#x27; lag at the onset of the flood. Fixed afterwards (log-series lag floor): 18.</p>
+<p><a class="go" href="incidents/fastly-2021.html">Replay fastly-2021 →</a></p>
+</article>
+<article>
+<h2><a href="incidents/cloudflare-analytics-2023.html">Cloudflare control plane and analytics</a> <span class="date">2 November 2023</span></h2>
+<p><strong>What happened.</strong> A data-centre power failure took the analytics and logging pipeline offline while the edge kept serving traffic. <a href="https://blog.cloudflare.com/post-mortem-on-cloudflare-control-plane-and-analytics-outage/">Incident report</a>.</p>
+<p><strong>Simulated as.</strong> Every series goes missing from healthy services for 15 minutes, then returns out of order. 5 notes on the timeline follow the report.</p>
+<p><strong>Result</strong> (seeds 1 to 5). Held out: degradation, missing and out of order each 5 of 5, and no false positives at all. No &quot;zeroed&quot; was inferred from the silence.</p>
+<p><a class="go" href="incidents/cloudflare-analytics-2023.html">Replay cloudflare-analytics-2023 →</a></p>
+</article>
+<article>
+<h2><a href="incidents/gcp-network-2019.html">Google Cloud networking</a> <span class="date">2 June 2019</span></h2>
+<p><strong>What happened.</strong> A configuration change meant for a few servers was applied across several regions, halving their network capacity; the monitoring path shared the congested network. <a href="https://status.cloud.google.com/incident/cloud-networking/19009">Incident report</a>.</p>
+<p><strong>Simulated as.</strong> Two zones lose half their capacity, and their telemetry paths degrade with it; the third zone stays healthy. 3 notes on the timeline follow the report.</p>
+<p><strong>Result</strong> (seeds 1 to 5). Held out: degradation 10 of 10; 62 false-positive samples over 5 seeds, flags held about 20 s past the end of the degradation.</p>
+<p><a class="go" href="incidents/gcp-network-2019.html">Replay gcp-network-2019 →</a></p>
+</article>
+<article>
+<h2><a href="incidents/aws-us-east-1-2021.html">AWS us-east-1</a> <span class="date">7 December 2021</span></h2>
+<p><strong>What happened.</strong> Internal network congestion slowed services and impaired the real-time monitoring data operators relied on; CloudWatch metrics were delayed. <a href="https://aws.amazon.com/message/12721/">Incident report</a>.</p>
+<p><strong>Simulated as.</strong> A slow backend, then zone a&#x27;s telemetry degrades and arrives about 90 s late. 4 notes on the timeline follow the report.</p>
+<p><strong>Result</strong> (seeds 1 to 5). Held out: degradation 5 of 5, delayed 5 of 5; 146 false-positive samples over 5 seeds while the 90 s backlog drained. A shorter path hold, made afterwards, brings it to 15.</p>
+<p><a class="go" href="incidents/aws-us-east-1-2021.html">Replay aws-us-east-1-2021 →</a></p>
 </article>
 <p class="lede">Simulated data. Company names refer to the public reports the scenarios were written from; nothing here comes from those companies' systems.</p>
 </main>
