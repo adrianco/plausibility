@@ -117,6 +117,7 @@ button.b:disabled{opacity:.35;cursor:default;transform:none}
     <div class="cam" id="cam">
       <img data-f="600" src="explainer/frames/t600.jpg" alt="Replay page at 10:00, before the outage">
       <img data-f="1000" src="explainer/frames/t1000.jpg" alt="Replay page at 16:40, during the outage">
+      <img data-f="1000m" src="explainer/frames/t1000-model.jpg" style="width:800px;height:553px" alt="Model filter panel at 16:40, captured on a wider screen so every column fits">
       <img data-f="2760" src="explainer/frames/t2760.jpg" alt="Replay page at 46:00, just after the network returns">
       <img data-f="2840" src="explainer/frames/t2840.jpg" alt="Replay page at 47:20, after the operator restores traffic">
       <div class="ring" id="ring"></div>
@@ -239,7 +240,7 @@ button.b:disabled{opacity:.35;cursor:default;transform:none}
   <h2>The model filter: is the controller's picture of the world current?</h2>
   <p>Every controller acts on a mental <dfn data-g="model">model</dfn> of the system. For example: “more replicas means less CPU each”, or “high errors in a zone means move traffic out of it”. A controller can follow its model perfectly and still be wrong, because the world changed and the model didn't.</p>
   <p>The <dfn data-g="modelf">model filter</dfn> checks two things: that each model's inputs are fresh and present, and that each action has the effect its model predicted.</p>
-  <p>During the outage almost every check reports <code>model_missing_inputs</code>. For the held traffic shift it adds: “newest api.errors_total in a is <b>48 s old</b>, time constant 30 s”. The data was older than the system's own rate of change.</p>
+  <p>The <b>model hazards</b> column sums it up: <code>model_missing_inputs</code> for almost every check during the outage, plus <code>model_updates_delayed 3</code> for ai_sre, which is its three held traffic shifts. For the held traffic shift it adds: “newest api.errors_total in a is <b>48 s old</b>, time constant 30 s”. The data was older than the system's own rate of change.</p>
 </section>
 
 <section class="cap">
@@ -405,7 +406,7 @@ const STEPS = [
   {f:1000, cam:'topo2'},
   {f:1000, cam:[30,180,920,420], spot:'ctrls2', ring:'sre2'},
   {f:1000, cam:'ctl2'},
-  {f:1000, cam:'model2'},
+  {f:'1000m', cam:[0,0,800,553], spot:[6,6,788,541]},
   {f:2760, cam:'tl', ring:[805,1285,70,245]},
   {f:2760, cam:[16,1300,1000,250], spot:'tl', ring:[26,1386,100,140]},
   {f:2840, cam:[16,120,1468,500], spot:'topo', ring:'op'},
@@ -414,7 +415,7 @@ const STEPS = [
   {f:2840, cam:'health'},
   {f:2840, cam:'page', spot:null},
 ];
-const CLOCK = {600:'10:00 <span>· healthy</span>',1000:'16:40 <span>· network down</span>',2760:'46:00 <span>· network back</span>',2840:'47:20 <span>· traffic restored</span>'};
+const CLOCK = {'1000m':'16:40 <span>· network down</span>',600:'10:00 <span>· healthy</span>',1000:'16:40 <span>· network down</span>',2760:'46:00 <span>· network back</span>',2840:'47:20 <span>· traffic restored</span>'};
 const $ = s=>document.querySelector(s);
 const stage=$('#stage'), cam=$('#cam'), spot=$('#spot'), ring=$('#ring'), clock=$('#clock');
 const caps=[...document.querySelectorAll('.cap')], imgs=[...cam.querySelectorAll('img')];
@@ -438,7 +439,7 @@ function go(k){
   i=Math.max(0,Math.min(caps.length-1,k)); const s=STEPS[i];
   caps.forEach((c,n)=>c.classList.toggle('on',n===i));
   [...dots.children].forEach((d,n)=>{d.classList.toggle('cur',n===i);d.classList.toggle('done',n<i);});
-  imgs.forEach(im=>im.classList.toggle('on',+im.dataset.f===s.f));
+  imgs.forEach(im=>im.classList.toggle('on',im.dataset.f===String(s.f)));
   const sp = 'spot' in s ? rect(s.spot) : rect(s.cam);
   spot.classList.toggle('off',!sp); place(spot, sp || R.page);
   const rg=rect(s.ring); ring.classList.toggle('on',!!rg); if(rg) place(ring,[rg[0]-6,rg[1]-6,rg[2]+12,rg[3]+12]);
