@@ -127,7 +127,8 @@ export class Topology {
       const s = zs.get(z)!;
       P.push(`<rect x="14" y="${y0}" width="${COL.agent + 74}" height="${LANE_H}" rx="10" class="lane"/>`);
       if (s.offline || (this.truth && s.fault)) P.push(`<rect x="14" y="${y0}" width="${COL.agent + 74}" height="${LANE_H}" rx="10" fill="url(#hatch)" class="offline"/>`);
-      P.push(`<text x="24" y="${y0 + 16}" class="lane-label">zone ${esc(z)}</text>`);
+      // Top right of the lane, clear of the first node's injected-hazard label.
+      P.push(`<text x="${COL.agent + 80}" y="${y0 + 16}" class="lane-label" text-anchor="end" style="text-anchor:end">zone ${esc(z)}</text>`);
       const notes = [s.offline ? `OFFLINE: ${s.offline}` : "", this.truth && s.fault ? `FAULT (truth): ${s.fault}` : ""].filter(Boolean).join(" · ");
       if (notes) P.push(`<text x="24" y="${y0 + LANE_H - 8}" class="lane-alert">⚠ ${esc(notes)}</text>`);
     });
@@ -205,7 +206,8 @@ export class Topology {
         P.push(`<text x="${p.x}" y="${p.y + p.h / 2 + 14}" class="cold-down-t">▼ cold path DOWN: UNCHECKED</text>`);
       }
       const cf = canaryFail.get(k);
-      if (cf) P.push(`<text x="${p.x}" y="${p.y - p.h / 2 - 4}" class="cold-t">✕ canary ${esc([...new Set(cf)].join(","))}</text>`);
+      // Left of the node, clear of the injected-hazard label above it.
+      if (cf) P.push(`<text x="${p.x - p.w / 2 - 6}" y="${p.y + 4}" class="cold-t" style="text-anchor:end">✕ canary ${esc([...new Set(cf)].join(","))}</text>`);
       const conf = a && a.seen ? Math.min(255, a.minConf) : -1;
       const unchecked = !!a && a.unchecked && !a.hazards;
       const fill = conf >= 0 && !unchecked ? confColor(conf) : "";

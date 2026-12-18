@@ -2,11 +2,21 @@
 
 A plausibility filter for observability data: it attaches a confidence verdict to every telemetry sample so that controllers (automated, AI and human) can refuse to act on data that does not make sense. It automates STPA's ten sensor-metric hazards, starting with the OpenTelemetry Collector.
 
-Status: in development. See [docs/STATUS.md](docs/STATUS.md) for progress and handoff notes.
+**Status: feature complete.** Install it from the [v0.1.0 release](https://github.com/adrianco/plausibility/releases) on any OpenTelemetry-based system, such as a Kubernetes cluster ([below](#install-on-kubernetes-opentelemetry-collector)). Progress and handoff notes: [docs/STATUS.md](docs/STATUS.md).
 
-**[Live demo: basic simulation](https://adrianco.github.io/plausibility/)**: one filter, each hazard on its own, replayed from traces of the real Rust hot and cold path with ruVector's internal state at every step. Also: **[zone-failure retry storm](https://adrianco.github.io/plausibility/zone-failure-demo.html)** (simulated data, runs in the browser)
+## See it work
 
-Also: **[real incidents, replayed](https://adrianco.github.io/plausibility/incidents.html)**: ten public outages (Facebook, AWS, Datadog, Slack, Fastly, Google Cloud and Cloudflare) rebuilt in the simulator and run through every layer of the filter.
+**[What happens to monitoring when everything goes dark →](https://adrianco.github.io/plausibility/explainer.html)** A step-by-step tour of the Facebook backbone outage of October 2021, rebuilt in the simulator: what the monitoring shows, what an AI SRE agent tries to do about it, and what changes with the plausibility filter in place. Eighteen short steps, with a glossary for every term.
+
+[![Replay of the simulated Facebook 2021 outage at 16:40: every service in all three zones is missing, the canaries are silent, and the AI SRE agent's traffic shift is held](docs/images/replay-facebook-2021.jpg)](https://adrianco.github.io/plausibility/explainer.html)
+
+*Sixteen minutes into the replay. The network is down, so every service in all three zones has been flagged `MISSING` and its canary path `DEGRADATION`. The AI SRE agent, still seeing 99.9 % error rates, has tried to shift traffic away from all three zones at once. The control filter has held it (`‖ hold shift_traffic`) because the agent is acting on error rates that are 48 seconds old.*
+
+More to explore:
+
+- **[Ten real incidents, replayed](https://adrianco.github.io/plausibility/incidents.html)**: public outages from Facebook, AWS, Datadog, Slack, Fastly, Google Cloud and Cloudflare, rebuilt in the simulator and run through every layer of the filter. Each is a single page that runs offline in your browser.
+- **[Basic simulation](https://adrianco.github.io/plausibility/)**: one filter, each hazard on its own, replayed from traces of the real Rust hot and cold path, with ruVector's internal state at every step.
+- **[Zone-failure retry storm](https://adrianco.github.io/plausibility/zone-failure-demo.html)**: simulated data, runs in the browser.
 
 ## Install on Kubernetes (OpenTelemetry Collector)
 

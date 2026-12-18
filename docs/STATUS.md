@@ -1,8 +1,10 @@
 # Status and handoff
 
-10 December 2026 · written for moving development to a new machine after two host crashes; updated 11 December 2026 after milestones 5 to 8, and 12 December 2026 after the incident scenarios, cold-path false-positive work (ADR 19) and criterion 15 (spec revision 7, ADR 20)
+**Feature complete · 17 December 2026.** Milestones 0 to 8 are done to the acceptance criteria, with the caveats below. Release v0.1.0 packages it: Collector and cold-path images for amd64 and arm64 on GHCR, `otelcol-plausibility` and `plausibility-cold-grpc` binaries, and Kubernetes manifests and Helm values pinned to the version ([installation guide](../deploy/kubernetes/README.md), [ADR 21](adr/0021-kubernetes-packaging-and-release.md)). Ten public incidents are replayed through every layer ([incidents](https://adrianco.github.io/plausibility/incidents.html)), with a step-by-step [explainer](https://adrianco.github.io/plausibility/explainer.html). What remains is optional further work (below): more proofs, more incident features, and upstreaming to ruVector.
 
-Everything below is committed and pushed. `main` and `mission/plausibility` point at the same commit. Nothing was lost in the crashes: uncommitted agent work was recovered and committed, marked WIP where it was not verified.
+History: written 10 December 2026 for moving development to a new machine after two host crashes; updated 11 December 2026 after milestones 5 to 8, 12 December 2026 after the incident scenarios, cold-path false-positive work (ADR 19) and criterion 15 (spec revision 7, ADR 20), and 16 to 17 December 2026 after the canary fixes, the held-out incident set, Kubernetes packaging, the explainer and the filter-overhead display.
+
+Everything below is committed and pushed.
 
 ## Summary
 
@@ -161,9 +163,9 @@ Rules:
 - Wrap any long or unfamiliar heavy command in `scripts/memcap.sh <MB> ...`.
 - Budget for concurrent work on a 64 GB machine: at most 32 GB committed across all jobs, leaving the rest for the OS and apps.
 
-## Next steps
+## Further work
 
-Milestones 1 to 8 are done to the acceptance criteria with the caveats above. Remaining work, in rough priority:
+The product is feature complete; these are improvements, in rough priority:
 
 1. **Canary loss after a long gap** (found by the incident scenarios). Rule fixed 16 December 2026 (`canary.rs`, `degradation.rs`): a resume after a reported silence, or across a gap longer than the silence threshold, counts its lost numbers once; the resume clears the silence's outcomes and ends the path hold it armed; only a new failure arms or extends a path hold, and a full window of clean deliveries ends it. Also fixed: `silent` never fired for a canary that had not failed before (`now - i64::MIN` wrapped in release builds). Cold-path false positives, seeds 1 to 5: facebook-2021 6 532 to 53, aws-kinesis-2020 2 093 to 147; detection and false positives on the other four incidents and on nine golden scenarios (seeds 1 to 10) unchanged. These six are now tuning scenarios. Held-out set 2 (17 December 2026: fastly-2021, cloudflare-analytics-2023, gcp-network-2019, aws-us-east-1-2021; `docs/spec/incident-scenarios.md`): every detectable injection detected, cold-path false positives 0 to 5.2e-4, no clean control action held; residuals are the path hold outlasting the scorer's grace and log-series lag. Still to do: lost sequence numbers reported when a canary resumes after a silence it already reported, or after a long delay, flag the whole path for 8 intervals (facebook-2021, aws-kinesis-2020). Count such a resume once. Then write new held-out incident scenarios, since fixing this on the current six makes them tuning scenarios. More incidents worth modelling need small simulator features: GitHub 21 October 2018 (two primaries, split brain), Roblox October 2021 (monitoring that depends on the failing system).
 2. **Remaining cold-path false positives**: ~~lag `DEGRADATION` on log series~~ fixed 17 December 2026 (ADR 19 amendment: a 200 ms lag sigma floor for log series; golden false positives 414 to 279 over seeds 1 to 10, clean-run 59 to 0, detection unchanged). Path holds now end after 3 clean canaries (ADR 19 amendment; aws-kinesis-2020 147 to 15). Still open: per-series drift holds after a two-zone degradation (gcp-network-2019, 62); `MISSING` at a deploy announced at the moment it stops (a hot-path staleness deadline already armed); flags held a few seconds past the scorer's 3-interval grace after redundant-corruption injections. The simulated autoscaler did not act under the incidents' load surges, so acting on stale or misleading metrics (Kinesis, Slack) is untested.
