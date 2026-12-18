@@ -85,3 +85,23 @@ The first six are tuning scenarios now (the canary rule was fixed on them), so h
 | `cloudflare-analytics-2023` | Cloudflare control plane and analytics, 2 Nov 2023 | `degradation` (canaries, cold path) in the two minutes before the loss; `missing` on every series (hot path) for 15 minutes; `out_of_order` (hot path) in the backfill. No `ZEROED` or `COORDINATION`: the services are healthy and nothing arrives to judge | Silence from every series at once resembles `facebook-2021` without the fault: if the cold path infers zero from silence it raises `ZEROED` with no truth behind it. After the return, canaries resume after a reported silence (the case fixed on 16 December) and the backfill's held samples may look like lag degradation past the window |
 | `gcp-network-2019` | Google Cloud networking, 2 Jun 2019 | `degradation` on zones a and b (canaries and lag, cold path) for the 20 minutes; the real capacity loss in a and b not flagged; zone c clean | Two of three zones degrade together, so a peer median moves toward the degraded zones and zone c may look like the outlier (drift on zone c is a false positive). The capacity loss is true but coincides with the degradation, so value flags on a and b during the window score as detections of degradation, not as errors, and after it they are false positives |
 | `aws-us-east-1-2021` | AWS us-east-1, 7 Dec 2021 | `degradation` on zone a's path during the first five minutes; `delayed` on every zone-a series (hot path) for the 90 s late delivery; `MISSING` at the first gap inside the window | Closest to `aws-kinesis-2020`, a tuning scenario now, so a good result here is weaker evidence than on the other three. Backlog drain after a 90 s delay is longer than the 60 s fixed on Kinesis; the path-hold end rule (six clean canaries) should still clear it within about 30 s of on-time delivery. The slow dependency is real latency, not a telemetry fault, and should not be flagged |
+
+### Set 2 results, 17 December 2026 (held out, nothing tuned)
+
+Run after the expectations above were committed (`1288a1f`), at `b6a7d0f`: `plausibility-cold assess`, `plausibility-control assess` and `plausibility-model assess` (`--contracts contracts/sim`), seeds 1 to 5.
+
+| Scenario | Detection (with cold path) | Cold-path false positives (samples) | Control: clean actions held | Model: clean verdicts flagged |
+| --- | --- | --- | --- | --- |
+| fastly-2021 | too_rapid 27/27 | 246 (5.2e-4); hot path alone 15 | 0/240 | 29/255 (`model_mismatch`) |
+| cloudflare-analytics-2023 | degradation 5/5, missing 5/5, out_of_order 5/5 | 0 | none attempted | none |
+| gcp-network-2019 | degradation 10/10 | 62 (1.5e-4) | 0/10 | 0 |
+| aws-us-east-1-2021 | degradation 5/5, delayed 5/5, too_rapid 90/90 | 146 (3.0e-4) | none attempted | none |
+
+Every detectable injection was detected, as on the tuning set; the degradations needed the cold path (hot path alone 0 of 25). Against the expectations:
+
+- **cloudflare-analytics-2023**: no `ZEROED` from silence, no false positives. The risk named in advance (inferring zero from silence; canaries resuming after a reported silence) did not occur, which is evidence that the 16 December canary fix generalises.
+- **fastly-2021**: no cross-zone false positives from a change shared by every zone. 110 of seed 5's 120 false-positive samples are lag `DEGRADATION` on one log series (`api.log.error_5xx`, zone a) at the onset of the error flood: the known log-series lag case (STATUS next step 2), now seen on held-out data. The 29 model verdicts are `model_mismatch` on autoscaler actions whose effect did not follow: adding capacity did not reduce errors because the cause was a bug, not load. The model was in fact wrong, but truth does not label it, so it scores as false.
+- **gcp-network-2019** and **aws-us-east-1-2021**: path-level `DEGRADATION` held 20 to 30 s past the injection's end (seed 4 of gcp, seed 2 of aws: every zone-b or zone-a series in the minute after). The path hold ends after a full window of clean canaries (6 at 5 s, about 30 s) while the scorer's grace is 3 expected intervals (3 s for 1 s series); on aws the 90 s backlog is still draining when the window closes. The same residual as aws-kinesis-2020's 147.
+- **Rates**: 0 to 5.2e-4 per clean sample, against 6.6e-5 to 1.9e-2 for set 1 before the canary fix and 4.9e-5 to 4.0e-4 after it.
+
+Not changed in response: the path-hold length and log-series lag are left as they are here, so that these numbers stay held-out results. Any fix is checked on set 1 and the golden scenarios and needs a new held-out set to claim improvement.
