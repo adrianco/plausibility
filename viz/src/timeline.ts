@@ -110,20 +110,39 @@ export class Timeline {
     const axisTop = modelTop + modelH + gap;
     const coldInk = cssVar("--cold");
 
-    // Injection shading (ground truth).
+    // Injection shading (ground truth): injections with the same window share
+    // one band and one label; the band shades the value area only, with
+    // dashed edges through the confidence and flag rows, and labels that
+    // would collide move down a line.
     if (this.truth && s) {
+      const groups = new Map<string, { a: number; b: number; start: number; names: string[]; ids: number[] }>();
       for (const inj of this.store.injections) {
         if (!inj.series.includes(s.meta.idx) || inj.end_ns < t0 || inj.start_ns > t1) continue;
+        const key = `${inj.start_ns}:${inj.end_ns}`;
         const a = Math.max(LEFT, X(inj.start_ns)), b = Math.min(cw - RIGHT, X(Math.min(inj.end_ns, this.store.t)));
-        g.fillStyle = shade;
-        g.fillRect(a, TOP - 14, Math.max(2, b - a), axisTop - TOP + 14);
-        g.fillStyle = ink;
-        g.fillText(`◆ injected: ${inj.hazard}${inj.derived ? " (derived)" : ""}`, a + 3, TOP - 4);
-        const st = this.score?.perInjection.get(inj.id);
-        if (st?.detectedAt != null && st.detectedAt >= t0 && st.detectedAt <= t1) {
-          const x = X(st.detectedAt);
-          g.strokeStyle = ink; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(x, TOP); g.lineTo(x, axisTop); g.stroke(); g.setLineDash([]);
-          g.fillText(`▲ detected +${((st.detectedAt - inj.start_ns) / 1e6).toFixed(0)} ms`, x + 3, flagTop - 2);
+        const grp = groups.get(key) ?? { a, b, start: inj.start_ns, names: [], ids: [] };
+        grp.names.push(`${inj.hazard}${inj.derived ? " (derived)" : ""}`); grp.ids.push(inj.id);
+        groups.set(key, grp);
+      }
+      const labelEnds: number[] = [];
+      for (const grp of [...groups.values()].sort((p, q) => p.a - q.a)) {
+        const w = Math.max(2, grp.b - grp.a);
+        g.fillStyle = shade; g.fillRect(grp.a, TOP - 14, w, valH + 14);
+        g.strokeStyle = shade; g.lineWidth = 2; g.setLineDash([4, 4]);
+        for (const x of [grp.a, grp.a + w]) { g.beginPath(); g.moveTo(x, valTop + valH); g.lineTo(x, axisTop); g.stroke(); }
+        g.setLineDash([]); g.lineWidth = 1;
+        const label = `◆ injected: ${grp.names.join(", ")}`;
+        let row = 0;
+        while (labelEnds[row] !== undefined && labelEnds[row] > grp.a) row++;
+        labelEnds[row] = grp.a + 3 + g.measureText(label).width + 8;
+        g.fillStyle = ink; g.fillText(label, grp.a + 3, TOP - 4 + row * 13);
+        for (const id of grp.ids) {
+          const st = this.score?.perInjection.get(id);
+          if (st?.detectedAt != null && st.detectedAt >= t0 && st.detectedAt <= t1) {
+            const x = X(st.detectedAt);
+            g.strokeStyle = ink; g.setLineDash([3, 3]); g.beginPath(); g.moveTo(x, TOP); g.lineTo(x, axisTop); g.stroke(); g.setLineDash([]);
+            g.fillText(`▲ detected +${((st.detectedAt - grp.start) / 1e6).toFixed(0)} ms`, x + 3, flagTop - 2);
+          }
         }
       }
     }
@@ -217,7 +236,7 @@ export class Timeline {
           g.strokeRect(xa, ya, xb - xa, Math.max(2, yb - ya));
           break;
         }
-        case 3: g.fillText("✕ missing", xa - 3, valTop + valH - 4); g.fillRect(xa - 1, valTop + valH - 16, 2, 16); break;
+        case 3: g.fillRect(xa - 1, valTop + valH - 16, 2, 16); g.fillText("missing", xa + 4, valTop + valH - 4); break;
       }
       confSegs.push([xa, r[5]]);
       // Flag strip: hot-path flags solid, cold-path flags in the cold colour, half height.
