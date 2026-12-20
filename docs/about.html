@@ -37,6 +37,11 @@ Ten public outages where telemetry was lost, late, out of order or misleading (F
 A guided tour of the Facebook 2021 replay, section by section, and what the filter changes compared with the raw telemetry: dashboards that stay flat for five minutes, and an AI agent that would have shifted traffic away from every zone.
 </a>
 
+<a class="demo" href="kubernetes-explainer.html">
+<strong>Kubernetes and Karpenter, step by step →</strong><br>
+The same payment system as pods on a simulated cluster, scaled by the Horizontal Pod Autoscaler and Karpenter. Eight things go wrong (launch failures, a NodePool limit, a disruption budget broken, churn, two controllers fighting, stale metrics, a mislabelled node, and a spot interruption that is fine), each drawn from a recorded run, with what the filter makes of it.
+</a>
+
 <a class="demo" href="zone-failure-demo.html">
 <strong>Zone-failure retry storm demo →</strong><br>
 A simulated three-zone payment system loses a zone and triggers a retry storm. Watch the filter flag zeroed and too-rapid signals, shed load down the spike ladder while reporting what it suppressed, and score itself against ground truth. Self-contained; runs offline in the browser.

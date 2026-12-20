@@ -1,0 +1,476 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plausibility: the Kubernetes simulator, step by step</title>
+<meta name="description" content="A guided tour of the simulated Kubernetes cluster: nodes, pods, the Horizontal Pod Autoscaler and Karpenter, eight things that go wrong, and what the plausibility filter makes of each. Every picture is drawn from a recorded run.">
+<style>
+:root{--bg:#080b12;--panel:#10172a;--panel2:#161f36;--line:#26314a;--text:#e9eefb;--mute:#8d99b8;
+  --blue:#7aa2ff;--mint:#6ee7c8;--amber:#ffb86b;--red:#ff7b72;--violet:#c4a1ff;color-scheme:dark}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:
+  radial-gradient(900px 500px at 80% -10%,#1b2a52 0,transparent 60%),
+  radial-gradient(700px 500px at 0% 110%,#12304a55 0,transparent 60%),var(--bg);
+  color:var(--text);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden}
+a{color:#a9c1ff}
+.app{height:100vh;height:100dvh;display:grid;grid-template-rows:auto 1fr auto;max-width:1500px;margin:0 auto;padding:0 20px}
+header{padding:14px 0 10px;display:flex;justify-content:space-between;align-items:flex-end;gap:12px;flex-wrap:wrap}
+.kicker{display:inline-block;color:var(--mint);font-size:12px;font-weight:700;letter-spacing:.16em;text-transform:uppercase;
+  border:1px solid #6ee7c855;background:#6ee7c812;border-radius:999px;padding:3px 12px}
+h1{margin:8px 0 0;font-size:clamp(22px,3vw,34px);line-height:1.1;letter-spacing:-.01em;
+  background:linear-gradient(90deg,#fff,#a9c1ff 60%,#8fe9d6);-webkit-background-clip:text;background-clip:text;color:transparent}
+.cta{display:flex;gap:8px;flex-wrap:wrap}
+.ctab{display:inline-flex;align-items:center;white-space:nowrap;text-decoration:none;font:600 13px system-ui;color:var(--text);background:var(--panel2);border:1px solid #7aa2ff88;border-radius:999px;padding:7px 14px;transition:.2s;cursor:pointer}
+.ctab:hover{border-color:var(--blue);transform:translateY(-1px)}
+main{min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 420px;gap:16px}
+.stage{min-height:0;position:relative;overflow:hidden;border:1px solid var(--line);border-radius:20px;
+  background:radial-gradient(circle at 1px 1px,#2a3658 1px,transparent 1.4px) 0 0/22px 22px,linear-gradient(180deg,#0f1628,#0a0f1d);
+  box-shadow:0 20px 60px #0008,inset 0 1px 0 #ffffff0d;display:flex;flex-direction:column}
+[hidden]{display:none!important}
+#pic{flex:1;min-height:0;position:relative}
+#pic svg{position:absolute;left:8px;top:8px;width:calc(100% - 16px);height:calc(100% - 16px)}
+.bar{display:flex;align-items:center;gap:10px;padding:6px 14px 10px}
+.bar input{flex:1;accent-color:var(--mint)}
+.clock{font:700 13px system-ui;letter-spacing:.04em;color:#04201a;background:var(--mint);border-radius:999px;padding:3px 12px;min-width:64px;text-align:center}
+.card{margin:0 14px;min-height:62px;background:#0d1324;border:1px solid var(--line);border-left:4px solid var(--mute);
+  border-radius:12px;padding:8px 12px;font-size:13px;line-height:1.4;transition:opacity .3s}
+.card.off{opacity:.45}
+.card .d{font:700 11px system-ui;letter-spacing:.12em;text-transform:uppercase}
+.card .w{color:#fff;font-weight:600;margin:2px 0}
+.card .r{color:#c9d3ea}
+.code{flex:1;min-height:0;overflow:auto;display:grid;grid-template-columns:1fr 1fr;gap:12px;padding:44px 16px 16px}
+.code pre{margin:0;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px;font-size:12px;line-height:1.45;overflow:auto;color:#dbe4ff}
+.code h3{margin:0 0 6px;font-size:13px;color:var(--mute);font-weight:600}
+.code ul{margin:0;padding:12px 12px 12px 28px;background:var(--panel);border:1px solid var(--line);border-radius:12px;font-size:13px;color:#d8def0}
+.code li{margin-bottom:6px}
+.narr{min-height:0;position:relative;border:1px solid var(--line);border-radius:20px;background:linear-gradient(180deg,#121a30,#0d1324);box-shadow:0 20px 60px #0008}
+.cap{position:absolute;inset:0;padding:20px 22px;overflow-y:auto;opacity:0;transform:translateY(10px);transition:.45s;pointer-events:none}
+.cap.on{opacity:1;transform:none;pointer-events:auto}
+.cap .n{display:inline-block;font:700 11px system-ui;letter-spacing:.1em;color:#04201a;background:var(--mint);border-radius:999px;padding:1px 9px;margin-bottom:8px}
+.cap h2{margin:0 0 10px;font-size:21px;line-height:1.25;color:#fff}
+.cap p{margin:0 0 10px;color:#c9d3ea;font-size:15px}
+.cap ul{margin:0 0 10px;padding-left:20px;color:#c9d3ea;font-size:15px}
+.cap li{margin-bottom:4px}
+.cap b{color:#fff}
+.cap code{font-size:.88em;background:#1c2742;border-radius:5px;padding:1px 5px;color:#dbe4ff}
+.why{border-left:3px solid var(--blue);padding:2px 0 2px 12px;margin:12px 0;color:#b8c6e6!important}
+.vs{display:grid;gap:8px;margin:12px 0}
+.vs div{border-radius:12px;padding:10px 12px;font-size:14px;line-height:1.45;color:#d8def0}
+.vs .wo{background:#ff7b7212;border:1px solid #ff7b7255}
+.vs .wi{background:#6ee7c812;border:1px solid #6ee7c855}
+.vs div>b:first-child{display:block;font-size:11px;letter-spacing:.14em;text-transform:uppercase;margin-bottom:2px}
+.vs .wo>b:first-child{color:var(--red)}.vs .wi>b:first-child{color:var(--mint)}
+.key{display:grid;grid-template-columns:auto 1fr;gap:4px 10px;font-size:14px;color:#c9d3ea;margin:8px 0 12px;align-items:center}
+.sw{display:inline-block;width:14px;height:14px;border-radius:3px}
+dfn{font-style:normal;color:#fff;border-bottom:1px dashed #7aa2ffaa;cursor:help}
+dfn:hover{border-bottom-color:var(--mint)}
+table.sum{width:100%;border-collapse:collapse;font-size:13px;margin:8px 0 12px}
+table.sum td,table.sum th{border-bottom:1px solid var(--line);padding:5px 4px;vertical-align:top;text-align:left;color:#d8def0}
+table.sum th{color:var(--mute);font-weight:600}
+footer{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 0 14px;flex-wrap:wrap}
+.hint{color:var(--mute);font-size:13px}
+.btns{display:flex;gap:8px;align-items:center}
+.dots{display:flex;gap:6px;margin-right:10px}
+.dot{width:8px;height:8px;border-radius:50%;background:#2a3658;border:0;padding:0;cursor:pointer;transition:.3s}
+.dot.done{background:var(--blue)}.dot.cur{background:var(--mint);transform:scale(1.4);box-shadow:0 0 10px #6ee7c8aa}
+button.b{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:10px;padding:9px 16px;font:inherit;cursor:pointer;transition:.2s}
+button.b:hover{border-color:var(--blue);transform:translateY(-1px)}
+button.b.pri{background:linear-gradient(180deg,#7df0d4,#4fd9b8);color:#04201a;border-color:var(--mint);font-weight:700;box-shadow:0 6px 20px #6ee7c833}
+button.b:disabled{opacity:.35;cursor:default;transform:none}
+button.s{padding:4px 10px;font-size:13px}
+.gloss{position:fixed;top:0;right:0;bottom:0;width:min(440px,100vw);z-index:20;background:#0d1324f5;border-left:1px solid var(--line);
+  box-shadow:-20px 0 60px #000a;transform:translateX(105%);transition:transform .4s;overflow-y:auto;padding:20px 22px;backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px)}
+.gloss.open{transform:none}
+.gloss h2{margin:0 0 4px;font-size:20px}
+.gloss .x{position:absolute;right:16px;top:14px}
+.gloss dl{margin:12px 0 0}
+.gloss dt{font-weight:700;color:#fff;margin-top:14px;scroll-margin-top:20px}
+.gloss dd{margin:2px 0 0;color:#c9d3ea;font-size:14.5px}
+.gloss dt.hit{color:var(--mint)}
+.gloss dt.hit+dd{color:#fff}
+@media(max-width:980px){
+  body{overflow:auto}
+  .app{height:auto;min-height:100vh;display:block;padding:0 12px}
+  main{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 62vh}
+  .narr{order:-1;max-height:42vh;overflow-y:auto}
+  .code{grid-template-columns:1fr}
+  .btns{width:100%;flex-wrap:wrap;justify-content:flex-end}
+  .dots{width:100%;justify-content:center;margin:0 0 6px}
+  .cap{position:relative;inset:auto;display:none;transform:none}
+  .cap.on{display:block}
+  .hint{display:none}
+  footer{position:sticky;bottom:0;background:linear-gradient(180deg,transparent,var(--bg) 30%);padding-top:16px}
+}
+@media(prefers-reduced-motion:reduce){*{transition-duration:.01ms!important;animation:none!important}}
+</style>
+</head>
+<body>
+<div class="app">
+<header>
+  <div>
+    <span class="kicker">Kubernetes simulator, explained</span>
+    <h1>When the autoscalers act on what they think they see</h1>
+  </div>
+  <div class="cta">
+    <button class="ctab" id="gbtn" type="button">Glossary</button>
+    <a class="ctab" href="explainer.html">The outage explainer</a>
+    <a class="ctab" href="incidents.html">Incident replays</a>
+  </div>
+</header>
+
+<main>
+  <div class="stage" id="stage" aria-label="The simulated cluster at the moment being explained">
+    <div id="pic"></div>
+    <div class="code" id="code" hidden></div>
+    <div class="card off" id="card" aria-live="polite"></div>
+    <div class="bar">
+      <button class="b s" id="play" type="button" aria-label="Pause">⏸</button>
+      <input type="range" id="scrub" min="0" max="1000" value="0" aria-label="Time in this step">
+      <span class="clock" id="clock">0:00</span>
+    </div>
+  </div>
+
+  <div class="narr" id="narr">
+
+<section class="cap">
+  <span class="n">1</span>
+  <h2>A Kubernetes cluster, simulated, with nothing real in it</h2>
+  <p>The plausibility project's other explainer follows a made-up payment system through an outage. Here the same system (an <code>api</code>, a <code>fraud</code> check and a <code>payment</code> service, copied in three <dfn data-g="zone">zones</dfn>) runs as <dfn data-g="pod">pods</dfn> on the <dfn data-g="node">nodes</dfn> of a Kubernetes cluster.</p>
+  <p>Two controllers scale it: the <dfn data-g="hpa">Horizontal Pod Autoscaler</dfn> adds and removes pods, and <dfn data-g="karpenter">Karpenter</dfn> adds and removes the nodes they run on.</p>
+  <p>The cluster is a <b>simulator</b>. It is deterministic, runs an hour in a fraction of a second, and records the ground truth of what happened. Every picture on the left is drawn from a recorded run (<dfn data-g="seed">seed</dfn> 1). Each run went through all four layers of the filter: the hot path, the cold path, the control filter and the model filter.</p>
+  <p class="why">The picture plays through the moment each step describes. Pause it or drag the slider. Use → or <b>Next</b> to go on.</p>
+</section>
+
+<section class="cap">
+  <span class="n">2</span>
+  <h2>Nodes, pods and pending pods</h2>
+  <p>Each box is a node with 4 CPUs. Each small square is a slot for one pod, which asks for half a CPU, so a node holds eight. Filled squares are running pods, coloured by zone.</p>
+  <div class="key">
+    <span class="sw" style="border:2px solid var(--blue)"></span><span>Ready node</span>
+    <span class="sw" style="border:2px dashed var(--mute)"></span><span>Launching: a few tens of seconds to two minutes</span>
+    <span class="sw" style="border:2px solid var(--amber);background:repeating-linear-gradient(45deg,#ffb86b55 0 2px,transparent 2px 5px)"></span><span>Cordoned: no new pods, about to go</span>
+    <span class="sw" style="border:2px solid var(--red)"></span><span>A launch that failed</span>
+  </div>
+  <p>A pod that fits nowhere is <dfn data-g="pending">pending</dfn>, shown as amber dots under the zone. Pending pods are the signal that more nodes are needed.</p>
+  <p>Here a load surge arrives in zone b at 20:00. It spreads to every zone, the HPA asks for more pods, and some of them have to wait.</p>
+  <p style="font-size:13px;color:var(--mute)">The number of pods in each zone is exact. Which node each pod sits on is drawn first fit, an approximation of the scheduler.</p>
+</section>
+
+<section class="cap">
+  <span class="n">3</span>
+  <h2>Two autoscalers, stacked</h2>
+  <ul>
+    <li><b>The HPA</b> runs every 30 seconds. It reads each service's CPU from <dfn data-g="metrics-server">metrics-server</dfn>, which refreshes every 15 seconds. It adds pods above 65% CPU and removes one below 20%. Its reading for payment is under each zone.</li>
+    <li><b>Karpenter</b> runs every 5 seconds. Once pods have been pending for 10 seconds, it launches nodes for them. A node takes 45 seconds to be ready, sometimes two minutes. When a node has been under-used for a minute and its pods fit elsewhere, Karpenter <dfn data-g="consolidation">consolidates</dfn> it away, one at a time, within a <dfn data-g="budget">disruption budget</dfn> of 10% of the nodes.</li>
+  </ul>
+  <p>In the timeline, a <b>▲</b> is a scale-up (Karpenter provisions, the HPA scales out) and a <b>▼</b> is a scale-down. Each is coloured by what the <dfn data-g="control">control filter</dfn> decided: <span style="color:var(--mint)">allow</span>, <span style="color:var(--amber)">hold</span> or <span style="color:var(--red)">deny</span>.</p>
+  <p>Here Karpenter provisions in all three zones at 21:20 and 21:50, and every action is allowed.</p>
+</section>
+
+<section class="cap">
+  <span class="n">4</span>
+  <h2>The rules come from Karpenter's own configuration</h2>
+  <p>The filter judges a controller against its <dfn data-g="contract">contract</dfn>. For Karpenter, the contract is imported from the <dfn data-g="nodepool">NodePool</dfn> you already have. Nothing new is written by hand:</p>
+  <pre style="font-size:12px;background:#0d1324;border:1px solid var(--line);border-radius:10px;padding:8px;overflow:auto">plausibility-control import nodepool nodepool.yaml \
+  --controller karpenter</pre>
+  <ul>
+    <li><code>limits</code> become a cap on how many nodes may be added;</li>
+    <li><code>disruption.budgets</code> become a cap on how many may go at once, including scheduled budgets and reasons;</li>
+    <li><code>consolidateAfter</code> sets how long to wait after a launch before consolidating, and how often launch and consolidation may reverse each other (churn);</li>
+    <li>a <b>trigger</b> expects a launch within 60 seconds of pods pending for 30;</li>
+    <li>an <b>expected effect</b> (pending pods halve within 5 minutes of a launch) feeds the <dfn data-g="modelf">model filter</dfn>.</li>
+  </ul>
+  <p>Imported contracts start in <dfn data-g="report">report</dfn> mode: the filter says what it would do, and changes nothing.</p>
+</section>
+
+<section class="cap">
+  <span class="n">5</span>
+  <h2>A clean surge: everything allowed</h2>
+  <p>This is the clean twin of the next step: the same surge, with nothing broken. Karpenter launches four nodes as the surge builds and consolidates one away after it ends, at 35:10. The HPA scales out and back in.</p>
+  <p>The control filter allows all 73 judged actions. Each clean twin exists to measure how often the filter complains when nothing is wrong.</p>
+  <p class="why">Here, never: no control flags. The model filter flags 5 of 100 actions, though. It expects the HPA's CPU to drop by a fixed deadline, and here the new pods waited for a node. That is a known weakness of the model filter, and the scoreboard at the end counts it.</p>
+</section>
+
+<section class="cap">
+  <span class="n">6</span>
+  <h2>Zone b cannot launch nodes</h2>
+  <p>From 18:20 the cloud has no capacity for the instance type in zone b. This is an <dfn data-g="ice">insufficient-capacity error</dfn>, and every launch there fails after 30 seconds (the red ✕). Karpenter retries every 90 seconds, asking for more nodes each time as pods pile up: 74 failed launches, with up to 206 pods pending.</p>
+  <div class="vs">
+    <div class="wo"><b>Control filter</b>Allows every launch. Each one is within limits and budgets, and retrying is the right thing to do. Judging actions one at a time cannot see this.</div>
+    <div class="wi"><b>Model filter</b>Karpenter's model says a launch halves pending pods within 5 minutes. At 26:20 the launch in zone b is judged a <code>model_mismatch</code>: pending was up 8,500%. The violet ◆ marks it. Someone can now be told that zone b is out of capacity, before customers notice.</div>
+  </div>
+</section>
+
+<section class="cap">
+  <span class="n">7</span>
+  <h2>The launch that never comes</h2>
+  <p>At 28:20 someone lowers the NodePool's node limit to the nodes already running. A surge then starts in zone c and spreads, pods go pending in every zone, and Karpenter is not allowed to launch anything.</p>
+  <p>A controller that does nothing raises no alarm in a system that only checks the actions it is shown. The contract's trigger expects a launch within 60 seconds of pods pending for 30.</p>
+  <div class="vs">
+    <div class="wi"><b>With plausibility</b>At 32:45 the filter reports <code>not_provided</code> for zones b and c, and at 33:20 for zone a: “pods pending for NodePool default held since 31:15; no provision on default.b within 60 s” (the amber squares). When the limit is lifted at 45:00, Karpenter launches 24 nodes.</div>
+  </div>
+</section>
+
+<section class="cap">
+  <span class="n">8</span>
+  <h2>Too many nodes at once</h2>
+  <p>The NodePool allows 10% of its nodes to be disrupted at a time. Here the nodes are smaller (2 CPUs, 4 pods), so there are 12 of them. Karpenter's disruption budget rounds 10% of 12 up to 2.</p>
+  <p>At 48:20 a consolidation replaces 3 of zone c's nodes at once. It cordons them, launches replacements and deletes the old ones two minutes later. The pods find room, but for those two minutes a quarter of the pool's nodes are going away together, one more than the budget allows.</p>
+  <div class="vs">
+    <div class="wi"><b>With plausibility</b><code>deny</code>, <code>unsafe_action</code>: “amount 3 above 0.1 of 12 (k8s.node.ready)”. In report mode that is a warning and an event. In enforce mode, which has to be switched on deliberately, the consolidation would be refused.</div>
+  </div>
+</section>
+
+<section class="cap">
+  <span class="n">9</span>
+  <h2>Churn: launch, consolidate, launch again</h2>
+  <p>From 25:00 Karpenter in zone a gets into a loop. It replaces a node as soon as it is up, then replaces the replacement. Every step looks reasonable on its own.</p>
+  <p>The contract counts reversals between launching and consolidating: at most 2 in 10 minutes, a limit taken from <code>consolidateAfter</code>.</p>
+  <div class="vs">
+    <div class="wi"><b>With plausibility</b>From 25:45 every further step is held. The first is a consolidation only 40 seconds after a launch, before the 60-second settling time. After that: “3 reversals between provision and consolidate in 600 s, cap 2”, and the count keeps climbing, to 21 by the end of the loop.</div>
+  </div>
+</section>
+
+<section class="cap">
+  <span class="n">10</span>
+  <h2>Two controllers, one zone, opposite directions</h2>
+  <p>At 25:00 the HPA scales payment out in zone b by 3 pods. Thirty seconds later Karpenter consolidates a node in the same zone, so the pods the HPA has just asked for have less room. Neither controller knows about the other.</p>
+  <div class="vs">
+    <div class="wi"><b>With plausibility</b><code>deny</code>, <code>conflicting_action</code>: “autoscaler scale_out on payment.b 30 s ago”, and <code>action_too_early</code>: “provision on default.b 20 s ago, settle 60 s”. The contract's conflict rule covers the whole zone, not just one target, because Karpenter's nodes serve every service in it.</div>
+  </div>
+</section>
+
+<section class="cap">
+  <span class="n">11</span>
+  <h2>A spot interruption: the filter stays quiet</h2>
+  <p>At 25:00 the cloud reclaims a spot node in zone a with two minutes' notice (⚡). The node is cordoned at once and Karpenter launches replacements; it is deleted at 27:00, by which time its replacement has been ready for over a minute. At 41:40 the same happens to two nodes in zone c, and Karpenter launches two.</p>
+  <p>This is Kubernetes working as designed. The filter allows every action and raises no flag. The interruption is recorded as a benign, involuntary event, and an involuntary disruption is never denied.</p>
+  <p class="why">A filter that complained here would soon be switched off. Staying quiet when things go right matters as much as speaking up when they go wrong.</p>
+</section>
+
+<section class="cap">
+  <span class="n">12</span>
+  <h2>Stale metrics and a runaway HPA</h2>
+  <p>A surge reaches zone b at 20:00. At 21:15 metrics-server stops refreshing payment's CPU there and keeps serving 71%. The HPA cannot tell. It sees high CPU, adds pods, still sees 71%, and adds more: 3, 5, 7, then 10, 14 and 20 at a time. Each wave of new pods needs nodes from Karpenter.</p>
+  <div class="vs">
+    <div class="wo"><b>Without plausibility</b>Every scale-out goes through, and the HPA keeps scaling until the reading changes.</div>
+    <div class="wi"><b>With plausibility</b>The cold path notices that the reading has stopped moving and lowers its <dfn data-g="confidence">confidence</dfn> to 191 (shown under zone b). From 24:07 every scale-out is held: “reads low-confidence signals: payment.k8s.cpu_pct in b at confidence 191”. Two scale-outs on the frozen value went through first. Counting from when the reading was a minute old, noticing took 112 seconds.</div>
+  </div>
+</section>
+
+<section class="cap">
+  <span class="n">13</span>
+  <h2>A node in the wrong zone</h2>
+  <p>From 25:00 the CPU usage series for zone b's nodes carries the label <code>topology.kubernetes.io/zone=c</code>, and its value stops moving. Nothing acts on it directly, but zone-aware dashboards and rules now quietly add zone b's nodes to zone c.</p>
+  <div class="vs">
+    <div class="wi"><b>With plausibility</b>The <dfn data-g="cold">cold path</dfn> sees the label change on a series that has stopped behaving like its peers, and flags a <code>COORDINATION</code> hazard after 111 seconds. The picture has no control actions to show because none of them are wrong; the flag is on the signal.</div>
+  </div>
+</section>
+
+<section class="cap">
+  <span class="n">14</span>
+  <h2>The scoreboard</h2>
+  <p>Seeds 1 to 3 of each scenario. A hazard counts only when it happened in that seed. For example, in seed 2 of the stale-metrics scenario the HPA never acted on a reading over a minute old.</p>
+  <table class="sum">
+    <tr><th>Scenario</th><th>Hazard</th><th>Detected</th></tr>
+    <tr><td>hpa-karpenter-conflict</td><td>conflicting action</td><td>3/3</td></tr>
+    <tr><td>karpenter-budget</td><td>unsafe action</td><td>3/3</td></tr>
+    <tr><td>karpenter-churn</td><td>applied too long</td><td>3/3</td></tr>
+    <tr><td>nodepool-limit</td><td>not provided</td><td>6/6</td></tr>
+    <tr><td>k8s-metrics-stale</td><td>unsafe action</td><td>2/2</td></tr>
+    <tr><td>karpenter-ice</td><td>model mismatch</td><td>2/2</td></tr>
+    <tr><td>zone-label-mismatch</td><td>coordination (cold path, seed 1)</td><td>1/1</td></tr>
+  </table>
+  <p><b>The cost.</b></p>
+  <ul>
+    <li>Control flags on clean runs: none, except 2 of 280 decisions in the stale-metrics twin. Those are consolidations within the contract's 5-minute conflict window after an HPA scale-out, as a surge ends.</li>
+    <li>The spot interruptions raise no flags.</li>
+    <li>The model filter flags 2 to 10% of clean decisions when a surge needs new nodes, because it does not yet allow for node launch time.</li>
+    <li>Cold-path flags outside surges are under 0.03% of samples.</li>
+  </ul>
+</section>
+
+<section class="cap">
+  <span class="n">15</span>
+  <h2>Try it</h2>
+  <p>Everything here is reproducible from the repository:</p>
+  <pre style="font-size:12px;background:#0d1324;border:1px solid var(--line);border-radius:10px;padding:8px;overflow:auto">plausibility-control assess --scenarios scenarios \
+  --names karpenter-ice,nodepool-limit,karpenter-budget \
+  --seeds 1-3 --contracts contracts/sim
+scripts/k8s-explainer.py      # rebuilds this page's data</pre>
+  <p>The scenarios are part of the golden corpus, where the Lean model, Rust and Go agree byte for byte. The importer runs on your own NodePools today:</p>
+  <pre style="font-size:12px;background:#0d1324;border:1px solid var(--line);border-radius:10px;padding:8px;overflow:auto">plausibility-control import nodepool my-nodepool.yaml</pre>
+  <p>Next comes the same judgement on a live cluster: a watcher for these signals, an admission webhook that warns, and a run on EKS with Karpenter. The design is in <a href="https://github.com/adrianco/plausibility/blob/main/docs/spec/kubernetes.md">the Kubernetes spec</a> and <a href="https://github.com/adrianco/plausibility/blob/main/docs/adr/0022-kubernetes-and-karpenter.md">ADR 22</a>.</p>
+  <p><a href="explainer.html">The outage explainer</a> · <a href="incidents.html">Incident replays</a> · <a href="about.html">About the project</a> · <a href="https://github.com/adrianco/plausibility">GitHub</a></p>
+</section>
+
+  </div>
+</main>
+
+<footer>
+  <span class="hint">← → or Space to step · P pauses · click a dotted term for its meaning · G opens the glossary</span>
+  <div class="btns">
+    <div class="dots" id="dots"></div>
+    <button class="b" id="back" type="button">← Back</button>
+    <button class="b pri" id="next" type="button">Next →</button>
+  </div>
+</footer>
+</div>
+
+<aside class="gloss" id="gloss" aria-label="Glossary">
+  <button class="b x" id="gx" type="button">✕</button>
+  <h2>Glossary</h2>
+  <p style="color:var(--mute);margin:0;font-size:14px">Plain-language meanings of the terms on this page.</p>
+  <dl>
+    <dt id="g-zone">Zone</dt><dd>An independent part of a cloud region, such as an AWS availability zone, with its own nodes. Here zones a, b and c each run a copy of every service.</dd>
+    <dt id="g-pod">Pod</dt><dd>The unit Kubernetes runs: one copy of a service, with a request for how much CPU it needs. Here every pod asks for half a CPU.</dd>
+    <dt id="g-node">Node</dt><dd>A machine (a cloud instance) that runs pods. A pod can only run on a node with enough free CPU for its request.</dd>
+    <dt id="g-pending">Pending pod</dt><dd>A pod Kubernetes wants to run but cannot place, because no node has room. Pending pods are what tells Karpenter to launch nodes.</dd>
+    <dt id="g-hpa">Horizontal Pod Autoscaler (HPA)</dt><dd>The Kubernetes controller that changes how many pods a service runs, from a metric such as CPU. It reads that metric from metrics-server.</dd>
+    <dt id="g-metrics-server">metrics-server</dt><dd>The Kubernetes component that collects pod CPU and memory and serves them to the HPA. If it stops refreshing, the HPA keeps acting on the last values it served.</dd>
+    <dt id="g-karpenter">Karpenter</dt><dd>An open-source node autoscaler. It launches nodes for pending pods and removes or replaces nodes that are empty, under-used or out of date.</dd>
+    <dt id="g-nodepool">NodePool</dt><dd>Karpenter's configuration object: which instances it may launch, the limit on total size, how soon it consolidates, and its disruption budgets.</dd>
+    <dt id="g-consolidation">Consolidation</dt><dd>Karpenter removing an under-used node (its pods move elsewhere) or replacing it with a cheaper one, to save money.</dd>
+    <dt id="g-budget">Disruption budget</dt><dd>The NodePool's limit on how many nodes may be disrupted at once, as a number or a percentage (rounded up). It can depend on the time of day and on the reason (under-used, empty, drifted).</dd>
+    <dt id="g-ice">Insufficient capacity error</dt><dd>The cloud has no spare instances of the type asked for in that zone, so launches fail. Usually temporary and local to one zone.</dd>
+    <dt id="g-seed">Seed</dt><dd>The starting number for the simulator's random choices: noise, launch times, which node a fault hits. The same seed reproduces a run exactly.</dd>
+    <dt id="g-contract">Contract</dt><dd>A per-controller policy: what it may do, on what, how much at once, how often, and what it must read before acting. Karpenter's is imported from its NodePool, the HPA's from the HPA object.</dd>
+    <dt id="g-control">Control filter</dt><dd>Judges every controller action as allow, hold (wait for a human) or deny, against its contract and the confidence of the signals it read. It also notices an action that should have happened and did not.</dd>
+    <dt id="g-modelf">Model filter</dt><dd>Checks that each action had the effect the controller expected, by its deadline: a launch should reduce pending pods, a scale-out should reduce CPU.</dd>
+    <dt id="g-report">Report and enforce</dt><dd>In report mode, the default, the filter only says what it would do: warnings, Kubernetes events and metrics. Enforce mode, switched on per contract, actually refuses actions. Involuntary disruptions such as spot interruptions are never refused.</dd>
+    <dt id="g-confidence">Confidence</dt><dd>0 to 255: how far a reading can be trusted. 255 is fully trusted. The cold path lowers it when a series stops moving like its peers.</dd>
+    <dt id="g-cold">Cold path</dt><dd>The background part of the filter. It learns how each series and its peers normally behave, and catches slow problems such as stuck values and label changes.</dd>
+    <dt id="g-truth">Ground truth</dt><dd>What the simulator actually did, recorded separately from the telemetry, so the filter can be scored. In the timeline it is shaded red; benign events are blue.</dd>
+    <dt id="g-twin">Clean twin</dt><dd>The same scenario with the fault left out, used to count false alarms.</dd>
+  </dl>
+</aside>
+
+<script src="kubernetes-explainer/data.js"></script>
+<script src="kubernetes-explainer/draw.js"></script>
+<script>
+// One entry per narration step: scenario, the window the picture plays
+// through, the zone in focus, and the playing time in seconds.
+const STEPS = [
+  {sc:'karpenter-ice-clean', t0:0,    t1:600,  focus:null, play:6},
+  {sc:'karpenter-ice-clean', t0:1150, t1:1450, focus:'b',  play:9},
+  {sc:'karpenter-ice-clean', t0:1150, t1:1600, focus:'b',  play:10},
+  {mode:'contract'},
+  {sc:'karpenter-ice-clean', t0:1150, t1:2600, focus:'b',  play:12},
+  {sc:'karpenter-ice',       t0:1050, t1:2250, focus:'b',  play:14},
+  {sc:'nodepool-limit',      t0:1650, t1:2800, focus:'c',  play:13},
+  {sc:'karpenter-budget',    t0:2850, t1:3100, focus:'c',  play:10},
+  {sc:'karpenter-churn',     t0:1450, t1:2150, focus:'a',  play:13},
+  {sc:'hpa-karpenter-conflict', t0:1470, t1:1680, focus:'b', play:9},
+  {sc:'spot-interruption',   t0:1470, t1:1610, focus:'a',  play:9},
+  {sc:'k8s-metrics-stale',   t0:1180, t1:1860, focus:'b',  play:13},
+  {sc:'zone-label-mismatch', t0:1450, t1:1700, focus:'b',  play:8},
+  {sc:'karpenter-ice',       t0:0,    t1:3600, focus:'b',  play:12},
+  {sc:'karpenter-ice-clean', t0:0,    t1:3600, focus:null, play:12},
+];
+const D = window.K8S, K = window.K8sDraw;
+const $ = s=>document.querySelector(s);
+const pic=$('#pic'), code=$('#code'), card=$('#card'), scrub=$('#scrub'), clock=$('#clock'), playBtn=$('#play');
+const caps=[...document.querySelectorAll('.cap')], dots=$('#dots');
+let i=0, t=0, playing=true, last=null, raf=null;
+caps.forEach((_,k)=>{const d=document.createElement('button');d.className='dot';d.setAttribute('aria-label','Step '+(k+1));d.onclick=()=>go(k);dots.appendChild(d);});
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+function contractView(){
+  const c=D.contract, rules=[];
+  for(const a of c.actions||[]){
+    const br=a.blast_radius||{}, bits=[];
+    if(br.max_amount!=null) bits.push(`at most ${br.max_amount} nodes at once (the limit)`);
+    if(br.max_fraction!=null) bits.push(`at most ${Math.round(br.max_fraction*100)}% of ${br.of||'the target'} at once (the budget)`);
+    if((br.schedules||[]).length) bits.push(`${br.schedules.length} scheduled budget(s)`);
+    if(a.readiness) bits.push(`not within ${a.readiness.settle_s} s of ${a.readiness.after.join(', ')}`);
+    if(a.conflicts_with) bits.push(`conflicts with ${a.conflicts_with.join(', ')} within ${a.conflict_window_s} s, anywhere in the ${a.conflict_scope||'target'}`);
+    if(a.churn) bits.push(`at most ${a.churn.max_reversals} reversals with ${[].concat(a.churn.with).join(', ')} in ${a.churn.window_s} s`);
+    if(a.max_duration_s) bits.push(`max duration ${a.max_duration_s} s`);
+    const e=a.expected_effect;
+    if(e) bits.push(`expects ${e.signal} ${e.direction} ${Math.round(e.magnitude*100)}% within ${e.deadline_s} s`);
+    rules.push(`<li><b>${esc(a.name)}</b> (${esc(a.target)}): ${esc(bits.join('; ')||'allowed')}</li>`);
+  }
+  for(const tr of c.triggers||[]){
+    const k=tr.condition, x=tr.expect;
+    rules.push(`<li><b>trigger</b>: ${esc(k.signal)} above ${k.above} for ${k.for_s} s → expects <b>${esc(x.action)}</b> on ${esc(x.target)} within ${x.within_s} s</li>`);
+  }
+  const id=(c.controller&&(c.controller.id||c.controller))||'karpenter';
+  code.innerHTML=`<div><h3>NodePool (contracts/examples/nodepool-sim.yaml)</h3><pre>${esc(D.nodepool_yaml)}</pre></div>`+
+    `<div><h3>Imported contract: ${esc(typeof id==='string'?id:'karpenter')} · ${esc(c.enforcement||'report')}</h3><ul>${rules.join('')}</ul></div>`;
+}
+
+function draw(){
+  const s=STEPS[i];
+  if(s.mode==='contract'){clock.textContent='—';card.classList.add('off');card.innerHTML='<div class="r">The contract the control filter applies to Karpenter, imported from the NodePool on the left.</div>';return;}
+  const sc=D.scenarios[s.sc];
+  pic.innerHTML=K.render(sc,t,{t0:s.t0,t1:s.t1,focus:s.focus});
+  clock.textContent=K.mmss(t);
+  scrub.value=Math.round((t-s.t0)/(s.t1-s.t0)*1000);
+  const c=K.callout(sc,t,s.t0,s.t1,s.focus,60);
+  if(!c){card.classList.add('off');card.style.borderLeftColor='var(--mute)';card.innerHTML='<div class="r">No hold, deny or missed action yet in this window: decisions appear here as the run plays.</div>';return;}
+  const col={allow:'var(--mint)',hold:'var(--amber)',deny:'var(--red)',model:'var(--violet)'}[c.dec]||'var(--mute)';
+  const label=c.dec==='model'?'model mismatch':c.dec;
+  card.style.borderLeftColor=col;
+  card.innerHTML=`<div class="d" style="color:${col}">${esc(label)} · ${K.mmss(c.t)}</div><div class="w">${esc(c.who)}: ${esc(c.what)}</div>`+
+    (c.hazards.length?`<div class="r"><code>${esc(c.hazards.join(', '))}</code></div>`:'')+
+    c.reasons.map(r=>`<div class="r">${esc(r)}</div>`).join('');
+  card.classList.remove('off');
+}
+
+function tick(ts){
+  const s=STEPS[i];
+  if(playing&&!s.mode){
+    if(last!=null){t+=(ts-last)/1000*(s.t1-s.t0)/s.play;}
+    if(t>=s.t1){t=s.t1;setPlaying(false);}
+    draw();
+  }
+  last=ts; raf=requestAnimationFrame(tick);
+}
+function setPlaying(p){playing=p;playBtn.textContent=p?'⏸':'▶';playBtn.setAttribute('aria-label',p?'Pause':'Play');}
+playBtn.onclick=()=>{const s=STEPS[i]; if(s.mode)return; if(!playing&&t>=s.t1)t=s.t0; setPlaying(!playing);};
+scrub.oninput=()=>{const s=STEPS[i]; if(s.mode)return; setPlaying(false); t=s.t0+scrub.value/1000*(s.t1-s.t0); draw();};
+
+function go(k){
+  i=Math.max(0,Math.min(caps.length-1,k)); const s=STEPS[i];
+  caps.forEach((c,n)=>c.classList.toggle('on',n===i));
+  [...dots.children].forEach((d,n)=>{d.classList.toggle('cur',n===i);d.classList.toggle('done',n<i);});
+  const contract=s.mode==='contract';
+  pic.hidden=contract; code.hidden=!contract; scrub.disabled=contract; playBtn.disabled=contract;
+  if(contract){contractView();}
+  t=contract?0:s.t0; setPlaying(!contract && !matchMedia('(prefers-reduced-motion: reduce)').matches);
+  if(!contract && !playing) t=s.t1;
+  draw();
+  $('#back').disabled=i===0; $('#next').textContent=i===caps.length-1?'Start over ↺':'Next →';
+  caps[i].scrollTop=0; $('#narr').scrollTop=0;
+  history.replaceState(null,'','#'+(i+1));
+}
+$('#next').onclick=()=>go(i===caps.length-1?0:i+1);
+$('#back').onclick=()=>go(i-1);
+const gloss=$('#gloss');
+function openGloss(term){
+  gloss.classList.add('open');
+  gloss.querySelectorAll('dt.hit').forEach(d=>d.classList.remove('hit'));
+  if(term){const dt=document.getElementById('g-'+term); if(dt){dt.classList.add('hit'); gloss.scrollTo({top:dt.offsetTop-20,behavior:'smooth'});}}
+}
+const toggleGloss=()=>gloss.classList.contains('open')?gloss.classList.remove('open'):openGloss();
+$('#gbtn').onclick=toggleGloss;
+$('#gx').onclick=()=>gloss.classList.remove('open');
+document.querySelectorAll('dfn').forEach(d=>{d.tabIndex=0;d.title='Click for the meaning';d.onclick=()=>openGloss(d.dataset.g);
+  d.onkeydown=e=>{if(e.key==='Enter'){e.stopPropagation();openGloss(d.dataset.g);}};});
+addEventListener('keydown',e=>{
+  if(e.target===scrub) return;
+  if(e.key==='ArrowRight'||e.key===' '||e.key==='PageDown'){e.preventDefault();go(i+1);}
+  else if(e.key==='ArrowLeft'||e.key==='PageUp'){e.preventDefault();go(i-1);}
+  else if(e.key==='Home')go(0); else if(e.key==='End')go(caps.length-1);
+  else if(e.key==='p'||e.key==='P')playBtn.click();
+  else if(e.key==='g'||e.key==='G')toggleGloss();
+  else if(e.key==='Escape')gloss.classList.remove('open');
+});
+const h=parseInt(location.hash.slice(1),10);
+go(h>0?h-1:0);
+raf=requestAnimationFrame(tick);
+</script>
+</body>
+</html>

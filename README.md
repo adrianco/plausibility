@@ -12,6 +12,8 @@ A plausibility filter for observability data: it attaches a confidence verdict t
 
 *Sixteen minutes into the replay. The network is down, so every service in all three zones has been flagged `MISSING` and its canary path `DEGRADATION`. The AI SRE agent, still seeing 99.9 % error rates, has tried to shift traffic away from all three zones at once. The control filter has held it (`‖ hold shift_traffic`) because the agent is acting on error rates that are 48 seconds old.*
 
+**[When the autoscalers act on what they think they see →](https://adrianco.github.io/plausibility/kubernetes-explainer.html)** The Kubernetes simulator, step by step: pods and nodes scaled by the Horizontal Pod Autoscaler and Karpenter, eight things that go wrong, and what the filter makes of each, drawn from recorded runs.
+
 More to explore:
 
 - **[Ten real incidents, replayed](https://adrianco.github.io/plausibility/incidents.html)**: public outages from Facebook, AWS, Datadog, Slack, Fastly, Google Cloud and Cloudflare, rebuilt in the simulator and run through every layer of the filter. Each is a single page that runs offline in your browser.
