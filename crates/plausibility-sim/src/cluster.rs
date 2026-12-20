@@ -323,7 +323,15 @@ impl Cluster {
                 .filter(|n| n.zone == z && n.launching(t))
                 .count() as u32
                 * self.slots;
-            let need = pending.saturating_sub(incoming).div_ceil(self.slots);
+            // Free slots on Ready nodes that are staying can take pods too:
+            // without them a ready replacement would be launched again.
+            let free: u32 = self
+                .nodes
+                .iter()
+                .filter(|n| n.zone == z && n.ready(t) && !n.cordoned)
+                .map(|n| self.slots - n.used())
+                .sum();
+            let need = pending.saturating_sub(incoming + free).div_ceil(self.slots);
             let room = self.limit.saturating_sub(self.node_count());
             let count = need.min(room);
             if count == 0 {
