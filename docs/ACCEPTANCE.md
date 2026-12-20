@@ -68,3 +68,20 @@ Agreed 10 December 2026 for the mission "Build and optimize plausibility tooling
 35. Kani proofs that the Rust `observe()` cannot panic, overflow or index out of bounds.
 36. loom tests for the threshold swap and the sharded series map.
 37. An ADR choosing integer or fixed-point arithmetic for the hot path, so that verdicts are provable and bit-identical across languages.
+
+## K. Kubernetes and Karpenter (M9 to M14, ADR 22)
+
+Added 20 December 2026. Design in [spec/kubernetes.md](spec/kubernetes.md).
+
+38. Contract schema version 2: `enforcement` (report by default, per contract and per action) and `blast_radius.schedules`. Version 1 contracts stay valid and mean report.
+39. `plausibility-control serve`: a gRPC service with `Evaluate`, `RecordExecuted`, `PushSignals`, `Advance` and `ApplyContract`. Zones are discovered from signals, not hard-coded. The golden corpus is unchanged by the refactor.
+40. A Karpenter NodePool importer (`karpenter.sh/v1`): limits, disruption budgets with reasons and schedules, `consolidateAfter`, `expireAfter`, and the plan version from `karpenter.sh/nodepool-hash`. Tested on fixtures, including a NodePool with no limits and overlapping NodePools.
+41. Simulator capacity layer, opt-in by `[cluster]`: nodes, pod requests, scheduler, pending pods, a simulated Karpenter, and `hpa_reads = "telemetry"`. The existing 26 golden runs stay byte-identical (Lean = Rust = Go).
+42. The eight new scenarios in the spec, each with a clean twin, are added to the golden corpus. Each injected control or model hazard is detected, and the clean twins raise no control-hazard flags.
+43. `plausibility-kube` `watch` and `scrape` roles: the Kubernetes signals and Karpenter metrics in the spec, judged by `go/core`, with verdict metrics carrying the five labels. Topology for the cold path is derived from the object graph. Leader election with one standby.
+44. Admission webhook: report mode returns warnings, audit annotations and Events, and never denies; enforce mode (opt-in) denies; involuntary disruptions are always allowed. It fails open (`failurePolicy: Ignore`, control-service deadline) and this is tested with the control service stopped.
+45. Metrics adapter proxy for `custom.metrics.k8s.io` and `external.metrics.k8s.io`: passes through in report mode; `hold` returns an error for the flagged metric and `fallback` serves the last plausible value; it passes through with no verdict. Install saves and restores the existing APIService.
+46. Image `plausibility-kube` and `deploy/kubernetes/kube` (report overlay as default, adapter overlay), built by the release workflow.
+47. The kind end-to-end test covers the webhook (report and one enforce denial), Events, verdict metrics and the adapter proxy, with Karpenter CRDs installed and no Karpenter controller. It runs in CI.
+48. Fail-open and overhead: webhook p99 latency under 50 ms in the kind test; the adapter adds under 10 ms p99 to a metric read.
+49. EKS (owner's account, owner's go-ahead per session): experiments E0 to E6 from the spec run with Karpenter's AWS provider, results recorded in an ADR 22 amendment, and every session ends with the teardown check showing no tagged resources left.

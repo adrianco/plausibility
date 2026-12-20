@@ -324,6 +324,12 @@ The view reads a verdict event stream from the filter and the ground-truth strea
 6. **State memory and canaries.** Learned baselines, operator feedback, and synthetic canary signals for hazard 10.
 7. **Control contract and control filter.** Contract schema, simulated controllers that declare it, and a control filter built on ruVector's coherence gate and `mcp-gate`, in front of AI agent tool calls as the first choke point.
 8. **Model filter.** Expected-effect tracking and prediction error per controller, using action and outcome history.
+9. **Control service.** `plausibility-control serve` over gRPC; contract schema version 2 (report or enforce, scheduled blast radius); zones discovered, not fixed (ADR 22).
+10. **Karpenter in the simulator.** NodePool importer; opt-in capacity layer with nodes, pending pods and a simulated Karpenter; HPA reading judged telemetry; eight new scenarios.
+11. **Kubernetes signals.** `plausibility-kube` watch and scrape roles: cluster state, kube-state-metrics, kubelet, metrics-server and Karpenter metrics judged without an OpenTelemetry pipeline.
+12. **Admission webhook.** Scale changes and Karpenter NodeClaims as control-filter calls, report by default.
+13. **Metrics adapter.** A proxy in front of the custom and external metrics APIs, so HPA can hold on implausible metrics.
+14. **EKS.** The same on a real cluster with Karpenter's AWS provider, under fault injection.
 
 **Open questions**
 
