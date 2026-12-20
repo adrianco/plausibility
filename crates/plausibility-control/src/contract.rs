@@ -5,6 +5,21 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 pub const SCHEMA_VERSION: &str = "1.0";
+/// Schema version 2 (ADR 22): `enforcement`, `blast_radius.schedules`,
+/// `blast_radius.of`, `churn` and `conflict_scope`. Additive: a version 1
+/// contract is a valid version 2 contract that means `enforcement: report`.
+pub const SCHEMA_VERSION_2: &str = "2.0";
+
+/// What a verdict may do to the action it judges (ADR 22, decision 3).
+/// `report`: allow, and record warnings, Events and metrics. `enforce`: the
+/// contract's `low_confidence.policy` and the hazard checks decide.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Enforcement {
+    #[default]
+    Report,
+    Enforce,
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -20,6 +35,9 @@ pub struct Contract {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub triggers: Vec<Trigger>,
     pub low_confidence: LowConfidence,
+    /// Version 2: default enforcement for every action (absent: report).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enforcement: Option<Enforcement>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -124,6 +142,37 @@ pub struct ActionSpec {
     pub expected_effect: Option<Effect>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exercise: Option<Exercise>,
+    /// Version 2: whether `conflicts_with` and opposite directions are
+    /// matched on the same target only (default) or anywhere in the same zone
+    /// (an HPA scaling out while Karpenter consolidates nodes there).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_scope: Option<ConflictScope>,
+    /// Version 2: loops between this action and others by the same
+    /// controller on the same target (provision and consolidate churn).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub churn: Option<Churn>,
+    /// Version 2: overrides the contract's enforcement for this action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enforcement: Option<Enforcement>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ConflictScope {
+    #[default]
+    Target,
+    Zone,
+}
+
+/// Churn: more than `max_reversals` changes between this action and the
+/// actions in `with` (in time order, on one target, by this controller,
+/// this call included) within `window_s` is applied too long.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Churn {
+    pub with: Vec<String>,
+    pub max_reversals: u32,
+    pub window_s: f64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -133,6 +182,53 @@ pub struct BlastRadius {
     pub max_amount: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_fraction: Option<f64>,
+    /// Version 2: the series `max_fraction` is a fraction of, summed over
+    /// every zone (a pool-wide count such as `k8s.node.ready`). Absent: the
+    /// target's `{component}.instances` in its zone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<String>,
+    /// Version 2: time-varying limits (Karpenter budgets with `schedule`
+    /// and `duration`). While a schedule is in force its limits apply as
+    /// well as the ones above: the smallest of all wins.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schedules: Vec<BudgetSchedule>,
+}
+
+/// A limit in force for `duration_s` after each time the cron expression
+/// matches (five fields or a macro such as `@daily`, UTC).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BudgetSchedule {
+    pub cron: String,
+    pub duration_s: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_amount: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_fraction: Option<f64>,
+}
+
+impl BlastRadius {
+    /// The (max_amount, max_fraction) in force at wall-clock time
+    /// `wall_ns` (ns since 1970, UTC): the smallest of the base limits and
+    /// those of every schedule in force, as Karpenter applies the most
+    /// restrictive active budget.
+    pub fn limits_at(&self, wall_ns: i64) -> (Option<f64>, Option<f64>) {
+        let min = |a: Option<f64>, b: Option<f64>| match (a, b) {
+            (Some(x), Some(y)) => Some(x.min(y)),
+            (x, None) | (None, x) => x,
+        };
+        let (mut amount, mut fraction) = (self.max_amount, self.max_fraction);
+        for s in &self.schedules {
+            let Ok(c) = crate::cron::Cron::parse(&s.cron) else {
+                continue;
+            };
+            if c.in_force(wall_ns, (s.duration_s * 1e9) as i64) {
+                amount = min(amount, s.max_amount);
+                fraction = min(fraction, s.max_fraction);
+            }
+        }
+        (amount, fraction)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -229,10 +325,17 @@ impl Contract {
     /// Checks the schema cannot express (or that we want without a schema
     /// validator at run time).
     pub fn check(&self) -> Result<(), String> {
-        if !self.schema_version.starts_with("1.") {
+        let v2 = self.schema_version.starts_with("2.");
+        if !self.schema_version.starts_with("1.") && !v2 {
             return Err(format!(
-                "{}: schema_version {} is not 1.x",
+                "{}: schema_version {} is not 1.x or 2.x",
                 self.controller.id, self.schema_version
+            ));
+        }
+        if !v2 && self.uses_v2() {
+            return Err(format!(
+                "{}: enforcement, blast_radius.of, blast_radius.schedules, churn and conflict_scope need schema_version 2.x",
+                self.controller.id
             ));
         }
         for s in &self.signals {
@@ -250,8 +353,37 @@ impl Contract {
                 parse_date_days(&e.last_exercised)
                     .ok_or_else(|| format!("{}: bad date {}", a.name, e.last_exercised))?;
             }
+            for s in a.blast_radius.iter().flat_map(|b| &b.schedules) {
+                crate::cron::Cron::parse(&s.cron)
+                    .map_err(|e| format!("{}: schedule {:?}: {e}", a.name, s.cron))?;
+                if s.duration_s.is_nan() || s.duration_s <= 0.0 {
+                    return Err(format!("{}: schedule duration_s must be positive", a.name));
+                }
+            }
         }
         Ok(())
+    }
+
+    fn uses_v2(&self) -> bool {
+        self.enforcement.is_some()
+            || self.actions.iter().any(|a| {
+                a.enforcement.is_some()
+                    || a.churn.is_some()
+                    || a.conflict_scope.is_some()
+                    || a.blast_radius
+                        .as_ref()
+                        .is_some_and(|b| b.of.is_some() || !b.schedules.is_empty())
+            })
+    }
+
+    /// Enforcement for an action: the action's, else the contract's, else
+    /// report; never above `cap` (`plausibility-kube --max-enforcement`).
+    pub fn enforcement_for(&self, action: &ActionSpec, cap: Enforcement) -> Enforcement {
+        action
+            .enforcement
+            .or(self.enforcement)
+            .unwrap_or_default()
+            .min(cap)
     }
 }
 

@@ -9,16 +9,17 @@
   "properties": {
     "$schema": { "type": "string" },
     "schema_version": {
-      "description": "Version of this schema the contract follows. Major version changes are incompatible.",
+      "description": "Version of this schema the contract follows. Version 2 (ADR 22) is additive: it adds enforcement, blast_radius.of, blast_radius.schedules, churn and conflict_scope, and a version 1 contract means enforcement: report.",
       "type": "string",
-      "pattern": "^1\\.[0-9]+$"
+      "pattern": "^[12]\\.[0-9]+$"
     },
+    "enforcement": { "$ref": "#/$defs/enforcement", "description": "Version 2: default for every action. report (the default): verdicts become warnings, Events and metrics, and the action goes ahead. enforce: deny and hold take effect (ADR 22, decision 3)." },
     "source": {
       "description": "Where the contract came from: hand-written, or the importer and document it was derived from.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "kind": { "enum": ["hand-written", "kubernetes-hpa", "openslo", "simulator"] },
+        "kind": { "enum": ["hand-written", "kubernetes-hpa", "karpenter-nodepool", "openslo", "simulator"] },
         "document": { "type": "string" },
         "imported_at": { "type": "string" }
       },
@@ -89,8 +90,24 @@
       "then": { "required": ["fallback_action"], "properties": { "fallback_action": { "type": "string" } } }
     }
   },
+  "allOf": [
+    {
+      "description": "The version 2 fields need schema_version 2.x.",
+      "if": { "properties": { "schema_version": { "pattern": "^1\\." } } },
+      "then": {
+        "properties": {
+          "enforcement": false,
+          "actions": { "items": { "properties": {
+            "enforcement": false, "churn": false, "conflict_scope": false,
+            "blast_radius": { "properties": { "of": false, "schedules": false } }
+          } } }
+        }
+      }
+    }
+  ],
   "$defs": {
     "duration_s": { "type": "number", "exclusiveMinimum": 0 },
+    "enforcement": { "enum": ["report", "enforce"] },
     "action": {
       "type": "object",
       "additionalProperties": false,
@@ -104,7 +121,23 @@
           "additionalProperties": false,
           "properties": {
             "max_amount": { "type": "number", "minimum": 0 },
-            "max_fraction": { "type": "number", "minimum": 0, "maximum": 1, "description": "Of the target's current instances." }
+            "max_fraction": { "type": "number", "minimum": 0, "maximum": 1, "description": "Of the target's current instances, or of `of` when given." },
+            "of": { "type": "string", "description": "Version 2: the series max_fraction is a fraction of, summed over every zone (a pool-wide count such as k8s.node.ready). The allowed amount is rounded up, as Karpenter rounds percentage budgets." },
+            "schedules": {
+              "description": "Version 2: limits in force for duration_s after each time cron matches (UTC), as Karpenter budgets with schedule and duration. The smallest of these and the limits above applies.",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["cron", "duration_s"],
+                "properties": {
+                  "cron": { "type": "string", "description": "Five fields or a macro such as @daily." },
+                  "duration_s": { "$ref": "#/$defs/duration_s" },
+                  "max_amount": { "type": "number", "minimum": 0 },
+                  "max_fraction": { "type": "number", "minimum": 0, "maximum": 1 }
+                }
+              }
+            }
           }
         },
         "readiness": {
@@ -131,6 +164,19 @@
         "ends": { "type": "string", "description": "The action this one ends or reverses." },
         "conflicts_with": { "type": "array", "items": { "type": "string" } },
         "conflict_window_s": { "$ref": "#/$defs/duration_s" },
+        "conflict_scope": { "enum": ["target", "zone"], "default": "target", "description": "Version 2: zone matches conflicting actions anywhere in the target's zone, not only on the same target." },
+        "churn": {
+          "description": "Version 2: more than max_reversals changes between this action and those in with (one controller, one target, this call included) within window_s is applied too long.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["with", "max_reversals", "window_s"],
+          "properties": {
+            "with": { "type": "array", "items": { "type": "string" } },
+            "max_reversals": { "type": "integer", "minimum": 0 },
+            "window_s": { "$ref": "#/$defs/duration_s" }
+          }
+        },
+        "enforcement": { "$ref": "#/$defs/enforcement", "description": "Version 2: overrides the contract's enforcement for this action." },
         "requires_prior": {
           "description": "Runbook order: each named action must have happened on the given target within the window.",
           "type": "array",

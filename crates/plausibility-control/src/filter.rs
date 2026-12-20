@@ -251,25 +251,47 @@ impl<G: Gate, E: Evidence> ControlFilter<G, E> {
         if let (Some(c), Some(a)) = (&contract, &spec) {
             // Unsafe: blast radius.
             if let (Some(br), Some(amount)) = (&a.blast_radius, call.amount) {
-                if let Some(max) = br.max_amount
+                let (max_amount, max_fraction) = br.limits_at(self.cfg.epoch_ns + now);
+                let scheduled = if (max_amount, max_fraction) != (br.max_amount, br.max_fraction) {
+                    " (scheduled)"
+                } else {
+                    ""
+                };
+                if let Some(max) = max_amount
                     && amount > max
                 {
                     f.add(
                         cf::UNSAFE,
                         Severity::Deny,
-                        format!("amount {amount} above blast radius {max}"),
+                        format!("amount {amount} above blast radius {max}{scheduled}"),
                     );
                 }
-                if let (Some(frac), Some(cn), Some(z)) = (br.max_fraction, comp, zone)
-                    && let Some(inst) = self.signals.latest(&format!("{cn}.instances"), z, now)
-                    && inst > 0.0
-                    && amount > frac * inst
-                {
-                    f.add(
-                        cf::UNSAFE,
-                        Severity::Deny,
-                        format!("amount {amount} above {frac} of {inst} instances"),
-                    );
+                let of = match (&br.of, comp, zone) {
+                    // Pool-wide: the series summed over every zone.
+                    (Some(of), _, _) => self
+                        .signals
+                        .latest_all_zones(of, now)
+                        .map(|n| (n, of.clone())),
+                    (None, Some(cn), Some(z)) => {
+                        let name = format!("{cn}.instances");
+                        self.signals.latest(&name, z, now).map(|n| (n, name))
+                    }
+                    _ => None,
+                };
+                if let (Some(frac), Some((inst, of))) = (max_fraction, of) {
+                    // Karpenter rounds a percentage budget up.
+                    let allowed = if br.of.is_some() {
+                        (frac * inst).ceil()
+                    } else {
+                        frac * inst
+                    };
+                    if inst > 0.0 && amount > allowed {
+                        f.add(
+                            cf::UNSAFE,
+                            Severity::Deny,
+                            format!("amount {amount} above {frac} of {inst} ({of}){scheduled}"),
+                        );
+                    }
                 }
             }
             // Unsafe: acting on low-confidence signals (low-confidence policy).
@@ -405,12 +427,48 @@ impl<G: Gate, E: Evidence> ControlFilter<G, E> {
                     );
                 }
             }
-            // Conflicts: another controller acting the other way on the target.
+            // Applied too long: churn between this action and its opposites.
+            if let Some(ch) = &a.churn {
+                let w = (ch.window_s * 1e9) as i64;
+                let mut seq: Vec<&str> = self
+                    .history
+                    .iter()
+                    .filter(|h| {
+                        h.controller == call.controller
+                            && h.target == call.target
+                            && now - h.at < w
+                            && (h.action == call.action || ch.with.contains(&h.action))
+                    })
+                    .map(|h| h.action.as_str())
+                    .collect();
+                seq.push(&call.action);
+                let reversals = seq
+                    .windows(2)
+                    .filter(|p| (p[0] == call.action) != (p[1] == call.action))
+                    .count();
+                if reversals > ch.max_reversals as usize {
+                    f.add(
+                        cf::APPLIED_TOO_LONG,
+                        Severity::Hold,
+                        format!(
+                            "{reversals} reversals between {} and {} in {} s, cap {}",
+                            call.action,
+                            ch.with.join(", "),
+                            ch.window_s,
+                            ch.max_reversals
+                        ),
+                    );
+                }
+            }
+            // Conflicts: another controller acting the other way on the target
+            // (or, with `conflict_scope: zone`, anywhere in its zone).
             let w = a
                 .conflict_window_s
                 .map_or(CONFLICT_WINDOW_NS, |s| (s * 1e9) as i64);
+            let zone_scope = a.conflict_scope == Some(contract::ConflictScope::Zone);
             if let Some(h) = self.history.iter().rev().find(|h| {
-                h.target == call.target
+                (h.target == call.target
+                    || (zone_scope && zone.is_some() && split_target(&h.target).1 == zone))
                     && h.controller != call.controller
                     && now - h.at <= w
                     && (a.conflicts_with.contains(&h.action)

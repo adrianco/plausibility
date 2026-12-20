@@ -140,8 +140,26 @@ fn schema_rejects_bad_contracts() {
             bad(&|d| d["controller"]["kind"] = json!("robot")),
         ),
         (
-            "major version 2",
-            bad(&|d| d["schema_version"] = json!("2.0")),
+            "major version 3",
+            bad(&|d| d["schema_version"] = json!("3.0")),
+        ),
+        (
+            "version 1 with enforcement",
+            bad(&|d| d["enforcement"] = json!("enforce")),
+        ),
+        (
+            "version 1 with a schedule",
+            bad(&|d| {
+                d["actions"][0]["blast_radius"] =
+                    json!({"schedules": [{"cron": "@daily", "duration_s": 60}]})
+            }),
+        ),
+        (
+            "bad enforcement",
+            bad(&|d| {
+                d["schema_version"] = json!("2.0");
+                d["enforcement"] = json!("maybe")
+            }),
         ),
         (
             "confidence above 1",
@@ -168,6 +186,12 @@ fn schema_rejects_bad_contracts() {
     for (what, d) in cases {
         assert!(!v.is_valid(&d), "schema accepted: {what}");
     }
+    // Version 2 fields under version 2 are fine.
+    assert!(v.is_valid(&bad(&|d| {
+        d["schema_version"] = json!("2.0");
+        d["enforcement"] = json!("enforce");
+        d["actions"][0]["churn"] = json!({"with": ["x"], "max_reversals": 2, "window_s": 600});
+    })));
     // The fallback policy with its action is fine.
     assert!(v.is_valid(&bad(&|d| d["low_confidence"] =
         json!({"policy": "fallback", "fallback_action": "restore_traffic"}))));

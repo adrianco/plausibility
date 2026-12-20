@@ -211,6 +211,24 @@ impl SignalStore {
             .map(|p| p.value)
     }
 
+    /// Sum over every zone of the latest finite value of `name` at or
+    /// before `now` (a pool-wide count from per-zone series). `None` when no
+    /// zone has a value.
+    pub fn latest_all_zones(&self, name: &str, now: i64) -> Option<f64> {
+        let mut zones: Vec<&String> = self
+            .by_name
+            .keys()
+            .filter(|(n, _)| n == name)
+            .map(|(_, z)| z)
+            .collect();
+        zones.sort();
+        let vals: Vec<f64> = zones
+            .into_iter()
+            .filter_map(|z| self.latest(name, z, now))
+            .collect();
+        (!vals.is_empty()).then(|| vals.iter().sum())
+    }
+
     /// Rate per second of a counter over `[now - window, now]` (first to last
     /// point, increases only, so a counter reset does not count as negative).
     /// For a gauge, the mean value instead.

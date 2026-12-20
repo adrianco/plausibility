@@ -1,0 +1,42 @@
+# A Karpenter NodePool (karpenter.sh/v1), the input of
+# `plausibility-control import nodepool` (ADR 22, docs/spec/kubernetes.md).
+# Budgets: 10% of nodes at any time, and no consolidation of underutilised
+# nodes during weekday business hours.
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: default
+  generation: 3
+  annotations:
+    karpenter.sh/nodepool-hash: "6821555240594823858"
+spec:
+  template:
+    spec:
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: default
+      requirements:
+        - key: topology.kubernetes.io/zone
+          operator: In
+          values: [us-west-2a, us-west-2b, us-west-2c]
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: [spot, on-demand]
+        - key: kubernetes.io/arch
+          operator: In
+          values: [amd64]
+      expireAfter: 720h
+      terminationGracePeriod: 48h
+  disruption:
+    consolidationPolicy: WhenEmptyOrUnderutilized
+    consolidateAfter: 1m
+    budgets:
+      - nodes: 10%
+      - nodes: "0"
+        schedule: "0 9 * * mon-fri"
+        duration: 8h
+        reasons: [Underutilized]
+  limits:
+    cpu: "1000"
+    nodes: "50"

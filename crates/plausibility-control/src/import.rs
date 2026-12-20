@@ -76,6 +76,7 @@ fn hpa_blast(
                 pods
             },
             max_fraction: percent.map(|p| (p / 100.0).min(1.0)),
+            ..BlastRadius::default()
         },
         period,
         window,
@@ -213,6 +214,7 @@ pub fn from_hpa(doc: &Value, controller_id: Option<&str>) -> Result<Contract, St
             policy: Policy::Hold,
             fallback_action: None,
         },
+        enforcement: None,
     })
 }
 
@@ -354,6 +356,7 @@ pub fn from_openslo(docs: &[Value], who: &SloResponder) -> Result<Contract, Stri
             policy: Policy::Escalate,
             fallback_action: None,
         },
+        enforcement: None,
     })
 }
 

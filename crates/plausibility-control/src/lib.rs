@@ -2,7 +2,9 @@
 //! docs/spec/control-filter.md).
 //!
 //! - [`contract`]: control contracts (`schemas/control-contract.schema.json`)
+//! - [`cron`]: cron schedules for time-varying blast radius (schema version 2)
 //! - [`import`]: contracts from a Kubernetes HPA and an OpenSLO SLO
+//! - [`nodepool`]: contracts from a Karpenter NodePool (ADR 22)
 //! - [`signals`]: the observability filter's verdicts on the signals read
 //! - [`effect`]: expected effects and whether they appeared
 //! - [`filter`]: the ten STPA control-action hazard checks
@@ -13,10 +15,12 @@
 //! - [`simrun`]: the simulator's controller actions through the filter
 
 pub mod contract;
+pub mod cron;
 pub mod effect;
 pub mod filter;
 pub mod gate;
 pub mod import;
+pub mod nodepool;
 pub mod proxy;
 pub mod rules;
 pub mod signals;

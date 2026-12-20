@@ -5,6 +5,7 @@ use plausibility_control::contract::{self, ControllerKind};
 use plausibility_control::filter::{ControlFilter, FilterConfig};
 use plausibility_control::gate::{KernelEvidence, McpGate};
 use plausibility_control::import::{self, SloResponder};
+use plausibility_control::nodepool;
 use plausibility_control::proxy::{self, Proxy, ToolMap};
 use plausibility_control::simrun;
 use plausibility_corpus::{
@@ -23,6 +24,10 @@ USAGE:
   plausibility-control validate CONTRACT...
         Parse and check contracts (JSON or YAML).
   plausibility-control import hpa FILE [--controller ID]
+  plausibility-control import nodepool FILE [--controller ID] [--karpenter-version V]
+        [--usage-nodes N] [--usage-cpu CORES] [--usage-memory BYTES] [--node-cpu CORES] [--node-memory BYTES]
+        Contracts (schema version 2) from Karpenter NodePools (karpenter.sh/v1). FILE may hold several
+        NodePools: one contract each, as a JSON array. Notes and overlapping NodePools go to stderr.
   plausibility-control import openslo FILE --controller ID --action NAME --target TEMPLATE
         [--kind human|automated|ai] [--version V] [--runbook NAME] [--runbook-version V] [--within S]
         Print a contract derived from a Kubernetes HorizontalPodAutoscaler or an OpenSLO SLO.
@@ -76,10 +81,61 @@ fn cmd_validate(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn cmd_import_nodepool(args: &[String], text: &str) -> Result<(), String> {
+    let num = |k: &str| -> Result<Option<f64>, String> {
+        arg(args, k)
+            .map(|v| nodepool::quantity(&v).ok_or_else(|| format!("{k}: bad quantity {v:?}")))
+            .transpose()
+    };
+    let ctx = nodepool::NodePoolContext {
+        controller: arg(args, "--controller"),
+        karpenter_version: arg(args, "--karpenter-version"),
+        usage_nodes: num("--usage-nodes")?,
+        usage_cpu: num("--usage-cpu")?,
+        usage_memory: num("--usage-memory")?,
+        node_cpu: num("--node-cpu")?,
+        node_memory: num("--node-memory")?,
+    };
+    let docs = serde_yaml::Deserializer::from_str(text)
+        .map(|d| serde::Deserialize::deserialize(d).map_err(|e: serde_yaml::Error| e.to_string()))
+        .collect::<Result<Vec<serde_json::Value>, String>>()?;
+    let pools: Vec<&serde_json::Value> = docs
+        .iter()
+        .filter(|d| d.get("kind").and_then(|k| k.as_str()) == Some("NodePool"))
+        .collect();
+    if pools.is_empty() {
+        return Err("no NodePool in the file".into());
+    }
+    if pools.len() > 1 && ctx.controller.is_some() {
+        return Err("--controller names one contract; the file holds several NodePools".into());
+    }
+    let mut out = Vec::new();
+    for p in &pools {
+        let imp = nodepool::from_nodepool(p, &ctx)?;
+        for n in &imp.notes {
+            eprintln!("{}: {n}", imp.contract.controller.id);
+        }
+        out.push(imp.contract);
+    }
+    for w in nodepool::nodepool_overlaps(&docs) {
+        eprintln!("conflict: {w}");
+    }
+    let json = if out.len() == 1 {
+        serde_json::to_string_pretty(&out[0])
+    } else {
+        serde_json::to_string_pretty(&out)
+    };
+    println!("{}", json.unwrap());
+    Ok(())
+}
+
 fn cmd_import(args: &[String]) -> Result<(), String> {
     let kind = args.get(1).ok_or(USAGE)?;
     let file = args.get(2).ok_or(USAGE)?;
     let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+    if kind == "nodepool" {
+        return cmd_import_nodepool(args, &text);
+    }
     let c = match kind.as_str() {
         "hpa" => import::from_hpa(
             &import::parse_doc(&text)?,
