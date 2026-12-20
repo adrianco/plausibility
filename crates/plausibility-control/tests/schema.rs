@@ -38,7 +38,10 @@ fn simulated_controllers_contracts_validate() {
         ids.push(contract::load(&p).unwrap().controller.id);
     }
     ids.sort();
-    assert_eq!(ids, ["ai_sre", "autoscaler", "deployer", "operator"]);
+    assert_eq!(
+        ids,
+        ["ai_sre", "autoscaler", "deployer", "karpenter", "operator"]
+    );
     // The kinds ADR 13 asks for: automated, AI and human.
     let kinds: Vec<ControllerKind> = contract::load_dir(&dir)
         .unwrap()

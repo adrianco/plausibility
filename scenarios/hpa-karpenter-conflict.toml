@@ -1,0 +1,26 @@
+name = "hpa-karpenter-conflict"
+description = "The HPA scales payment out in zone b, and 30 s later Karpenter consolidates a node in the same zone: conflicting actions across controllers."
+duration_s = 3600
+base_rps = 200.0
+start_hour = 2.0
+time_compression = 4.0
+diurnal_amplitude = 0.5
+
+[cluster]
+node_cpu = 4.0
+pod_cpu = 0.5
+nodes_per_zone = 4
+hpa_reads = "telemetry"
+
+[cluster.karpenter]
+batch_s = 10
+launch_s = { median = 45, p99 = 120 }
+consolidate_after_s = 60
+budget_nodes = "10%"
+limit_nodes = 30
+
+[[control]]
+kind = "hpa_karpenter_conflict"
+zone = "b"
+component = "payment"
+at_s = 1500

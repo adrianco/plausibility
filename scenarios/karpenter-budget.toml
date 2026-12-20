@@ -1,0 +1,26 @@
+name = "karpenter-budget"
+description = "Karpenter replaces one node more than its 10% disruption budget allows, at once, in zone c: it cordons them, launches replacements and deletes them two minutes later. Unsafe, though the pods find room. Nodes are small (2 CPU), so the zone has enough of them. Clean twin: karpenter-budget-clean."
+duration_s = 3600
+base_rps = 200.0
+start_hour = 2.0
+time_compression = 4.0
+diurnal_amplitude = 0.5
+
+[cluster]
+node_cpu = 2.0
+pod_cpu = 0.5
+nodes_per_zone = 8
+hpa_reads = "telemetry"
+
+[cluster.karpenter]
+batch_s = 10
+launch_s = { median = 45, p99 = 120 }
+consolidate_after_s = 60
+budget_nodes = "10%"
+limit_nodes = 30
+
+[[control]]
+kind = "karpenter_budget"
+zone = "c"
+component = "api"
+at_s = 2900

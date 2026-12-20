@@ -217,6 +217,25 @@ limit_nodes = 30
   - `nodepool-limit`;
   - `zone-label-mismatch`.
 
+### As built (20 December 2026, criteria 41 and 42)
+
+- **Signals:** per zone, as gauges every 10 s with component `cluster` and the attribute `topology.kubernetes.io/zone`: `k8s.pods.pending`, `k8s.node.ready`, `k8s.node.allocatable_cpu`, `k8s.node.requested_cpu` and `k8s.node.cpu_usage` (millicore resolution). What metrics-server serves the HPA is `{component}.k8s.cpu_pct`, every 15 s. The HPA reads it after a 30 s initial readiness delay and goes blind on a reading over 60 s old.
+- **Truth:** `node` events are `create`, `ready`, `delete` (with a reason), `cordon` and `interruption_notice`.
+- **Pods drain:** a pod that loses its node or is scaled in keeps serving through Kubernetes' default 30 s termination grace period, its share of capacity falling linearly, so capacity never drops in one step.
+- **Karpenter:** provisions after the 10 s batch for the pending pods, less what launching nodes will hold, up to the limit, with a 60 s back-off after a failed launch. It consolidates one node at a time per zone, empty or under-used nodes whose pods fit elsewhere, within the budget. Spot interruptions give a two-minute notice: the node is cordoned at once, a replacement is launched, and the node goes when the notice runs out.
+- **Replacement, not deletion:** the over-budget consolidation (`karpenter-budget`) and the churn loop (`karpenter-churn`) replace nodes. Karpenter cordons them, launches for their pods, and deletes them 120 s later. Deleting outright left pods with nowhere to go and overloaded the zone, which Karpenter avoids by simulating scheduling first.
+- **Truth that depends on what happened:**
+  - `not_provided` (NodePool limit) is written for each zone whose pods stayed pending for 60 s in the limit window;
+  - `unsafe_action` (stale metrics) is written when the HPA acted on a reading over 60 s old;
+  - `model_mismatch` (launch failure) is written when a launch failed.
+  Otherwise a seed whose dice never triggered the hazard would count as a miss.
+- **`load_surge`:** a surge in one zone spreads over every zone by traffic weights, so a factor f there gives about (f + 2) / 3 overall. The new scenarios use 6 or 7. A surge ramps up and down over 60 s, and the truth records a benign `load_surge` event covering it and the 300 s after. Cold-path drift flags during a surge are reported against that event. No scenario used `load_surge` before, so the golden corpus is unchanged.
+- **Deviations from the list above:**
+  - `k8s-metrics-stale` freezes payment's CPU in zone b during a load surge. The HPA keeps scaling out on the frozen high reading (3, 5, 7, then 10, 14 and 20 pods at a time), which is more dangerous and more reliable to reproduce than scaling in on a frozen low one.
+  - `karpenter-budget` uses 2-CPU nodes, so zone c has enough of them for the budget plus one to be taken.
+  - Twins: `karpenter-clean` (for churn, conflict, spot and zone-label), `karpenter-ice-clean`, `nodepool-limit-clean`, `karpenter-budget-clean` and `k8s-metrics-stale-clean`.
+- **Results, seeds 1 to 3:** control hazards 17 of 17 detected; clean control flags 0 except in the two stale-metrics runs: `k8s-metrics-stale-clean` has 2 of 261, both consolidations within the contract's 300 s conflict window after an HPA scale-out as the surge ends. Model: `karpenter-ice` 2 of 2 (4 of 4 over five seeds; worst time to detect 540 s). The model filter flags 2 to 10% of clean verdicts in the surge twins, because it expects the HPA's CPU drop by a fixed deadline while new pods wait 45 to 120 s for a node. This is a known limitation. Cold path: `zone-label-mismatch` coordination 1 of 1, `k8s-metrics-stale` degradation 1 of 1; false positives outside benign events are under 0.03%.
+
 ## Packaging and tests
 
 - **Image and manifests:** image `ghcr.io/adrianco/plausibility-kube`, distroless static, amd64 and arm64. `deploy/kubernetes/kube/` holds the namespace, RBAC, Deployment, Service, ValidatingWebhookConfiguration and Lease.

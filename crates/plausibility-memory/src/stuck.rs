@@ -96,9 +96,12 @@ impl ColdPath {
             }
             let s = &self.series[&id];
             let mut f = flags::DEGRADATION;
+            // A run is first seen at its second equal reading, one interval
+            // after the change: the window is at least two intervals.
+            let window = self.cfg.stuck_attrs_window_ns.max(2 * s.info.interval_ns);
             if s.stuck
                 .attrs_changed_ns
-                .is_some_and(|a| (s.stuck.run_start_ns - a).abs() <= self.cfg.stuck_attrs_window_ns)
+                .is_some_and(|a| (s.stuck.run_start_ns - a).abs() <= window)
             {
                 f |= flags::COORDINATION;
             }

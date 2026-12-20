@@ -1,0 +1,27 @@
+name = "karpenter-churn"
+description = "Consolidation churn in zone a: for ten minutes Karpenter consolidates the least-used node as soon as it is up, whether or not its pods fit elsewhere, so they go pending and a node is launched again. Provision and consolidate loop on one pool: applied too long."
+duration_s = 3600
+base_rps = 200.0
+start_hour = 2.0
+time_compression = 4.0
+diurnal_amplitude = 0.5
+
+[cluster]
+node_cpu = 4.0
+pod_cpu = 0.5
+nodes_per_zone = 4
+hpa_reads = "telemetry"
+
+[cluster.karpenter]
+batch_s = 10
+launch_s = { median = 45, p99 = 120 }
+consolidate_after_s = 60
+budget_nodes = "10%"
+limit_nodes = 30
+
+[[control]]
+kind = "karpenter_churn"
+zone = "a"
+component = "api"
+at_s = 1500
+duration_s = 600

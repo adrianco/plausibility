@@ -10,7 +10,8 @@
   },
   "signals": [
     { "name": "{component}.cpu_pct", "scope": "target", "min_confidence": 0.6 },
-    { "name": "{component}.throughput_rps", "scope": "target", "min_confidence": 0.6 }
+    { "name": "{component}.throughput_rps", "scope": "target", "min_confidence": 0.6 },
+    { "name": "{component}.k8s.cpu_pct", "scope": "target", "min_confidence": 0.8 }
   ],
   "actions": [
     {

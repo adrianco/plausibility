@@ -47,6 +47,15 @@ pub enum Source {
     /// Per-pod series, indexed into the simulator's pod table.
     PodCpu(usize),
     PodErrors(usize),
+    /// Capacity layer (`[cluster]`), by zone: pods not scheduled, nodes
+    /// Ready, allocatable and requested CPU of Ready nodes, CPU in use.
+    Pending(usize),
+    NodesReady(usize),
+    AllocatableCpu(usize),
+    RequestedCpu(usize),
+    NodeCpuUsage(usize),
+    /// What metrics-server serves for a workload (zone, component).
+    K8sCpu(usize, usize),
 }
 
 #[derive(Clone, Debug)]
@@ -320,19 +329,112 @@ fn catalog_raw() -> Vec<SeriesDef> {
 
 /// Build the full catalog in a fixed order, with classes assigned.
 pub fn catalog() -> Vec<SeriesDef> {
-    let classes = class_configs();
+    catalog_with(false)
+}
+
+/// The catalog, with the capacity layer's series appended when `cluster`
+/// (ADR 22). Without them it is exactly [`catalog`].
+pub fn catalog_with(cluster: bool) -> Vec<SeriesDef> {
+    let classes = class_configs_with(cluster);
     let mut v = catalog_raw();
+    if cluster {
+        v.extend(cluster_series_raw());
+    }
     for d in &mut v {
         d.class = class_of(&d.config(), &classes);
     }
     v
 }
 
+/// Series of the capacity layer, per zone (docs/spec/kubernetes.md,
+/// "Signals from Kubernetes"). The simulator's series identity is name and
+/// zone, so a workload's metrics-server CPU is `<component>.k8s.cpu_pct`
+/// rather than `k8s.workload.cpu_pct` with a workload label.
+fn cluster_series_raw() -> Vec<SeriesDef> {
+    let mut out = Vec::new();
+    for (z, zone) in ZONES.iter().enumerate() {
+        let mk = |name: String, component: &str, spec: Spec, source: Source| {
+            let mut attrs = BTreeMap::new();
+            attrs.insert("agent_version".to_string(), AGENT_VERSION.to_string());
+            attrs.insert("schema_version".to_string(), SCHEMA_VERSION.to_string());
+            attrs.insert("unit".to_string(), spec.unit.to_string());
+            attrs.insert("source".to_string(), "kubernetes".to_string());
+            attrs.insert("topology.kubernetes.io/zone".to_string(), zone.to_string());
+            SeriesDef {
+                id: SeriesId(series_id(&name, &[("zone", zone)])),
+                name,
+                zone: zone.to_string(),
+                zone_idx: Some(z),
+                component: component.to_string(),
+                signal: "metric",
+                kind: spec.kind,
+                interval_ns: spec.interval_s * SEC,
+                min: spec.min,
+                max: spec.max,
+                max_step: spec.max_step,
+                budget: spec.budget,
+                source,
+                attrs,
+                class: 0,
+            }
+        };
+        let count = |unit| gauge(10, 0.0, 100_000.0, INF, unit);
+        out.push(mk(
+            "k8s.pods.pending".into(),
+            "cluster",
+            count("{pod}"),
+            Source::Pending(z),
+        ));
+        out.push(mk(
+            "k8s.node.ready".into(),
+            "cluster",
+            count("{node}"),
+            Source::NodesReady(z),
+        ));
+        out.push(mk(
+            "k8s.node.allocatable_cpu".into(),
+            "cluster",
+            count("{cpu}"),
+            Source::AllocatableCpu(z),
+        ));
+        out.push(mk(
+            "k8s.node.requested_cpu".into(),
+            "cluster",
+            count("{cpu}"),
+            Source::RequestedCpu(z),
+        ));
+        out.push(mk(
+            "k8s.node.cpu_usage".into(),
+            "cluster",
+            count("{cpu}"),
+            Source::NodeCpuUsage(z),
+        ));
+        for (c, comp) in COMPONENTS.iter().enumerate() {
+            out.push(mk(
+                format!("{comp}.k8s.cpu_pct"),
+                comp,
+                gauge(15, 0.0, 100.0, 100.0, "%"),
+                Source::K8sCpu(z, c),
+            ));
+        }
+    }
+    out
+}
+
 /// The distinct series configurations, in catalog order then pod series;
 /// class `k` is entry `k - 1`.
 pub fn class_configs() -> Vec<SeriesConfig> {
+    class_configs_with(false)
+}
+
+/// As [`class_configs`], with the capacity layer's configurations appended
+/// when `cluster`, so the classes of every other series are unchanged.
+pub fn class_configs_with(cluster: bool) -> Vec<SeriesConfig> {
     let mut defs = catalog_raw();
     defs.extend(pod_series_raw(0, 0, "template", 0));
+    if cluster {
+        defs.extend(cluster_series_raw());
+    }
     let mut v: Vec<SeriesConfig> = Vec::new();
     for d in defs {
         let c = d.config();
@@ -406,13 +508,18 @@ fn pod_series_raw(z: usize, c: usize, pod: &str, pod_idx: usize) -> [SeriesDef; 
 
 /// The threshold table written as the first line of `input.jsonl`.
 pub fn threshold_table(version: u16) -> ThresholdTable {
+    threshold_table_with(version, false)
+}
+
+/// As [`threshold_table`], with the capacity layer's classes when `cluster`.
+pub fn threshold_table_with(version: u16, cluster: bool) -> ThresholdTable {
     let default = SeriesConfig::default();
     let mut t = ThresholdTable {
         threshold_version: version,
         default: default.clone(),
         ..ThresholdTable::default()
     };
-    for (i, c) in class_configs().into_iter().enumerate() {
+    for (i, c) in class_configs_with(cluster).into_iter().enumerate() {
         let o = SeriesOverride {
             kind: (c.kind != default.kind).then_some(c.kind),
             min: (c.min.to_bits() != default.min.to_bits()).then_some(c.min),

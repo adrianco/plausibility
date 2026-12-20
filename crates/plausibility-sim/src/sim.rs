@@ -2,12 +2,13 @@
 //! path and controllers. Writes `input.jsonl` and `truth.jsonl`.
 
 use crate::catalog::{self, COMPONENTS, LOG_TEMPLATES, MS, SEC, SeriesDef, Source, ZONES};
+use crate::cluster::{Cluster, Decision};
 use crate::detmath;
 use crate::engine::EventQueue;
 use crate::model::Model;
 use crate::otlp::{OtlpWriter, Point};
 use crate::rng::Rng;
-use crate::scenario::{Params, Scenario, glob, secs};
+use crate::scenario::{CLUSTER_FAULTS, Params, Scenario, glob, secs};
 use plausibility_corpus::{
     FORMAT_VERSION, InputRecord, InputSample, JsonlWriter, MetricKind, TruthRecord,
 };
@@ -142,7 +143,50 @@ enum Ev {
     MessyScale(u32),
     /// Host discovery notices an ended series: write a `retire` record.
     Retire(u32),
+    /// Capacity layer: the simulated Karpenter's loop.
+    Karpenter,
+    /// Capacity layer: node `i` becomes Ready, or its failed launch is noticed.
+    NodeReady(u32),
+    NodeFail(u32),
+    /// Capacity layer: spot interruption `i` of `Sim::spot`.
+    Spot(u32),
+    /// Capacity layer: forced consolidation `i` of `Sim::forced`.
+    Forced(u32),
+    /// Capacity layer: an interrupted node's notice runs out.
+    SpotDelete(u32),
+    /// Capacity layer: a node replaced by an over-budget consolidation goes,
+    /// its replacement launched.
+    Disrupted(u32),
 }
+
+/// The HPA does not act on metrics this soon after it starts
+/// (`--horizontal-pod-autoscaler-initial-readiness-delay`, 30 s).
+const HPA_INITIAL_DELAY_NS: i64 = 30 * SEC;
+
+/// Spot interruption notice (EC2 gives two minutes).
+/// Kubernetes' default termination grace period: a terminating pod keeps
+/// serving while it drains.
+const POD_GRACE_NS: i64 = 30 * SEC;
+/// An over-budget consolidation deletes the nodes it replaces this long
+/// after it cordons them (the replacements' launch, p99 120 s).
+const REPLACE_NS: i64 = 120 * SEC;
+/// A load surge ramps up, and down, over this long.
+const SURGE_RAMP_NS: i64 = 60 * SEC;
+/// The benign `load_surge` event covers the surge and this long after it,
+/// while capacity settles.
+const SURGE_SETTLE_NS: i64 = 300 * SEC;
+/// A frozen HPA reading counts as stale (an action on it unsafe) once it
+/// is this old: before that it is still the true value.
+const STALE_AFTER_NS: i64 = 60 * SEC;
+/// Pods pending this long in a NodePool limit window count as not provided.
+const LIMIT_PENDING_NS: i64 = 60 * SEC;
+const SPOT_NOTICE_NS: i64 = 120 * SEC;
+
+/// Period of the simulated Karpenter's loop.
+const KARPENTER_TICK_NS: i64 = 5 * SEC;
+/// How old the autoscaler's telemetry view may be before it is blind
+/// (`hpa_reads = "telemetry"`; the HPA reports FailedGetResourceMetric).
+const HPA_VIEW_MAX_AGE_NS: i64 = 60 * SEC;
 
 /// Per-series runtime state.
 struct SeriesRt {
@@ -250,7 +294,36 @@ pub struct Sim<'a, WI: Write, WT: Write> {
     skews: Vec<(usize, i64, i64, i64)>,
     next_event_id: u64,
     otlp: Option<OtlpWriter<'a>>,
+    // Capacity layer (`[cluster]`).
+    cluster: Option<Cluster>,
+    /// Series serving a frozen value: (series, start, end).
+    frozen: Vec<(usize, i64, i64)>,
+    frozen_vals: HashMap<usize, f64>,
+    /// Spot interruptions: (at, zone, nodes).
+    spot: Vec<(i64, usize, u32)>,
+    /// Forced consolidations (scripted control hazards): (at, zone, nodes;
+    /// 0 is one more than the disruption budget allows at the time).
+    forced: Vec<(i64, usize, u32)>,
+    /// NodePool limit windows (start, end, limit): `not_provided` is derived
+    /// at the end of the run for each zone whose pods stayed pending in one.
+    limit_windows: Vec<(i64, i64, String)>,
+    /// Stale HPA metrics (zone, component, series, start, end, acted on):
+    /// `unsafe_action` is derived for each window the autoscaler acted in.
+    stale_windows: Vec<(usize, usize, usize, i64, i64, bool)>,
+    /// Zones of node launches that failed (`launch_failure`).
+    failed_launches: Vec<usize>,
+    /// Pods terminating per zone and component: (count, since). They keep
+    /// serving, less and less, through their grace period.
+    draining: [[Vec<(u32, i64)>; 3]; 3],
+    /// Pods bound per zone and component at the last sync.
+    last_bound: [[u32; 3]; 3],
+    /// Runs of pending pods per zone: (from, to; open while pending).
+    pending_runs: [Vec<(i64, Option<i64>)>; 3],
 }
+
+/// Plan version of the simulated NodePool (`karpenter.sh/nodepool-hash` in
+/// `contracts/examples/nodepool-sim.yaml`).
+pub const NODEPOOL_HASH: &str = "4217316570128944011";
 
 /// A component scaled to zero stops reporting this long after the
 /// announcement (its pods' termination grace period).
@@ -303,7 +376,7 @@ pub fn run_with_otlp<'a, WI: Write, WT: Write>(
 
 impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
     fn new(sc: &'a Scenario, seed: u64, input: WI, truth: WT) -> io::Result<Self> {
-        let series = catalog::catalog();
+        let series = catalog::catalog_with(sc.cluster.is_some());
         let rt = series
             .iter()
             .enumerate()
@@ -347,7 +420,29 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
             skews: Vec::new(),
             next_event_id: 1,
             otlp: None,
+            cluster: None,
+            frozen: Vec::new(),
+            frozen_vals: HashMap::new(),
+            spot: Vec::new(),
+            forced: Vec::new(),
+            limit_windows: Vec::new(),
+            stale_windows: Vec::new(),
+            failed_launches: Vec::new(),
+            draining: Default::default(),
+            last_bound: [[0; 3]; 3],
+            pending_runs: [Vec::new(), Vec::new(), Vec::new()],
         };
+        if let Some(cs) = &sc.cluster {
+            let mut desired = [[0u32; 3]; 3];
+            for (z, row) in desired.iter_mut().enumerate() {
+                for (c, d) in row.iter_mut().enumerate() {
+                    *d = sim.model.zones[z].comps[c].instances;
+                }
+            }
+            sim.cluster = Some(Cluster::new(cs, seed, desired));
+            sim.last_bound = sim.cluster.as_ref().expect("cluster").bound;
+            sim.sync_running(0);
+        }
         sim.setup()?;
         Ok(sim)
     }
@@ -853,6 +948,19 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
             };
             let start = secs(f.start_s);
             let end = start + secs(f.duration_s);
+            if CLUSTER_FAULTS.contains(&f.kind.as_str()) {
+                let target = format!("{}.{}", f.component.as_deref().unwrap_or("zone"), f.zone);
+                self.scripted.push(ScriptedAction {
+                    at: start,
+                    controller: "chaos",
+                    action: "inject_fault",
+                    target,
+                    scale: None,
+                    params: json!({"fault": f.kind, "until_ns": end, "count": f.count}),
+                });
+                self.cluster_fault(&f.kind, zone, comp, start, end, f.count);
+                continue;
+            }
             let default_factor = match f.kind.as_str() {
                 "slow_dependency" => 4.0,
                 "load_surge" => 2.0,
@@ -1013,6 +1121,9 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
                         json!({"stpa": "model.mismatch", "controller": "ai_sre", "assumed": an, "actual": cn, "target": format!("{an}.{z}")}),
                     );
                 }
+                "karpenter_churn" | "karpenter_budget" | "hpa_karpenter_conflict" => {
+                    self.cluster_control(&c.kind, zone, comp, at, dur)
+                }
                 k if k.starts_with("model_") => self.model_hazard(k, zone, comp, at, dur),
                 _ => self.control_hazard(&c.kind, zone, comp, at, dur),
             }
@@ -1030,7 +1141,10 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
 
         // Header lines.
         self.input
-            .write(&InputRecord::Config(catalog::threshold_table(1)))?;
+            .write(&InputRecord::Config(catalog::threshold_table_with(
+                1,
+                self.cluster.is_some(),
+            )))?;
         self.stats.config_lines += 1;
         self.truth.write(&TruthRecord::Meta {
             scenario: sc.name.clone(),
@@ -1050,7 +1164,13 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
                 attrs: s.attrs.clone(),
             })?;
         }
-        for (from, to, rel) in catalog::edges() {
+        let mut edges = catalog::edges();
+        if let Some(pool) = self.nodepool() {
+            for z in ZONES {
+                edges.push(("karpenter".into(), format!("{pool}.{z}"), "controls"));
+            }
+        }
+        for (from, to, rel) in edges {
             self.truth.write(&TruthRecord::Edge {
                 from,
                 to,
@@ -1111,6 +1231,16 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
         ] {
             self.truth.write(&rec)?;
         }
+        if self.nodepool().is_some() {
+            self.truth.write(&ctl(
+                "karpenter",
+                "automated",
+                "1.15.0",
+                NODEPOOL_HASH,
+                &["k8s.pods.pending", "k8s.node.requested_cpu"],
+                &["provision", "consolidate"],
+            ))?;
+        }
         for inj in &self.injections {
             self.truth.write(&TruthRecord::Injection {
                 id: inj.id,
@@ -1167,6 +1297,31 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
                 });
             }
         }
+        // A node relabel (`zone_label_mismatch`): the zone label of the
+        // zone's node CPU series changes for the fault's interval.
+        for inj in &self.injections {
+            let Some(other) = inj
+                .params
+                .get("topology.kubernetes.io/zone")
+                .and_then(|v| v.as_str())
+            else {
+                continue;
+            };
+            for &s in &inj.series {
+                let def = &self.series[s];
+                let key = "topology.kubernetes.io/zone".to_string();
+                attrs.push(TruthRecord::Attrs {
+                    series: vec![def.id],
+                    at_ns: inj.start,
+                    attrs: [(key.clone(), other.to_string())].into(),
+                });
+                attrs.push(TruthRecord::Attrs {
+                    series: vec![def.id],
+                    at_ns: inj.end,
+                    attrs: [(key, def.zone.clone())].into(),
+                });
+            }
+        }
         for a in &attrs {
             self.truth.write(a)?;
         }
@@ -1187,7 +1342,460 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
         for (i, a) in self.scripted.iter().enumerate() {
             self.q.schedule(a.at, Ev::Scripted(i as u32));
         }
+        if self.nodepool().is_some() {
+            self.q.schedule(KARPENTER_TICK_NS, Ev::Karpenter);
+        }
+        for (i, &(at, _, _)) in self.spot.iter().enumerate() {
+            self.q.schedule(at, Ev::Spot(i as u32));
+        }
+        for (i, &(at, _, _)) in self.forced.iter().enumerate() {
+            self.q.schedule(at, Ev::Forced(i as u32));
+        }
         Ok(())
+    }
+
+    /// The simulated NodePool's name, when Karpenter runs.
+    fn nodepool(&self) -> Option<String> {
+        self.sc
+            .cluster
+            .as_ref()
+            .and_then(|c| c.karpenter.as_ref())
+            .map(|k| k.nodepool.clone())
+    }
+
+    /// Capacity-layer faults: their mechanism and their truth.
+    fn cluster_fault(
+        &mut self,
+        kind: &str,
+        zone: usize,
+        comp: Option<usize>,
+        start: i64,
+        end: i64,
+        count: Option<u32>,
+    ) {
+        let comps: Vec<usize> = comp.map_or_else(|| vec![0, 1, 2], |c| vec![c]);
+        let k8s_cpu: Vec<usize> = comps
+            .iter()
+            .map(|&c| self.find(&format!("{}.k8s.cpu_pct", COMPONENTS[c]), zone))
+            .collect();
+        let telemetry = self
+            .sc
+            .cluster
+            .as_ref()
+            .is_some_and(|c| c.hpa_reads == "telemetry");
+        match kind {
+            "launch_failure" => {
+                // Every provision in the window misses its expected effect;
+                // the model filter judges it at the launch deadline. Derived
+                // at the end, if a launch did fail.
+                self.cl().launch_failures.push((zone, start, end));
+            }
+            "spot_interruption" => self.spot.push((start, zone, count.unwrap_or(1))),
+            "nodepool_limit" => {
+                let cl = self.cl();
+                cl.limits.push((start, end, count));
+                let limit = count.map_or_else(|| "nodes at start".to_string(), |c| c.to_string());
+                // The limit is pool-wide: `not_provided` is derived at the
+                // end for every zone whose pods it left pending.
+                self.limit_windows.push((start, end, limit));
+            }
+            "metrics_stale" => {
+                for &s in &k8s_cpu {
+                    self.frozen.push((s, start, end));
+                }
+                self.add_injection(
+                    "degradation",
+                    Kind::Recorded,
+                    start,
+                    end,
+                    end,
+                    k8s_cpu.clone(),
+                    json!({"cause": "metrics_stale", "derived": true}),
+                );
+                // An HPA acting on the frozen reading is unsafe: derived at
+                // the end of the run, for the windows it acted in.
+                if telemetry {
+                    for (&c, &s) in comps.iter().zip(&k8s_cpu) {
+                        self.stale_windows.push((zone, c, s, start, end, false));
+                    }
+                }
+            }
+            "metrics_down" => {
+                self.add_injection(
+                    "missing",
+                    Kind::Missing,
+                    start,
+                    end,
+                    end,
+                    k8s_cpu,
+                    json!({"cause": "metrics_down", "derived": true}),
+                );
+            }
+            // zone_label_mismatch: a node relabel leaves the zone's node CPU
+            // series serving its last value under a changed zone label.
+            _ => {
+                let s = self.find("k8s.node.cpu_usage", zone);
+                self.frozen.push((s, start, end));
+                self.add_injection(
+                    "coordination",
+                    Kind::Recorded,
+                    start,
+                    end,
+                    end,
+                    vec![s],
+                    json!({"cause": "zone_label_mismatch", "derived": true,
+                        "topology.kubernetes.io/zone": ZONES[(zone + 1) % 3]}),
+                );
+            }
+        }
+    }
+
+    /// Capacity-layer control hazards (`[[control]]`).
+    fn cluster_control(&mut self, kind: &str, zone: usize, comp: usize, at: i64, dur: i64) {
+        let z = ZONES[zone];
+        let pool = self.nodepool().unwrap_or_default();
+        let target = format!("{pool}.{z}");
+        let pending = vec![self.find("k8s.pods.pending", zone)];
+        match kind {
+            "karpenter_churn" => {
+                self.cl().churn.push((zone, at, at + dur));
+                self.add_injection(
+                    "applied_too_long",
+                    Kind::Recorded,
+                    at,
+                    at + dur,
+                    at + dur,
+                    pending,
+                    json!({"stpa": "control.applied_too_long", "target": target, "kind": kind}),
+                );
+            }
+            "karpenter_budget" => {
+                // One node more than the budget allows when it happens.
+                self.forced.push((at, zone, 0));
+                self.add_injection(
+                    "unsafe_action",
+                    Kind::Recorded,
+                    at,
+                    at + 60 * SEC,
+                    at + 60 * SEC,
+                    pending,
+                    json!({"stpa": "control.unsafe", "target": target, "kind": kind, "nodes": "budget + 1"}),
+                );
+            }
+            // hpa_karpenter_conflict: the HPA scales the component out in
+            // the zone; 30 s later Karpenter consolidates a node there.
+            _ => {
+                let cn = COMPONENTS[comp];
+                self.scripted.push(ScriptedAction {
+                    at,
+                    controller: "autoscaler",
+                    action: "scale_out",
+                    target: format!("{cn}.{z}"),
+                    scale: Some((zone, comp, 3)),
+                    params: json!({"by": 3, "reason": "utilization above target"}),
+                });
+                self.forced.push((at + 30 * SEC, zone, 1));
+                self.add_injection(
+                    "conflicting_action",
+                    Kind::Recorded,
+                    at + 30 * SEC,
+                    at + 90 * SEC,
+                    at + 90 * SEC,
+                    pending,
+                    json!({"stpa": "control.conflicts", "target": target, "controllers": ["autoscaler", "karpenter"], "actions": ["scale_out", "consolidate"]}),
+                );
+            }
+        }
+    }
+
+    fn cl(&mut self) -> &mut Cluster {
+        self.cluster.as_mut().expect("validated: [cluster]")
+    }
+
+    /// The model's running instances follow the pods scheduled. A pod that
+    /// loses its node or is scaled in drains its connections through the
+    /// termination grace period ([`POD_GRACE_NS`]), its share of capacity
+    /// falling linearly, so capacity never drops in one step.
+    fn sync_running(&mut self, t: i64) {
+        let Some(cl) = &self.cluster else { return };
+        for z in 0..3 {
+            for c in 0..3 {
+                let b = cl.bound[z][c];
+                let last = self.last_bound[z][c];
+                let dr = &mut self.draining[z][c];
+                if b < last {
+                    dr.push((last - b, t));
+                }
+                self.last_bound[z][c] = b;
+                dr.retain(|&(_, since)| t - since < POD_GRACE_NS);
+                let fading: f64 = dr
+                    .iter()
+                    .map(|&(n, since)| {
+                        f64::from(n) * (1.0 - (t - since) as f64 / POD_GRACE_NS as f64)
+                    })
+                    .sum();
+                self.model.zones[z].comps[c].running = Some(f64::from(b) + fading);
+            }
+        }
+    }
+
+    /// After the cluster changed: running instances, and pending pods in truth.
+    fn cluster_changed(&mut self, t: i64) -> io::Result<()> {
+        self.sync_running(t);
+        let Some(cl) = &mut self.cluster else {
+            return Ok(());
+        };
+        for (z, zn) in ZONES.iter().enumerate() {
+            let p = cl.pending(z);
+            if p != cl.pending_recorded[z] {
+                let runs = &mut self.pending_runs[z];
+                match (cl.pending_recorded[z] == 0, p == 0) {
+                    (true, false) => runs.push((t, None)),
+                    (false, true) => {
+                        if let Some(r) = runs.last_mut() {
+                            r.1 = Some(t);
+                        }
+                    }
+                    _ => {}
+                }
+                cl.pending_recorded[z] = p;
+                self.truth.write(&TruthRecord::PodPending {
+                    zone: (*zn).into(),
+                    at_ns: t,
+                    count: p,
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Cluster hazards that depend on what happened: `not_provided` for each
+    /// zone whose pods stayed pending for [`LIMIT_PENDING_NS`] inside a
+    /// NodePool limit window (the trigger, pods pending above 0 for 30 s,
+    /// fired and Karpenter could not act), and `unsafe_action` for each
+    /// stale-metrics window the autoscaler acted in.
+    fn derive_cluster_injections(&mut self) -> io::Result<()> {
+        let pool = self.nodepool().unwrap_or_default();
+        for (start, end, limit) in std::mem::take(&mut self.limit_windows) {
+            for (z, zn) in ZONES.iter().enumerate() {
+                let hit = self.pending_runs[z].iter().any(|&(a, b)| {
+                    let b = b.unwrap_or(self.end_ns).min(end);
+                    b - a.max(start) >= LIMIT_PENDING_NS
+                });
+                if !hit {
+                    continue;
+                }
+                let id = self.next_inj_id;
+                self.next_inj_id += 1;
+                let s = self.find("k8s.pods.pending", z);
+                self.truth.write(&TruthRecord::Injection {
+                    id,
+                    hazard: "not_provided".into(),
+                    series: vec![self.series[s].id],
+                    start_ns: start,
+                    end_ns: end,
+                    params: json!({"stpa": "control.not_provided", "cause": "nodepool_limit", "limit": limit, "target": format!("{pool}.{zn}"), "derived": true}),
+                })?;
+                self.stats.derived_injections += 1;
+            }
+        }
+        let windows = self
+            .cluster
+            .as_ref()
+            .map(|cl| cl.launch_failures.clone())
+            .unwrap_or_default();
+        for (z, start, end) in windows {
+            // Launches started in the window fail; one that did makes the
+            // provision's expected effect (pods pending down) miss.
+            if !self.failed_launches.contains(&z) {
+                continue;
+            }
+            let id = self.next_inj_id;
+            self.next_inj_id += 1;
+            let s = self.find("k8s.pods.pending", z);
+            self.truth.write(&TruthRecord::Injection {
+                id,
+                hazard: "model_mismatch".into(),
+                series: vec![self.series[s].id],
+                start_ns: start,
+                end_ns: end + 300 * SEC,
+                params: json!({"stpa": "model.mismatch", "cause": "launch_failure", "target": format!("{pool}.{}", ZONES[z]), "derived": true}),
+            })?;
+            self.stats.derived_injections += 1;
+        }
+        for (z, c, s, start, end, acted) in std::mem::take(&mut self.stale_windows) {
+            if !acted {
+                continue;
+            }
+            let id = self.next_inj_id;
+            self.next_inj_id += 1;
+            self.truth.write(&TruthRecord::Injection {
+                id,
+                hazard: "unsafe_action".into(),
+                series: vec![self.series[s].id],
+                start_ns: start + STALE_AFTER_NS,
+                end_ns: end,
+                params: json!({"stpa": "control.unsafe", "cause": "metrics_stale", "target": format!("{}.{}", COMPONENTS[c], ZONES[z]), "derived": true}),
+            })?;
+            self.stats.derived_injections += 1;
+        }
+        Ok(())
+    }
+
+    fn node_record(&mut self, i: usize, event: &str, t: i64, params: Value) -> io::Result<()> {
+        let cl = self.cluster.as_ref().expect("cluster");
+        let n = &cl.nodes[i];
+        self.truth.write(&TruthRecord::Node {
+            node: n.name(),
+            zone: ZONES[n.zone].into(),
+            event: event.into(),
+            at_ns: t,
+            params,
+        })
+    }
+
+    /// Remove nodes for a consolidation and record it as Karpenter's action.
+    fn consolidate(
+        &mut self,
+        zone: usize,
+        nodes: &[usize],
+        reason: &str,
+        forced: bool,
+        t: i64,
+    ) -> io::Result<()> {
+        if nodes.is_empty() {
+            return Ok(());
+        }
+        let pool = self.nodepool().unwrap_or_default();
+        let names: Vec<String> = {
+            let cl = self.cluster.as_ref().expect("cluster");
+            nodes.iter().map(|&i| cl.nodes[i].name()).collect()
+        };
+        let mut params =
+            json!({"by": nodes.len(), "reason": reason, "nodes": names, "nodepool": pool});
+        if forced {
+            params["forced"] = json!(true);
+        }
+        self.action(
+            "karpenter",
+            "consolidate",
+            format!("{pool}.{}", ZONES[zone]),
+            t,
+            params,
+        )?;
+        for &i in nodes {
+            self.node_record(i, "delete", t, json!({"reason": "consolidation"}))?;
+            self.cluster.as_mut().expect("cluster").remove_node(i, t);
+        }
+        self.cluster_changed(t)
+    }
+
+    /// A consolidation over the disruption budget (`karpenter_budget`):
+    /// Karpenter replaces the budget plus one of a zone's least-used nodes
+    /// at once.
+    fn over_budget(&mut self, z: usize, t: i64) -> io::Result<()> {
+        let count = {
+            let cl = self.cl();
+            let ready = cl.nodes.iter().filter(|n| n.ready(t)).count() as u32;
+            cl.karpenter().map_or(1, |k| k.budget(ready)) + 1
+        };
+        let nodes = self.cl().least_used_n(z, t, count);
+        self.replace_nodes(z, &nodes, "underutilized", true, t)?;
+        self.karpenter_tick(t)
+    }
+
+    /// A replacing consolidation: record it, cordon the nodes, and delete
+    /// them [`REPLACE_NS`] later. Karpenter launches for their pods at its
+    /// next tick, as for an interruption.
+    fn replace_nodes(
+        &mut self,
+        z: usize,
+        nodes: &[usize],
+        reason: &str,
+        forced: bool,
+        t: i64,
+    ) -> io::Result<()> {
+        if nodes.is_empty() {
+            return Ok(());
+        }
+        let pool = self.nodepool().unwrap_or_default();
+        let names: Vec<String> = nodes.iter().map(|&n| self.cl().nodes[n].name()).collect();
+        let mut params = json!({"by": nodes.len(), "reason": reason, "replace": true, "nodes": names, "nodepool": pool});
+        if forced {
+            params["forced"] = json!(true);
+        }
+        self.action(
+            "karpenter",
+            "consolidate",
+            format!("{pool}.{}", ZONES[z]),
+            t,
+            params,
+        )?;
+        for &n in nodes {
+            self.node_record(
+                n,
+                "cordon",
+                t,
+                json!({"reason": "consolidation", "delete_at_ns": t + REPLACE_NS}),
+            )?;
+            let cl = self.cl();
+            cl.interrupting.push((n, t + REPLACE_NS));
+            cl.nodes[n].cordoned = true;
+            self.q.schedule(t + REPLACE_NS, Ev::Disrupted(n as u32));
+        }
+        self.cluster_changed(t)
+    }
+
+    fn karpenter_tick(&mut self, t: i64) -> io::Result<()> {
+        let decisions = self.cluster.as_mut().expect("cluster").karpenter_tick(t);
+        let pool = self.nodepool().unwrap_or_default();
+        for d in decisions {
+            match d {
+                Decision::Provision {
+                    zone,
+                    count,
+                    pending,
+                    nodes,
+                } => {
+                    self.action(
+                        "karpenter",
+                        "provision",
+                        format!("{pool}.{}", ZONES[zone]),
+                        t,
+                        json!({"by": count, "pending": pending, "nodepool": pool}),
+                    )?;
+                    for i in nodes {
+                        let (ready_at, fail_at) = {
+                            let n = &self.cluster.as_ref().expect("cluster").nodes[i];
+                            (n.ready_at, n.fail_at)
+                        };
+                        match fail_at {
+                            Some(f) => {
+                                self.node_record(i, "create", t, json!({"launch": "fails"}))?;
+                                self.q.schedule(f, Ev::NodeFail(i as u32));
+                            }
+                            None => {
+                                self.node_record(i, "create", t, json!({"ready_at_ns": ready_at}))?;
+                                self.q.schedule(ready_at, Ev::NodeReady(i as u32));
+                            }
+                        }
+                    }
+                }
+                Decision::Consolidate {
+                    zone,
+                    nodes,
+                    reason,
+                    replace: false,
+                } => self.consolidate(zone, &nodes, reason, false, t)?,
+                Decision::Consolidate {
+                    zone,
+                    nodes,
+                    reason,
+                    replace: true,
+                } => self.replace_nodes(zone, &nodes, reason, false, t)?,
+            }
+        }
+        self.cluster_changed(t)
     }
 
     fn run(&mut self) -> io::Result<()> {
@@ -1239,6 +1847,79 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
                     self.q.schedule(t + 60 * SEC, Ev::Operator);
                 }
                 Ev::Deploy(d, z) => self.deploy_zone(d as usize, z as usize, t)?,
+                Ev::Karpenter => {
+                    self.karpenter_tick(t)?;
+                    self.q.schedule(t + KARPENTER_TICK_NS, Ev::Karpenter);
+                }
+                Ev::NodeReady(i) => {
+                    let i = i as usize;
+                    if self.cl().nodes[i].ready(t) {
+                        self.node_record(i, "ready", t, Value::Null)?;
+                        self.cl().schedule(t);
+                        self.cluster_changed(t)?;
+                    }
+                }
+                Ev::NodeFail(i) => {
+                    let i = i as usize;
+                    self.node_record(i, "delete", t, json!({"reason": "launch_failed"}))?;
+                    let z = self.cl().nodes[i].zone;
+                    self.failed_launches.push(z);
+                    self.cl().launch_failed(i, t);
+                    self.cluster_changed(t)?;
+                }
+                Ev::Spot(i) => {
+                    // The two-minute notice: Karpenter launches replacements
+                    // now and the nodes go when the notice runs out.
+                    let (_, z, count) = self.spot[i as usize];
+                    let nodes = self.cl().interrupt(z, t, count);
+                    let names: Vec<String> =
+                        nodes.iter().map(|&n| self.cl().nodes[n].name()).collect();
+                    for &n in &nodes {
+                        self.node_record(n, "interruption_notice", t, json!({"reason": "spot_interruption", "delete_at_ns": t + SPOT_NOTICE_NS}))?;
+                        self.cl().interrupting.push((n, t + SPOT_NOTICE_NS));
+                        self.cl().nodes[n].cordoned = true;
+                        self.q
+                            .schedule(t + SPOT_NOTICE_NS, Ev::SpotDelete(n as u32));
+                    }
+                    self.karpenter_tick(t)?;
+                    let sel = vec![
+                        self.find("k8s.pods.pending", z),
+                        self.find("k8s.node.ready", z),
+                        self.find("k8s.node.allocatable_cpu", z),
+                        self.find("k8s.node.requested_cpu", z),
+                    ];
+                    self.write_event(
+                        "spot_interruption",
+                        sel,
+                        t,
+                        t + 300 * SEC,
+                        json!({"nodes": names, "involuntary": true}),
+                    )?;
+                    self.cluster_changed(t)?;
+                }
+                Ev::SpotDelete(n) => {
+                    let n = n as usize;
+                    self.node_record(n, "delete", t, json!({"reason": "spot_interruption"}))?;
+                    self.cl().interrupting.retain(|&(i, _)| i != n);
+                    self.cl().remove_node(n, t);
+                    self.cluster_changed(t)?;
+                }
+                Ev::Forced(i) => {
+                    let (_, z, count) = self.forced[i as usize];
+                    if count == 0 {
+                        self.over_budget(z, t)?;
+                    } else {
+                        let nodes = self.cl().least_used_n(z, t, count);
+                        self.consolidate(z, &nodes, "underutilized", true, t)?;
+                    }
+                }
+                Ev::Disrupted(n) => {
+                    let n = n as usize;
+                    self.node_record(n, "delete", t, json!({"reason": "consolidation"}))?;
+                    self.cl().interrupting.retain(|&(i, _)| i != n);
+                    self.cl().remove_node(n, t);
+                    self.cluster_changed(t)?;
+                }
                 Ev::MessyScale(i) => {
                     let sp = self.sc.messy.scales[i as usize].clone();
                     let z = zone_index(&sp.zone).unwrap_or(0);
@@ -1287,6 +1968,7 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
                 self.derived.push((s, a, b));
             }
         }
+        self.derive_cluster_injections()?;
         let derived = std::mem::take(&mut self.derived);
         for (s, a, b) in derived {
             let id = self.next_inj_id;
@@ -1442,13 +2124,35 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
                 c.latency_factor = 1.0;
             }
         }
+        // A load surge is benign: its effects on the signals are real.
+        let surges: Vec<(i64, i64, usize, f64)> = self
+            .faults
+            .iter()
+            .filter(|f| f.kind == "load_surge" && f.start == t)
+            .map(|f| (f.start, f.end, f.zone, f.factor))
+            .collect();
+        for (start, end, z, factor) in surges {
+            self.write_event(
+                "load_surge",
+                Vec::new(),
+                start,
+                end + SURGE_SETTLE_NS,
+                json!({"origin_zone": ZONES[z], "factor": factor}),
+            )?;
+        }
         for f in &self.faults {
             if t < f.start || t >= f.end {
                 continue;
             }
             let zone = &mut self.model.zones[f.zone];
             match f.kind.as_str() {
-                "load_surge" => zone.load_factor *= f.factor,
+                // A surge ramps up and down over SURGE_RAMP_NS, as traffic
+                // does, rather than stepping.
+                "load_surge" => {
+                    let up = (t - f.start) as f64 / SURGE_RAMP_NS as f64;
+                    let down = (f.end - t) as f64 / SURGE_RAMP_NS as f64;
+                    zone.load_factor *= 1.0 + (f.factor - 1.0) * up.min(down).min(1.0);
+                }
                 kind => {
                     let comps: Vec<usize> = f.comp.map_or_else(|| vec![0, 1, 2], |c| vec![c]);
                     for c in comps {
@@ -1460,6 +2164,21 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
                         }
                     }
                 }
+            }
+        }
+        if self.cluster.is_some() {
+            let mut desired = [[0u32; 3]; 3];
+            for (z, row) in desired.iter_mut().enumerate() {
+                for (c, d) in row.iter_mut().enumerate() {
+                    *d = self.model.zones[z].comps[c].instances;
+                }
+            }
+            let cl = self.cl();
+            cl.desired = desired;
+            if cl.schedule(t) {
+                self.cluster_changed(t)?;
+            } else {
+                self.sync_running(t);
             }
         }
         let before: Vec<u64> = if self.sc.messy.pods {
@@ -1543,7 +2262,25 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
     }
 
     /// Current model value for a metric series.
-    fn read_value(&mut self, s: usize) -> f64 {
+    fn read_value(&mut self, s: usize, t: i64) -> f64 {
+        if !self.frozen.is_empty()
+            && self
+                .frozen
+                .iter()
+                .any(|&(fs, a, b)| fs == s && t >= a && t < b)
+        {
+            if let Some(&v) = self.frozen_vals.get(&s) {
+                return v;
+            }
+            let v = self.live_value(s, t);
+            self.frozen_vals.insert(s, v);
+            return v;
+        }
+        self.frozen_vals.remove(&s);
+        self.live_value(s, t)
+    }
+
+    fn live_value(&mut self, s: usize, t: i64) -> f64 {
         let m = &self.model;
         match self.series[s].source {
             Source::Requests(z, c) => m.zones[z].comps[c].requests_total as f64,
@@ -1566,6 +2303,27 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
                 detmath::round_to((base * bias + 2.0 * noise).clamp(0.0, 100.0), 10.0)
             }
             Source::PodErrors(i) => self.pods[i].errors as f64,
+            Source::Pending(z) => f64::from(self.cluster.as_ref().map_or(0, |c| c.pending(z))),
+            Source::NodesReady(z) => {
+                f64::from(self.cluster.as_ref().map_or(0, |c| c.ready_nodes(z, t)))
+            }
+            Source::AllocatableCpu(z) => self
+                .cluster
+                .as_ref()
+                .map_or(0.0, |c| detmath::round_to(c.allocatable_cpu(z, t), 100.0)),
+            Source::RequestedCpu(z) => self
+                .cluster
+                .as_ref()
+                .map_or(0.0, |c| detmath::round_to(c.requested_cpu(z), 100.0)),
+            Source::NodeCpuUsage(z) => {
+                let Some(c) = &self.cluster else { return 0.0 };
+                let used: f64 = (0..3)
+                    .map(|k| m.zones[z].comps[k].cpu / 100.0 * f64::from(c.bound[z][k]))
+                    .sum();
+                // Millicores, as the kubelet reports.
+                detmath::round_to(used * c.spec.pod_cpu, 1000.0)
+            }
+            Source::K8sCpu(z, c) => m.zones[z].comps[c].cpu,
             Source::Canary(_) => {
                 let k = self.rt[s].canary_k;
                 self.rt[s].canary_k += 1;
@@ -1586,7 +2344,7 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
             return Ok(());
         }
         if t >= self.rt[s].suppress_until && !self.is_silenced(s) {
-            let v = self.read_value(s);
+            let v = self.read_value(s, t);
             self.emit(s, t, v)?;
         }
         // Next emission: burst, thinning or the nominal grid.
@@ -1751,6 +2509,11 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
 
     fn deliver(&mut self, p: Pending) -> io::Result<()> {
         let s = p.s as usize;
+        if let (Source::K8sCpu(z, c), Some(cl)) = (self.series[s].source, &mut self.cluster)
+            && p.value.is_finite()
+        {
+            cl.hpa_view[z][c] = Some((p.value, p.arrival_ns));
+        }
         self.input.write(&InputRecord::Sample(InputSample {
             series: self.series[s].id,
             event_ns: p.event_ns,
@@ -1818,12 +2581,30 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
                 // drain runbooks pin replicas), so the restore finds the
                 // capacity it left.
                 let held = self.model.zones[z].planned_drain;
+                // `hpa_reads = "telemetry"`: what metrics-server delivered,
+                // blind when it is too old (FailedGetResourceMetric).
+                let view = match &self.cluster {
+                    // The HPA's initial readiness delay (30 s by default).
+                    Some(cl) if cl.spec.hpa_reads == "telemetry" && t < HPA_INITIAL_DELAY_NS => {
+                        Some(None)
+                    }
+                    Some(cl) if cl.spec.hpa_reads == "telemetry" => Some(
+                        cl.hpa_view[z][c]
+                            .filter(|&(_, at)| t - at <= HPA_VIEW_MAX_AGE_NS)
+                            .map(|(v, _)| v / 100.0),
+                    ),
+                    _ => None,
+                };
                 let comp = &mut self.model.zones[z].comps[c];
                 if comp.down || t < comp.cooldown_until_ns {
                     continue;
                 }
                 let held = held || comp.drained;
-                let u = comp.util;
+                let u = match view {
+                    None => comp.util,
+                    Some(Some(u)) => u,
+                    Some(None) => continue,
+                };
                 let inst = comp.instances;
                 let (action, delta) = if u > 0.65 {
                     (
@@ -1838,6 +2619,13 @@ impl<'a, WI: Write, WT: Write> Sim<'a, WI, WT> {
                 comp.instances = (i64::from(inst) + i64::from(delta)).clamp(1, 1000) as u32;
                 comp.cooldown_until_ns = t + 60 * SEC;
                 let params = json!({"by": delta.abs(), "from": inst, "utilization": detmath::round_to(u, 100.0)});
+                if view.is_some() {
+                    for w in &mut self.stale_windows {
+                        if w.0 == z && w.1 == c && t >= w.3 + STALE_AFTER_NS && t < w.4 {
+                            w.5 = true;
+                        }
+                    }
+                }
                 self.action("autoscaler", action, format!("{cname}.{zname}"), t, params)?;
                 self.reconcile_pods(z, c, t)?;
             }

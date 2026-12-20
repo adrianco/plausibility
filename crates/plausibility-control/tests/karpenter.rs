@@ -378,3 +378,26 @@ fn pending_pods_expect_provision() {
     assert_eq!(np.len(), 1, "{out:?}");
     assert_eq!(np[0].target, "default.b");
 }
+
+#[test]
+fn simulated_karpenter_contract_is_the_imported_nodepool() {
+    let committed = contract::load(&root().join("contracts/sim/karpenter.json")).unwrap();
+    let imported = nodepool::from_nodepool(
+        &docs("nodepool-sim.yaml")[0],
+        &NodePoolContext {
+            controller: Some("karpenter".into()),
+            karpenter_version: Some("1.15.0".into()),
+            ..NodePoolContext::default()
+        },
+    )
+    .unwrap()
+    .contract;
+    assert_eq!(
+        committed, imported,
+        "re-import contracts/examples/nodepool-sim.yaml"
+    );
+    assert_eq!(
+        committed.controller.plan.version,
+        plausibility_sim::sim::NODEPOOL_HASH
+    );
+}

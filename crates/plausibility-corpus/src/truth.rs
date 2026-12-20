@@ -111,6 +111,24 @@ pub enum TruthRecord {
         at_ns: i64,
         reason: String,
     },
+    /// Extension (capacity layer, ADR 22): a node launched (`create`),
+    /// `ready`, or `delete`d (`reason`: `consolidation`, `spot_interruption`,
+    /// `launch_failed`).
+    Node {
+        node: String,
+        zone: String,
+        event: String,
+        at_ns: i64,
+        #[serde(default, skip_serializing_if = "is_null")]
+        params: serde_json::Value,
+    },
+    /// Extension (capacity layer): the number of pods pending in a zone
+    /// changed.
+    PodPending {
+        zone: String,
+        at_ns: i64,
+        count: u32,
+    },
 }
 
 /// Per-hazard score.

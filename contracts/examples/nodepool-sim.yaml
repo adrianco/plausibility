@@ -1,0 +1,27 @@
+# The NodePool of the simulator's capacity layer (scenarios with
+# [cluster.karpenter]). contracts/sim/karpenter.json is this file imported:
+#   plausibility-control import nodepool contracts/examples/nodepool-sim.yaml \
+#     --controller karpenter --karpenter-version 1.15.0
+# Its budget and limit match the scenarios' budget_nodes and limit_nodes.
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: default
+  generation: 1
+  annotations:
+    karpenter.sh/nodepool-hash: "4217316570128944011"
+spec:
+  template:
+    spec:
+      nodeClassRef: {group: karpenter.k8s.aws, kind: EC2NodeClass, name: default}
+      requirements:
+        - {key: topology.kubernetes.io/zone, operator: In, values: [a, b, c]}
+        - {key: karpenter.sh/capacity-type, operator: In, values: [spot, on-demand]}
+      expireAfter: 720h
+  disruption:
+    consolidationPolicy: WhenEmptyOrUnderutilized
+    consolidateAfter: 1m
+    budgets:
+      - nodes: 10%
+  limits:
+    nodes: "30"

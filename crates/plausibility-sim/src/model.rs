@@ -36,11 +36,15 @@ pub struct Comp {
     /// Drained by a planned single-service drain: offered load goes to the
     /// same component in the other zones (one step later).
     pub drained: bool,
+    /// Instances actually running when the capacity layer schedules pods
+    /// (`[cluster]`), counting pods still draining in their termination
+    /// grace period as a fraction; `None`: all `instances` run.
+    pub running: Option<f64>,
 }
 
 impl Comp {
     fn capacity(&self) -> f64 {
-        f64::from(self.instances) * self.cap_per_instance * self.cap_factor
+        self.running.unwrap_or(f64::from(self.instances)) * self.cap_per_instance * self.cap_factor
     }
 }
 
@@ -116,6 +120,7 @@ impl Model {
                 lines: [0, 0],
                 cooldown_until_ns: 0,
                 drained: false,
+                running: None,
             }
         };
         let mut rng = rng;

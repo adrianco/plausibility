@@ -60,7 +60,8 @@ pub struct ColdConfig {
     pub check_stuck: bool,
     /// Consecutive identical readings before a gauge is stuck.
     pub stuck_run: u32,
-    /// A run starting this close to an attribute change is also coordination.
+    /// A run starting this close to an attribute change is also coordination
+    /// (at least two of the series' intervals).
     pub stuck_attrs_window_ns: i64,
     /// Planned drains (drain.rs): explain the cold flags a declared drain
     /// causes instead of raising them.

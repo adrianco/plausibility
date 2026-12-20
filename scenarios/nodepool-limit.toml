@@ -1,0 +1,35 @@
+name = "nodepool-limit"
+description = "The NodePool's node limit is lowered to the nodes there are while a load surge leaves pods pending. Karpenter cannot provision: pods pending and no provision, not provided in every zone whose pods stay pending for a minute."
+duration_s = 3600
+base_rps = 200.0
+start_hour = 2.0
+time_compression = 4.0
+diurnal_amplitude = 0.5
+
+[cluster]
+node_cpu = 4.0
+pod_cpu = 0.5
+nodes_per_zone = 4
+hpa_reads = "telemetry"
+
+[cluster.karpenter]
+batch_s = 10
+launch_s = { median = 45, p99 = 120 }
+consolidate_after_s = 60
+budget_nodes = "10%"
+limit_nodes = 30
+
+# Customer load surges in zone c; traffic weights spread it over every
+# zone, and the pods it needs require nodes Karpenter must launch.
+[[fault]]
+kind = "load_surge"
+zone = "c"
+start_s = 1800
+duration_s = 900
+factor = 6.0
+
+[[fault]]
+kind = "nodepool_limit"
+zone = "c"
+start_s = 1700
+duration_s = 1000

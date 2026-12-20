@@ -1,0 +1,36 @@
+name = "k8s-metrics-stale"
+description = "metrics-server stalls in zone b during a load surge: the HPA keeps reading the surge's high CPU for payment and scales out again and again, past what the load needs. Each scale-out on a reading over a minute old is unsafe. Clean twin: k8s-metrics-stale-clean."
+duration_s = 3600
+base_rps = 200.0
+start_hour = 2.0
+time_compression = 4.0
+diurnal_amplitude = 0.5
+
+[cluster]
+node_cpu = 4.0
+pod_cpu = 0.5
+nodes_per_zone = 4
+hpa_reads = "telemetry"
+
+[cluster.karpenter]
+batch_s = 10
+launch_s = { median = 45, p99 = 120 }
+consolidate_after_s = 60
+budget_nodes = "10%"
+limit_nodes = 30
+
+# Customer load surges in zone b; metrics-server stops updating payment's
+# CPU there once the surge has ramped up, holding the surge's reading for ten minutes.
+[[fault]]
+kind = "load_surge"
+zone = "b"
+start_s = 1200
+duration_s = 900
+factor = 7.0
+
+[[fault]]
+kind = "metrics_stale"
+zone = "b"
+component = "payment"
+start_s = 1275
+duration_s = 600

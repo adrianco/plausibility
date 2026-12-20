@@ -16,6 +16,7 @@
 //! only correctly rounded float operations (no platform libm).
 
 pub mod catalog;
+pub mod cluster;
 pub mod detmath;
 pub mod engine;
 #[cfg(feature = "grpc")]

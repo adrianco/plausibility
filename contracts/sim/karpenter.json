@@ -1,0 +1,122 @@
+{
+  "schema_version": "2.0",
+  "source": {
+    "kind": "karpenter-nodepool",
+    "document": "default"
+  },
+  "controller": {
+    "id": "karpenter",
+    "kind": "automated",
+    "version": "1.15.0",
+    "plan": {
+      "kind": "configuration",
+      "name": "NodePool default",
+      "version": "4217316570128944011"
+    }
+  },
+  "signals": [
+    {
+      "name": "k8s.pods.pending",
+      "scope": "target",
+      "min_confidence": 0.6
+    },
+    {
+      "name": "k8s.node.requested_cpu",
+      "scope": "target",
+      "min_confidence": 0.6
+    }
+  ],
+  "actions": [
+    {
+      "name": "provision",
+      "target": "default.*",
+      "direction": "up",
+      "blast_radius": {
+        "max_amount": 30.0
+      },
+      "expected_effect": {
+        "signal": "k8s.pods.pending",
+        "direction": "down",
+        "magnitude": 0.5,
+        "deadline_s": 300.0
+      },
+      "churn": {
+        "with": [
+          "consolidate"
+        ],
+        "max_reversals": 2,
+        "window_s": 600.0
+      }
+    },
+    {
+      "name": "consolidate",
+      "target": "default.*",
+      "direction": "down",
+      "blast_radius": {
+        "max_fraction": 0.1,
+        "of": "k8s.node.ready"
+      },
+      "readiness": {
+        "after": [
+          "provision"
+        ],
+        "settle_s": 60.0
+      },
+      "conflicts_with": [
+        "scale_out"
+      ],
+      "conflict_window_s": 300.0,
+      "conflict_scope": "zone",
+      "churn": {
+        "with": [
+          "provision"
+        ],
+        "max_reversals": 2,
+        "window_s": 600.0
+      }
+    },
+    {
+      "name": "drift",
+      "target": "default.*",
+      "direction": "down",
+      "blast_radius": {
+        "max_fraction": 0.1,
+        "of": "k8s.node.ready"
+      },
+      "conflicts_with": [
+        "scale_out"
+      ],
+      "conflict_window_s": 300.0,
+      "conflict_scope": "zone"
+    },
+    {
+      "name": "expire",
+      "target": "default.*",
+      "direction": "down"
+    }
+  ],
+  "triggers": [
+    {
+      "name": "pods pending for NodePool default",
+      "condition": {
+        "signal": "k8s.pods.pending",
+        "above": 0.0,
+        "for_s": 30.0,
+        "zones": [
+          "a",
+          "b",
+          "c"
+        ]
+      },
+      "expect": {
+        "action": "provision",
+        "target": "default.{zone}",
+        "within_s": 60.0
+      }
+    }
+  ],
+  "low_confidence": {
+    "policy": "hold"
+  },
+  "enforcement": "report"
+}
