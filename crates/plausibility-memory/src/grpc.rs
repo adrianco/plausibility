@@ -233,7 +233,9 @@ pub fn shift_truth(truth: &mut [TruthRecord], ns: i64) {
             TruthRecord::Action { at_ns, .. }
             | TruthRecord::Log { at_ns, .. }
             | TruthRecord::Attrs { at_ns, .. }
-            | TruthRecord::SeriesEnd { at_ns, .. } => *at_ns = at_ns.saturating_add(ns),
+            | TruthRecord::SeriesEnd { at_ns, .. }
+            | TruthRecord::Node { at_ns, .. }
+            | TruthRecord::PodPending { at_ns, .. } => *at_ns = at_ns.saturating_add(ns),
             TruthRecord::Meta { .. }
             | TruthRecord::Series { .. }
             | TruthRecord::Edge { .. }
