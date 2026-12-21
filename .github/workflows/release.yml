@@ -116,7 +116,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
-        with: { go-version-file: go/processor/go.mod, cache-dependency-path: go/processor/go.sum }
+        with: { go-version: stable, cache-dependency-path: go/processor/go.sum }  # shipped binaries get a patched standard library
       - run: |
           go install go.opentelemetry.io/collector/cmd/builder@v0.166.0
           cd go/collector
