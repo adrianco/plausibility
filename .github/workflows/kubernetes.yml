@@ -42,13 +42,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - uses: helm/kind-action@v1
         with:
           cluster_name: plausibility
-      - uses: azure/setup-helm@v4
+      - uses: azure/setup-helm@v5
       - name: End to end on kind (${{ matrix.mode }})
         env:
           KIND_CLUSTER: plausibility
