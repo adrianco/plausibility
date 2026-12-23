@@ -108,6 +108,7 @@ button.b:disabled{opacity:.35;cursor:default;transform:none}
   </div>
   <div class="cta">
     <button class="ctab" id="gbtn" type="button">Glossary</button>
+    <a class="ctab" href="kubernetes-explainer.html">Kubernetes explainer</a>
     <a class="ctab" href="incidents.html">All ten incidents</a>
     <a class="ctab go" href="incidents/facebook-2021.html">Open this replay ▶</a>
   </div>
@@ -159,7 +160,7 @@ button.b:disabled{opacity:.35;cursor:default;transform:none}
     <li>an <dfn data-g="action">action</dfn> that says what was done with the sample, normally just <i>pass</i>.</li>
   </ul>
   <p>Each box shows <code>conf</code>, the <i>lowest</i> confidence among that node's series. Colour follows it: blue at 255, grey in the middle, red near 0. Here everything is <b>conf 255</b>.</p>
-  <p class="why">The verdict travels with the data as OpenTelemetry attributes, so every dashboard, alert and automation can see it.</p>
+  <p class="why">The verdict travels with the data as ordinary OpenTelemetry attributes, <code>plausibility.confidence</code>, <code>plausibility.flags</code> and <code>plausibility.suppressed</code>, which every backend already stores. Every dashboard, alert and automation can see it.</p>
 </section>
 
 <section class="cap">
@@ -219,7 +220,7 @@ button.b:disabled{opacity:.35;cursor:default;transform:none}
   <p>The AI SRE agent sees error ratios of 99.9% in every zone, so it does what its runbook says: shift traffic away from the failing zones. It does that for <b>all three at once</b> (weight 0), which leaves nowhere for traffic to go.</p>
   <div class="vs">
     <div class="wo"><b>Without plausibility</b>The action goes through, and traffic stays shifted away from every zone until someone notices. Here the operator puts it back at 47:11, more than two minutes after the network has returned. That is two minutes of outage the network didn't cause.</div>
-    <div class="wi"><b>With plausibility</b>The ai_sre box reads <code>‖ hold shift_traffic</code>. All three actions are <b>held</b>, waiting for a human, because the signals they rely on are stale and low-confidence.</div>
+    <div class="wi"><b>With plausibility</b>The ai_sre box reads <code>‖ hold shift_traffic</code>. The verdict on all three actions is <b>hold</b>: wait for a human, because the signals they rely on are stale and low-confidence.</div>
   </div>
   <p class="why">The error ratio wasn't wrong when it was measured. It was old: measured just before everything went dark, and still being acted on.</p>
 </section>
@@ -234,6 +235,7 @@ button.b:disabled{opacity:.35;cursor:default;transform:none}
     <li><b>✕ deny</b>: never allowed.</li>
   </ul>
   <p>Here: three <code>shift_traffic</code> attempts at 15:48, all held as <code>unsafe_action</code>, because the agent “reads low-confidence signals: api.errors_total in a at confidence 127”. Each decision comes with a signed <dfn data-g="receipt">receipt</dfn> saying exactly why.</p>
+  <p>Whether a hold actually stops anything is set in the contract. In <dfn data-g="report">report</dfn> mode, the default, the filter says what it would do and changes nothing. In enforce mode, which has to be switched on deliberately, the action waits. For AI agents the control filter runs as an MCP proxy in front of their tool calls, so it can enforce the verdict there. This replay's contracts use report mode.</p>
   <p class="why">This is the safety-engineering idea of an <dfn data-g="stpa">unsafe control action</dfn>, checked at the moment the action is attempted, whoever attempts it: an autoscaler, an AI agent or a person.</p>
 </section>
 
@@ -267,11 +269,11 @@ button.b:disabled{opacity:.35;cursor:default;transform:none}
   <h2>Hot path and cold path: the two halves of the filter</h2>
   <p>The flag rows mark where each flag came from:</p>
   <ul>
-    <li>The <dfn data-g="hot">hot path</dfn> checks every sample as it passes, in about 0.1 microseconds: is it late, missing, out of order, impossible, too fast? It draws a solid tick.</li>
-    <li>The <dfn data-g="cold">cold path</dfn> runs in the background. It learns each series' normal behaviour and the relationships between series, then publishes updated thresholds to the hot path. Its flags are teal and marked °.</li>
+    <li>The <dfn data-g="hot">hot path</dfn> checks every sample as it passes, in well under a microsecond and without allocating memory: is it late, missing, out of order, impossible, too fast? It draws a solid tick.</li>
+    <li>The <dfn data-g="cold">cold path</dfn> runs in the background, as a companion service built on ruVector. It learns each series' normal behaviour and the relationships between series, then publishes updated thresholds to the hot path. Its flags are teal and marked °. Four hazards need it (zeroed, corrupted across signals, coordination and slow degradation). Without it they are marked <code>UNCHECKED</code> and everything else still works.</li>
   </ul>
   <p>In this picture: the solid orange tick on the <code>MISSING</code> row came from the hot path, as soon as the first sample ended the gap. The thin teal tick on the <code>DEGRADATION°</code> row came from the cold path, which knew that this zone's canary path had only just come back.</p>
-  <p>The hot path is written three times, in Rust, Go and the proof language Lean, and the three are tested to give identical verdicts on the same input.</p>
+  <p>The hot path is specified in the proof language Lean 4, with machine-checked proofs that it never loses count and fails open. The Rust and Go implementations are tested against that model, and against each other, to give identical verdicts on millions of random streams.</p>
   <p class="why">Splitting the work keeps the per-sample cost tiny, so the filter never becomes the bottleneck, while still catching slow drifts that only show up over minutes.</p>
 </section>
 
@@ -317,6 +319,7 @@ button.b:disabled{opacity:.35;cursor:default;transform:none}
   <p>The filter's own vital signs: series tracked (94), samples in and records out (40.9k → 41.0k, including one MISSING record per series), whether the cold path is up, and how recently it published a <dfn data-g="table">threshold table</dfn> (1.06 s ago, 585 so far).</p>
   <p>It also shows how many decisions the control and model filters made, and how records were handled: 40.7k passed untouched, 176 passed with a flag attached, 94 MISSING records emitted.</p>
   <p><b>Filter overhead</b> is the time the hot path took to judge each sample, measured on every call while this run's verdicts were computed: a mean of <b>0.045 µs</b> (45 billionths of a second), 0.173 µs at the 99th percentile, 7.67 µs at worst, over 41,300 samples. At that rate one CPU core could check over 20 million samples a second. The minimum shows as “&lt; 0.041” because the laptop's clock ticks every 41 ns and many calls finish inside one tick.</p>
+  <p>If anything goes wrong inside the filter, it <dfn data-g="unchecked">fails open</dfn>: samples pass through marked <code>UNCHECKED</code>, never blocked.</p>
   <p class="why">If the filter itself were stale or overloaded, its verdicts would be too. Ask of it what it asks of every other signal.</p>
 </section>
 
@@ -326,15 +329,16 @@ button.b:disabled{opacity:.35;cursor:default;transform:none}
   <table class="sum">
     <tr><th></th><th>Without</th><th>With plausibility</th></tr>
     <tr><td>Outage noticed</td><td>after ~5 min of flat lines</td><td>2–30 s, every series</td></tr>
-    <tr><td>AI agent drains all zones</td><td>goes through</td><td>held, with a signed reason</td></tr>
+    <tr><td>AI agent drains all zones</td><td>goes through</td><td>verdict hold, with a signed reason</td></tr>
     <tr><td>First data after recovery</td><td>taken at face value</td><td>the backlog spike marked provisional</td></tr>
     <tr><td>Operator's restore</td><td>allowed</td><td>allowed</td></tr>
     <tr><td>Cost</td><td>—</td><td>9 false flags in 39.7k samples</td></tr>
   </table>
-  <p>The filter doesn't fix outages. It makes sure the people and programs responding to one know which numbers to believe.</p>
-  <p class="why">A note on the comparison: the simulator records what each controller <i>tried</i> to do, and the filters judge each attempt. A hold does not change what the simulated world does next. “Without” is what would have gone through unchecked.</p>
+  <p>The filter doesn't fix outages, and it isn't an anomaly detector. It judges whether the data is believable, not whether the system is healthy: a real outage produces plausible data showing an outage, while a crashed agent produces implausible data showing nothing. It makes sure the people and programs responding know which numbers to believe.</p>
+  <p class="why">A note on the comparison: the simulator records what each controller <i>tried</i> to do, and the filters judge each attempt in report mode. A hold does not change what the simulated world does next. “Without” is what would have gone through unchecked.</p>
+  <p><b>Try it on your own system.</b> On Kubernetes, <code>kubectl apply -f</code> the <a href="https://github.com/adrianco/plausibility/releases/latest">v0.1.0 release's</a> <code>install.yaml</code> to run the filter as a Collector gateway, and point your telemetry at it. Or add the <code>plausibility</code> processor to your own Collector, built with the OpenTelemetry Collector Builder.</p>
   <p><a href="incidents/facebook-2021.html"><b>Play this replay yourself ▶</b></a>. Each replay is a single file that runs offline. Add <code>?t=2700&amp;paused=1</code> to start at the recovery.<br>
-  <a href="incidents.html">Nine more incidents</a> (AWS, Cloudflare, Slack, Datadog, Fastly, GCP…) · <a href="about.html">About the project</a> · <a href="https://github.com/adrianco/plausibility">GitHub</a></p>
+  <a href="incidents.html">Nine more incidents</a> (AWS, Cloudflare, Slack, Datadog, Fastly, GCP…) · <a href="kubernetes-explainer.html">Kubernetes and Karpenter, step by step</a> · <a href="about.html">About the project</a> · <a href="https://github.com/adrianco/plausibility">GitHub</a></p>
 </section>
 
   </div>
@@ -368,13 +372,15 @@ button.b:disabled{opacity:.35;cursor:default;transform:none}
     <dt id="g-degradation">DEGRADATION</dt><dd>The path the data travels on is unhealthy, usually because its canary failed. Every series sharing that path is marked down.</dd>
     <dt id="g-action">Action</dt><dd>What the filter did with a sample: pass, annotate (pass with flags), dedup, summarise, sample, or emit a missing record.</dd>
     <dt id="g-canary">Canary</dt><dd>A synthetic series with a value and timing known in advance, sent through the same pipeline as real data. If it arrives wrong, late or not at all, the pipeline is at fault, not the service.</dd>
-    <dt id="g-hot">Hot path</dt><dd>The per-sample checks, run inline in the OpenTelemetry Collector in about 0.1 µs each. Written in Rust, Go and Lean, with all three tested to agree.</dd>
-    <dt id="g-cold">Cold path</dt><dd>A background service that learns normal behaviour and relationships between series, detects slow drifts, and publishes threshold tables to the hot path. Its flags are marked °.</dd>
+    <dt id="g-hot">Hot path</dt><dd>The per-sample checks, run inline in the OpenTelemetry Collector in well under a microsecond each, with no memory allocated per sample. Specified in Lean 4 with machine-checked proofs; the Rust and Go implementations are tested against that model.</dd>
+    <dt id="g-cold">Cold path</dt><dd>A background service, built on ruVector, that learns normal behaviour and relationships between series, detects slow drifts, and publishes threshold tables to the hot path. Its flags are marked °. Without it, the four hazards that need it are marked UNCHECKED.</dd>
     <dt id="g-table">Threshold table</dt><dd>The cold path's published limits for each series (expected interval, value range and so on), versioned so every verdict records which table it used.</dd>
     <dt id="g-layer">Layer</dt><dd>Which parts of the filter were recorded for a replay: hot path, cold path, control filter, model filter.</dd>
     <dt id="g-controller">Controller</dt><dd>Anything that changes the system based on telemetry: an autoscaler, a deploy pipeline, an AI agent, a human operator.</dd>
     <dt id="g-control">Control filter</dt><dd>Judges each attempted controller action as allow, hold (needs a human) or deny, against the controller's contract and the confidence of the data it reads.</dd>
-    <dt id="g-contract">Contract</dt><dd>A per-controller policy: what actions it may take, on what targets, how often, and how fresh and trusted its inputs must be.</dd>
+    <dt id="g-contract">Contract</dt><dd>A per-controller policy: what actions it may take, on what targets, how often, and how fresh and trusted its inputs must be. It also says whether the filter's verdicts are only reported or enforced.</dd>
+    <dt id="g-report">Report and enforce</dt><dd>In report mode, the default, the filter only says what it would do: the verdict, its receipt and a metric. Enforce mode, switched on per contract or per action, actually holds or refuses actions.</dd>
+    <dt id="g-unchecked">Fail open / UNCHECKED</dt><dd>If the filter cannot judge a sample, because something inside it failed or the cold path is absent, the sample passes through with the UNCHECKED flag. Telemetry is never blocked by the filter.</dd>
     <dt id="g-receipt">Receipt</dt><dd>A signed record of each control decision and its reasons, so it can be audited later.</dd>
     <dt id="g-model">Model</dt><dd>The assumptions a controller acts on, for example “errors in a zone mean move traffic away from it”.</dd>
     <dt id="g-modelf">Model filter</dt><dd>Checks that a controller's model has fresh, present inputs, and that each action has the effect the model predicted.</dd>
