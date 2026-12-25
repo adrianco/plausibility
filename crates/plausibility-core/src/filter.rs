@@ -1088,6 +1088,77 @@ impl Core {
 #[path = "filter_kani.rs"]
 mod kani_whole;
 
+/// A read-only copy of one series' hot-path state (feature `inspect`,
+/// ADR 17). Taken between calls, never on the hot path.
+#[cfg(feature = "inspect")]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeriesView {
+    pub id: u64,
+    /// Samples seen.
+    pub count: u64,
+    pub last_event_ns: i64,
+    pub last_arrival_ns: i64,
+    pub last_seq: u64,
+    /// Counter epoch of the last sample.
+    pub last_start_ns: i64,
+    /// `None` until the first sample with a value.
+    pub last_value: Option<f64>,
+    /// Smoothed event-time interval (EWMA).
+    pub interval_ewma_ns: i64,
+    /// Smoothed event-to-arrival lag (EWMA).
+    pub lag_ewma_ns: i64,
+    /// Staleness deadline (`i64::MAX` when not armed).
+    pub deadline_ns: i64,
+    pub missing_reported: bool,
+    /// Spike-ladder window (section 7.2).
+    pub window_start_ns: i64,
+    pub window_count: u32,
+    pub prev_window_count: u32,
+    pub rung: Rung,
+    /// A run or summary is being accumulated.
+    pub pending: &'static str,
+    /// Samples held back and not yet reported.
+    pub held_suppressed: u32,
+}
+
+#[cfg(feature = "inspect")]
+impl Filter {
+    /// Every live series, ascending by id.
+    pub fn inspect(&self) -> Vec<SeriesView> {
+        let mut v: Vec<SeriesView> = self
+            .core
+            .series
+            .iter()
+            .filter(|s| s.live)
+            .map(|s| SeriesView {
+                id: s.id,
+                count: s.count,
+                last_event_ns: s.last_event_ns,
+                last_arrival_ns: s.last_arrival_ns,
+                last_seq: s.last_seq,
+                last_start_ns: s.last_start_ns,
+                last_value: s.has_value.then_some(s.last_value),
+                interval_ewma_ns: s.interval_ewma_ns,
+                lag_ewma_ns: s.lag_ewma_ns,
+                deadline_ns: s.deadline_ns,
+                missing_reported: s.missing_reported,
+                window_start_ns: s.window_start_ns,
+                window_count: s.window_count,
+                prev_window_count: s.prev_window_count,
+                rung: s.rung,
+                pending: match s.pending {
+                    Pending::None => "none",
+                    Pending::Run => "run",
+                    Pending::Summary => "summary",
+                },
+                held_suppressed: s.held_suppressed,
+            })
+            .collect();
+        v.sort_unstable_by_key(|s| s.id);
+        v
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1166,76 +1237,5 @@ mod tests {
         );
         assert_eq!(f.core.series[0].held_suppressed, 1);
         assert_eq!(f.core.series[0].sample_counter, 0);
-    }
-}
-
-/// A read-only copy of one series' hot-path state (feature `inspect`,
-/// ADR 17). Taken between calls, never on the hot path.
-#[cfg(feature = "inspect")]
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SeriesView {
-    pub id: u64,
-    /// Samples seen.
-    pub count: u64,
-    pub last_event_ns: i64,
-    pub last_arrival_ns: i64,
-    pub last_seq: u64,
-    /// Counter epoch of the last sample.
-    pub last_start_ns: i64,
-    /// `None` until the first sample with a value.
-    pub last_value: Option<f64>,
-    /// Smoothed event-time interval (EWMA).
-    pub interval_ewma_ns: i64,
-    /// Smoothed event-to-arrival lag (EWMA).
-    pub lag_ewma_ns: i64,
-    /// Staleness deadline (`i64::MAX` when not armed).
-    pub deadline_ns: i64,
-    pub missing_reported: bool,
-    /// Spike-ladder window (section 7.2).
-    pub window_start_ns: i64,
-    pub window_count: u32,
-    pub prev_window_count: u32,
-    pub rung: Rung,
-    /// A run or summary is being accumulated.
-    pub pending: &'static str,
-    /// Samples held back and not yet reported.
-    pub held_suppressed: u32,
-}
-
-#[cfg(feature = "inspect")]
-impl Filter {
-    /// Every live series, ascending by id.
-    pub fn inspect(&self) -> Vec<SeriesView> {
-        let mut v: Vec<SeriesView> = self
-            .core
-            .series
-            .iter()
-            .filter(|s| s.live)
-            .map(|s| SeriesView {
-                id: s.id,
-                count: s.count,
-                last_event_ns: s.last_event_ns,
-                last_arrival_ns: s.last_arrival_ns,
-                last_seq: s.last_seq,
-                last_start_ns: s.last_start_ns,
-                last_value: s.has_value.then_some(s.last_value),
-                interval_ewma_ns: s.interval_ewma_ns,
-                lag_ewma_ns: s.lag_ewma_ns,
-                deadline_ns: s.deadline_ns,
-                missing_reported: s.missing_reported,
-                window_start_ns: s.window_start_ns,
-                window_count: s.window_count,
-                prev_window_count: s.prev_window_count,
-                rung: s.rung,
-                pending: match s.pending {
-                    Pending::None => "none",
-                    Pending::Run => "run",
-                    Pending::Summary => "summary",
-                },
-                held_suppressed: s.held_suppressed,
-            })
-            .collect();
-        v.sort_unstable_by_key(|s| s.id);
-        v
     }
 }
