@@ -143,7 +143,7 @@ impl SignalStore {
                 p.at_ns >= from && p.at_ns <= to && p.confidence >= min_conf && p.value.is_finite()
             })
             .fold((0.0, 0usize), |(a, n), p| (a + p.value, n + 1));
-        (n > 0).then(|| (sum / n as f64, n))
+        (n > 0).then_some((sum / n as f64, n))
     }
 
     /// Confidence-weighted mean of values with confidence at least
@@ -168,7 +168,7 @@ impl SignalStore {
                 let c = f64::from(p.confidence) / 255.0;
                 (a + c * p.value, w + c, n + 1)
             });
-        (n > 0 && w > 0.0).then(|| (sum / w, w, n))
+        (n > 0 && w > 0.0).then_some((sum / w, w, n))
     }
 
     /// Records at or before `now` and after `now - window`: (count, count
@@ -255,7 +255,7 @@ impl SignalStore {
             }
         }
         let dt = (pts[pts.len() - 1].at_ns - pts[0].at_ns) as f64 / 1e9;
-        (dt > 0.0).then(|| inc / dt)
+        (dt > 0.0).then_some(inc / dt)
     }
 }
 
